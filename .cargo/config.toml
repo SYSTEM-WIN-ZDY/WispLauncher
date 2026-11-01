@@ -1,0 +1,28 @@
+# Windows has stack overflows when calling from Tauri, so we increase the default stack size used by the compiler
+[target."cfg(windows)"]
+rustflags = ["-C", "link-args=/STACK:16777220"]
+
+# Local Linux build speedups: sccache compile cache + mold linker.
+# Kept host-specific (no [target] filter) so other platforms are unaffected.
+[build]
+rustc-wrapper = "sccache"
+
+# aarch64 Linux host: link with mold for much faster final-binary linking,
+# and compile C build-deps (lzma-sys, zstd-sys, ring ...) with clang+mold too.
+[target.aarch64-unknown-linux-gnu]
+rustflags = ["-C", "link-arg=-fuse-ld=mold"]
+
+[target.aarch64-unknown-linux-gnu.env]
+CC_aarch64_unknown_linux_gnu = "clang"
+AR_aarch64_unknown_linux_gnu = "llvm-ar"
+CFLAGS_aarch64_unknown_linux_gnu = "-fuse-ld=mold"
+
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld"
+
+# MODRINTH_* service URLs are intentionally NOT set here. They used to live in
+# [env] as public defaults, but Cargo fingerprints those process-env values
+# while app-lib build.rs bakes a different value from packages/app-lib/.env
+# via rustc-env for env!(). That mismatch kept `theseus` permanently dirty.
+# build.rs now owns the single resolution chain: .env → process env → public
+# defaults.
