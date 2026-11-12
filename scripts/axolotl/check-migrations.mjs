@@ -4,13 +4,14 @@ import { isExcludedRelease } from './release-policy.mjs'
 import { githubRepository } from './release-utils.mjs'
 
 const migrationsDirectories = ['packages/app-lib/migrations', 'packages/app-lib/backup_migrations']
-// The backup SQL before f404e464 formatted already-applied migrations.
-const canonicalBackupRef = 'b505dd9e1e98da845d84af28c5a79036e107493c'
+// The baseline of the Wisp lineage: the working-tree snapshot that the first
+// release (v0.00.1) is cut from.
+const canonicalBackupRef = 'd8ff8dd1611579d406e1279eb24942da77cb8f13'
 const repository = githubRepository()
-// v1.7.5 is the canonical snapshot immediately before the v1.7.6 incident.
+// The canonical snapshot of the re-anchored Wisp lineage.
 const canonicalBootstrap = {
-    ref: '7ddbfb8e57db4b0044a04cf28f25fb29e08c3279',
-    tag: 'v1.7.5',
+    ref: 'd8ff8dd1611579d406e1279eb24942da77cb8f13',
+    tag: 'v0.00.1',
 }
 // Published divergences remain evidence of an incident and never replace the canonical bytes.
 const knownPublishedDivergences = new Set([

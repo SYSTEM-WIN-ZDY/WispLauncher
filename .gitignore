@@ -122,3 +122,10 @@ apps/app/resources/blockbench-skin/
 start-dev.ps1
 
 apps/app/resources/seed-map/
+
+# Stray local cargo target directory (created by a mistaken CARGO_TARGET_DIR)
+false/
+
+# Vendors blockbench and cubiomes as plain trees; keep their local .git directories out
+third-party/blockbench/.git
+apps/app/vendor/cubiomes/.git
