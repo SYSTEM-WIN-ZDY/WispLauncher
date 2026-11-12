@@ -69,6 +69,12 @@
         },
         {
           "url": "https://mod.mcimirror.top/*"
+        },
+        {
+          "url": "https://codeberg.org/*"
+        },
+        {
+          "url": "https://*.codeberg.org/*"
         }
       ]
     },

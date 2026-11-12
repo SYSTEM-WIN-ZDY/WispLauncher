@@ -57,11 +57,7 @@ const messages = defineMessages({
 const navigateBack = () => router.push('/library')
 
 function handleStartFresh() {
-    showModal?.({
-        skipSetupType: true,
-        initialMode: 'custom',
-        onBack: () => router.push('/create'),
-    })
+    void router.push('/create/version')
 }
 
 function handleImportExisting() {

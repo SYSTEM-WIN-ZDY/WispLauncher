@@ -13,7 +13,6 @@ import {
     defineMessages,
     injectNotificationManager,
     injectPageContext,
-    NavTabs,
     useVIntl,
 } from '@modrinth/ui'
 import { useQueryClient } from '@tanstack/vue-query'
@@ -35,7 +34,6 @@ import {
     type HomeGreetingEditorContext,
 } from '@/components/home/home-greeting-editor'
 import { getActivePlayerAccount } from '@/components/home/home-utils'
-import HomeAIPanel from '@/components/home/HomeAIPanel.vue'
 import HomeDailyChallenge from '@/components/home/HomeDailyChallenge.vue'
 import HomeDashboard from '@/components/home/HomeDashboard.vue'
 import HomeGreetingAccountModal from '@/components/home/HomeGreetingAccountModal.vue'
@@ -108,14 +106,6 @@ const messages = defineMessages({
         id: 'app.home.widgets.reset',
         defaultMessage: 'Restore default widgets',
     },
-    widgetsTab: {
-        id: 'app.home.tabs.widgets',
-        defaultMessage: 'Widgets',
-    },
-    aiTab: {
-        id: 'app.home.tabs.ai',
-        defaultMessage: 'AI',
-    },
 })
 
 const recentProjectsInHomeFlag: FeatureFlag = 'worlds_in_home'
@@ -128,12 +118,6 @@ const playerAccountId = ref<string | null>(null)
 const dashboardConfig = ref<HomeDashboardConfig | null>(null)
 const dashboard = ref<InstanceType<typeof HomeDashboard>>()
 const dashboardEditing = ref(false)
-type HomeView = 'widgets' | 'ai'
-const activeHomeView = ref<HomeView>('widgets')
-const homeViewTabs = computed(() => [
-    { label: formatMessage(messages.widgetsTab), href: 'widgets' },
-    { label: formatMessage(messages.aiTab), href: 'ai' },
-])
 const instancePicker = ref<InstanceType<typeof HomeInstancePickerModal>>()
 const greetingAccountModal = ref<InstanceType<typeof HomeGreetingAccountModal>>()
 const greetingEditorOpen = ref(false)
@@ -152,6 +136,8 @@ const dashboardSaveQueue = createHomeDashboardSaveQueue(
 )
 const floatingControlsStyle = computed(() => ({
     bottom: themeStore.getFeatureFlag('page_path') ? '3.5rem' : '1rem',
+    // Keep the widget controls inside the widgets view: offset them left by the
+    // right sidebar width whenever that sidebar is visible.
     right: `calc(${pageContext.floatingActionBarOffsets?.right.value ?? '0px'} + 1rem)`,
 }))
 
@@ -339,12 +325,6 @@ function toggleDashboardEditing() {
     dashboardEditing.value = !dashboardEditing.value
 }
 
-function selectHomeView(index: number) {
-    const view: HomeView = index === 1 ? 'ai' : 'widgets'
-    activeHomeView.value = view
-    if (view === 'ai') dashboardEditing.value = false
-}
-
 function toggleWidgetLayout() {
     dashboard.value?.setLayout(isFreeWidgetLayout.value ? 'grid' : 'free')
 }
@@ -399,48 +379,27 @@ if (!instancesLoaded || instances.value.length > 0) void fetchPlayerName()
         @save="saveGreetingOverride"
         @closed="greetingEditorOpen = false"
     />
-    <div class="min-h-full">
-        <div class="mx-auto w-full max-w-[96rem] px-6 pt-6">
-            <NavTabs
-                mode="local"
-                :links="homeViewTabs"
-                :active-index="activeHomeView === 'ai' ? 1 : 0"
-                @tab-click="selectHomeView"
-            />
-        </div>
+    <div class="flex min-h-full flex-col">
+        <HomeDashboard
+            v-if="!isMinimal && dashboardConfig"
+            ref="dashboard"
+            :config="dashboardConfig"
+            :instances="instances"
+            :player-name="playerName"
+            :editing="dashboardEditing"
+            @change="updateDashboardConfig"
+        />
 
-        <div v-if="activeHomeView === 'widgets'" role="tabpanel" aria-labelledby="nav-tab-widgets">
-            <HomeDashboard
-                v-if="!isMinimal && dashboardConfig"
-                ref="dashboard"
-                :config="dashboardConfig"
-                :instances="instances"
-                :player-name="playerName"
-                :editing="dashboardEditing"
-                @change="updateDashboardConfig"
-            />
-
-            <HomeMinimal
-                v-else
-                :instances="instances"
-                :player-name="playerName"
-                :selected-instance-id="themeStore.minimalHomeInstanceId"
-                @choose="instancePicker?.show()"
-                @create="createInstance"
-            />
-        </div>
-
-        <div v-else role="tabpanel" aria-labelledby="nav-tab-ai">
-            <div class="mx-auto w-full max-w-[44rem] px-6 pt-6">
-                <HomeAIPanel variant="page" :open="true" />
-            </div>
-        </div>
+        <HomeMinimal
+            v-else
+            :instances="instances"
+            :player-name="playerName"
+            :selected-instance-id="themeStore.minimalHomeInstanceId"
+            @choose="instancePicker?.show()"
+            @create="createInstance"
+        />
     </div>
-    <div
-        v-if="activeHomeView === 'widgets'"
-        class="home-floating-controls"
-        :style="floatingControlsStyle"
-    >
+    <div class="home-floating-controls" :style="floatingControlsStyle">
         <template v-if="!isMinimal">
             <button
                 v-if="dashboardEditing"
@@ -536,10 +495,7 @@ if (!instancesLoaded || instances.value.length > 0) void fetchPlayerName()
             </span>
         </button>
     </div>
-    <Teleport
-        v-if="!isMinimal && activeHomeView === 'widgets'"
-        to="#sidebar-default-teleport-target"
-    >
+    <Teleport v-if="!isMinimal" to="#sidebar-default-teleport-target">
         <div
             class="flex min-w-0 flex-col slide-enter-active"
             :class="{ 'slide-enter-from': !animateSidebarShow }"
@@ -554,6 +510,7 @@ if (!instancesLoaded || instances.value.length > 0) void fetchPlayerName()
 <style scoped>
 .home-floating-controls {
     position: fixed;
+    right: 1rem;
     z-index: 40;
     display: flex;
     height: 2.5rem;
@@ -568,6 +525,18 @@ if (!instancesLoaded || instances.value.length > 0) void fetchPlayerName()
         var(--shadow-button),
         0 0.25rem 0.75rem rgb(0 0 0 / 20%);
     isolation: isolate;
+    animation: home-float-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes home-float-in {
+    from {
+        opacity: 0;
+        transform: translateY(0.5rem);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
 }
 
 .home-floating-action {

@@ -441,6 +441,7 @@ const messages = defineMessages({
         defaultMessage: 'Tools',
     },
     navHome: { id: 'app.navigation.home', defaultMessage: 'Home' },
+    navAi: { id: 'app.navigation.ai', defaultMessage: 'AI assistant' },
     navDiscover: {
         id: 'app.navigation.discover-content',
         defaultMessage: 'Discover content',
@@ -540,6 +541,7 @@ const NAV_TREE_ITEMS: NavTreeItem[] = [
     { id: 'multiplayer', label: messages.navMultiplayer, group: 'play' },
     { id: 'skins', label: messages.navSkins, group: 'play' },
     { id: 'lab', label: messages.navLab, group: 'tools' },
+    { id: 'ai', label: messages.navAi, group: 'tools' },
 ]
 
 const NAV_TREE_GROUPS = [

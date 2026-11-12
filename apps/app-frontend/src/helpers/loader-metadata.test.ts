@@ -198,13 +198,39 @@ test('tracks loader chips through pending, supported, and unsupported responses'
 
 test('uses the loading label for both loader version selector placeholders while pending', () => {
     assert.deepEqual(
-        loaderVersionSelectorText(true, false, {
+        loaderVersionSelectorText(true, false, false, {
             loading: 'Loading',
             empty: 'No versions available',
             placeholder: 'Select loader version',
             searchPlaceholder: 'Search loader version...',
         }),
         { placeholder: 'Loading', searchPlaceholder: 'Loading' },
+    )
+})
+
+test('surfaces a load failure instead of an empty selector after a failed fetch', () => {
+    assert.deepEqual(
+        loaderVersionSelectorText(false, false, true, {
+            loading: 'Loading',
+            empty: 'No versions available',
+            loadFailed: 'Failed to load versions',
+            placeholder: 'Select loader version',
+            searchPlaceholder: 'Search loader version...',
+        }),
+        {
+            placeholder: 'Failed to load versions',
+            searchPlaceholder: 'Failed to load versions',
+        },
+    )
+    // Without a loadFailed label the selector degrades to the empty text.
+    assert.deepEqual(
+        loaderVersionSelectorText(false, false, true, {
+            loading: 'Loading',
+            empty: 'No versions available',
+            placeholder: 'Select loader version',
+            searchPlaceholder: 'Search loader version...',
+        }),
+        { placeholder: 'No versions available', searchPlaceholder: 'No versions available' },
     )
 })
 

@@ -96,9 +96,11 @@ export function gameVersionSelectorText(
 export function loaderVersionSelectorText(
     loading: boolean,
     empty: boolean,
+    loadFailed: boolean,
     labels: {
         loading: string
         empty: string
+        loadFailed?: string
         placeholder: string
         searchPlaceholder: string
     },
@@ -106,7 +108,13 @@ export function loaderVersionSelectorText(
     if (loading) {
         return { placeholder: labels.loading, searchPlaceholder: labels.loading }
     }
-    if (empty) {
+    if (loadFailed && labels.loadFailed) {
+        return {
+            placeholder: labels.loadFailed,
+            searchPlaceholder: labels.loadFailed,
+        }
+    }
+    if (loadFailed || empty) {
         return { placeholder: labels.empty, searchPlaceholder: labels.empty }
     }
     return { placeholder: labels.placeholder, searchPlaceholder: labels.searchPlaceholder }

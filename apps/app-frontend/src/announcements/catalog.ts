@@ -1,4 +1,12 @@
-import { getRemoteAnnouncements } from '@/announcements/remote'
+let remoteAnnouncementsProvider: (() => readonly LauncherAnnouncement[]) | null = null
+
+void import('./remote')
+    .then((module) => {
+        remoteAnnouncementsProvider = module.getRemoteAnnouncements
+    })
+    .catch(() => {
+        // Remote version history is unavailable in this runtime; bundled entries remain.
+    })
 
 export type AnnouncementLocale = 'en-US' | 'zh-CN'
 
@@ -5321,7 +5329,7 @@ export function getAnnouncementByVersion(version: string | null | undefined) {
 }
 
 export function getAnnouncements(): readonly LauncherAnnouncement[] {
-    return [...launcherAnnouncements, ...getRemoteAnnouncements()]
+    return [...launcherAnnouncements, ...(remoteAnnouncementsProvider?.() ?? [])]
 }
 
 export function getAnnouncementById(id: string) {

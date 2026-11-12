@@ -18,6 +18,7 @@ import {
     RightArrowIcon,
     RotateCounterClockwiseIcon,
     SettingsIcon,
+    SparklesIcon,
     SpinnerIcon,
     UserIcon,
     UsersIcon,
@@ -107,7 +108,7 @@ import { useDropImport } from '@/composables/useDropImport'
 import { minecraftLaunchErrorKey } from '@/composables/useMinecraftLaunchError'
 import { setupMojangAuthMonitor, useMojangAuthStatus } from '@/composables/useMojangAuth'
 import { useNetworkStatus } from '@/composables/useNetworkStatus'
-import { config, getOfficialLabrinthBaseUrl,WispBrandConfig } from '@/config'
+import { config, getOfficialLabrinthBaseUrl, WispBrandConfig } from '@/config'
 import { trackEvent } from '@/helpers/analytics'
 import { get_user, get_version } from '@/helpers/cache.js'
 import { configureCurseForgeManualDownloadWatcher } from '@/helpers/curseforge'
@@ -1070,6 +1071,10 @@ const messages = defineMessages({
     home: {
         id: 'app.navigation.home',
         defaultMessage: 'Home',
+    },
+    ai: {
+        id: 'app.navigation.ai',
+        defaultMessage: 'AI assistant',
     },
     worlds: {
         id: 'app.navigation.worlds',
@@ -2960,6 +2965,14 @@ provideAppUpdateDownloadProgress(appUpdateDownload)
                     to="/"
                 >
                     <HomeIcon />
+                </NavButton>
+                <NavButton
+                    v-if="!themeStore.isNavItemHidden('ai')"
+                    v-tooltip.right="formatMessage(messages.ai)"
+                    to="/ai"
+                    :is-primary="(r) => r.path.startsWith('/ai')"
+                >
+                    <SparklesIcon />
                 </NavButton>
                 <NavButton
                     v-if="!themeStore.isNavItemHidden('screenshots')"

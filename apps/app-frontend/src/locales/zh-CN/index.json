@@ -17,7 +17,10 @@
   "app.ai-settings.import-from-openclaw": "OpenClaw / Claude Code（claude.json）",
   "app.ai-settings.import-not-found": "未找到配置文件。请确认相关工具已安装并完成配置。",
   "app.ai-settings.import-paste": "粘贴 OpenAI 兼容配置",
-  "app.ai-settings.paste-placeholder": "每行一条：名称 端点 密钥 模型1,模型2 —— 或 JSON 数组",
+  "app.ai-settings.import-source-hint": "选择要导入配置的工具，Wisp 会读取它的配置文件并在右侧生成可编辑的提供商预览。",
+  "app.ai-settings.imported-from": "已导入自 {source}",
+  "app.ai-settings.imported-models": "{count, plural, one {已导入 # 个模型} other {已导入 # 个模型}}",
+  "app.ai-settings.paste-placeholder": "每行一条：名称[TAB]端点[TAB]密钥[TAB]模型1,模型2 —— 或 JSON 数组",
   "app.ai-settings.save-custom-provider": "保存",
   "app.account.sign-in-modrinth": {
     "message": "登录 Modrinth 账户"
@@ -490,6 +493,15 @@
   "app.ai-settings.testing": {
     "message": "正在测试……"
   },
+  "app.ai-settings.default-model": {
+    "message": "默认模型"
+  },
+  "app.ai-settings.default-model-auto": {
+    "message": "自动（第一个已启用）"
+  },
+  "app.ai-settings.default-model-badge": {
+    "message": "默认"
+  },
   "app.ai-settings.title": {
     "message": "AI 供应商"
   },
@@ -501,6 +513,24 @@
   },
   "app.ai-settings.visit-website": {
     "message": "访问官网"
+  },
+  "app.ai.history.delete": {
+    "message": "删除对话"
+  },
+  "app.ai.history.empty": {
+    "message": "暂无历史对话"
+  },
+  "app.ai.history.new": {
+    "message": "新建对话"
+  },
+  "app.ai.history.title": {
+    "message": "历史对话"
+  },
+  "app.ai.history.unnamed": {
+    "message": "未命名对话"
+  },
+  "app.ai.title": {
+    "message": "AI 助手"
   },
   "app.appearance-settings.accent-color.blue": {
     "message": "蓝色"
@@ -888,6 +918,12 @@
   },
   "app.browse.choose-instance": {
     "message": "选择实例"
+  },
+  "app.browse.curseforge-configure": {
+    "message": "去配置"
+  },
+  "app.browse.curseforge-unconfigured-notice": {
+    "message": "未配置 CurseForge API Key 时，浏览与下载将经由加速镜像源进行。配置 Key 后可以使用官方 API 与 CDN。"
   },
   "app.browse.discover-content": {
     "message": "发现内容"
@@ -2453,7 +2489,7 @@
     "message": "复制"
   },
   "app.home.ai.edit-hint": {
-    "message": "创建实例、安装模组、管理账户，也能帮你排查启动错误。"
+    "message": "创建实例、安装模组、查询最新版本与资源，也能帮你排查启动错误。"
   },
   "app.home.ai.error": {
     "message": "出错了"
@@ -2473,17 +2509,26 @@
   "app.home.ai.greeting": {
     "message": "需要我帮你做什么？"
   },
-  "app.home.ai.hint": {
-    "message": "Enter 发送"
+  "app.home.ai.model-auto": {
+    "message": "自动（默认模型）"
+  },
+  "app.home.ai.model-auto-short": {
+    "message": "自动"
+  },
+  "app.home.ai.model-select": {
+    "message": "模型"
   },
   "app.home.ai.new-chat": {
-    "message": "新对话"
+    "message": "新建对话"
   },
   "app.home.ai.open-settings": {
     "message": "AI 设置"
   },
   "app.home.ai.open-settings-cta": {
     "message": "打开 AI 设置"
+  },
+  "app.home.ai.operations-header": {
+    "message": "操作"
   },
   "app.home.ai.placeholder": {
     "message": "询问实例、模组或报错问题…"
@@ -2501,16 +2546,88 @@
     "message": "创建实例"
   },
   "app.home.ai.suggestion.mods": {
-    "message": "安装模组"
+    "message": "安装光影"
   },
   "app.home.ai.suggestion.repair": {
     "message": "修复错误"
+  },
+  "app.home.ai.suggestion.resources": {
+    "message": "查询模组加载器"
+  },
+  "app.home.ai.suggestion.versions": {
+    "message": "查看 Minecraft 版本"
   },
   "app.home.ai.thinking": {
     "message": "正在思考…"
   },
   "app.home.ai.title": {
     "message": "Wisp 助手"
+  },
+  "app.home.ai.tool.check-content-updates": {
+    "message": "检查内容更新"
+  },
+  "app.home.ai.tool.check-for-update": {
+    "message": "检查启动器更新"
+  },
+  "app.home.ai.tool.create-instance": {
+    "message": "创建实例"
+  },
+  "app.home.ai.tool.create-offline-account": {
+    "message": "创建离线账户"
+  },
+  "app.home.ai.tool.instance-detail": {
+    "message": "查看实例详情"
+  },
+  "app.home.ai.tool.install-resource": {
+    "message": "安装资源"
+  },
+  "app.home.ai.tool.launcher-version": {
+    "message": "查看启动器版本"
+  },
+  "app.home.ai.tool.list-accounts": {
+    "message": "列出账户"
+  },
+  "app.home.ai.tool.list-instance-content": {
+    "message": "列出实例内容"
+  },
+  "app.home.ai.tool.list-instances": {
+    "message": "列出实例"
+  },
+  "app.home.ai.tool.loader-versions": {
+    "message": "查询加载器版本"
+  },
+  "app.home.ai.tool.minecraft-versions": {
+    "message": "查询 Minecraft 版本"
+  },
+  "app.home.ai.tool.repair-instance": {
+    "message": "修复实例"
+  },
+  "app.home.ai.tool.remove-account": {
+    "message": "删除账户"
+  },
+  "app.home.ai.tool.resource-info": {
+    "message": "查看资源详情"
+  },
+  "app.home.ai.tool.search-resources": {
+    "message": "搜索资源"
+  },
+  "app.home.ai.tool.set-default-account": {
+    "message": "设置默认账户"
+  },
+  "app.home.ai.tool.sign-in-device": {
+    "message": "使用设备代码登录"
+  },
+  "app.home.ai.tool.sign-in-microsoft": {
+    "message": "使用微软登录"
+  },
+  "app.home.ai.tool.sign-in-mojang": {
+    "message": "使用 Mojang 登录"
+  },
+  "app.home.ai.tool.update-instance": {
+    "message": "更新实例内容"
+  },
+  "app.home.ai.tool.update-launcher": {
+    "message": "更新启动器"
   },
   "app.home.ai.working": {
     "message": "正在处理…"
@@ -2865,12 +2982,6 @@
   },
   "app.home.shortcut.server.players-online": {
     "message": "{count} 人在线"
-  },
-  "app.home.tabs.ai": {
-    "message": "AI"
-  },
-  "app.home.tabs.widgets": {
-    "message": "小组件"
   },
   "app.home.widgets.add": {
     "message": "添加小组件"
@@ -4833,6 +4944,9 @@
   },
   "app.lab.command-generator.item-nbt.ench-label": {
     "message": "附魔"
+  },
+  "app.lab.command-generator.item-nbt.ench-level": {
+    "message": "等级"
   },
   "app.lab.command-generator.item-nbt.enchantments": {
     "message": "附魔"
@@ -8863,6 +8977,9 @@
   "app.navigation.home": {
     "message": "主页"
   },
+  "app.navigation.ai": {
+    "message": "AI 助手"
+  },
   "app.navigation.lab": {
     "message": "实验室"
   },
@@ -9444,6 +9561,12 @@
   },
   "app.remote-announcements.center-title": {
     "message": "公告"
+  },
+  "app.remote-announcements.delete-all": {
+    "message": "移除全部公告"
+  },
+  "app.remote-announcements.delete-item": {
+    "message": "移除公告"
   },
   "app.remote-announcements.empty": {
     "message": "暂无公告"
@@ -10836,6 +10959,15 @@
   },
   "app.settings.about.run.totem": {
     "message": "不死图腾"
+  },
+  "app.settings.about.special-thanks": {
+    "message": "特别致谢"
+  },
+  "app.settings.about.survey": {
+    "message": "社区问卷"
+  },
+  "app.settings.about.survey-description": {
+    "message": "帮助我们改进 WispLauncher"
   },
   "app.settings.about.test-error": {
     "message": "触发测试错误"
@@ -12548,7 +12680,7 @@
     "message": "CurseForge 服务"
   },
   "app.settings.resources.curseforge-mirror-description": {
-    "message": "CurseForge 公共 API 请求和文件下载。"
+    "message": "CurseForge 文件下载与 API 请求。镜像模式下请求经由加速站代理，未配置 API Key 也能浏览。"
   },
   "app.settings.resources.curseforge-restriction-bypass": {
     "message": "自动下载受限的 CurseForge 文件"
@@ -14566,6 +14698,12 @@
   "app.worlds.title": {
     "message": "世界"
   },
+  "console.action.collapse": {
+    "message": "收起"
+  },
+  "console.action.expand": {
+    "message": "展开"
+  },
   "create.add-minecraft-folder": {
     "message": "添加 .minecraft 文件夹"
   },
@@ -14577,6 +14715,78 @@
   },
   "create.import.title": {
     "message": "导入已有"
+  },
+  "create.instance.download": {
+    "message": "下载"
+  },
+  "create.instance.loader.game-version": {
+    "message": "游戏版本"
+  },
+  "create.instance.loader.load-failed": {
+    "message": "无法加载加载器版本"
+  },
+  "create.instance.loader.no-version": {
+    "message": "请先选择游戏版本"
+  },
+  "create.instance.loader.no-version-action": {
+    "message": "选择游戏版本"
+  },
+  "create.instance.loader.other": {
+    "message": "其它不常用加载器"
+  },
+  "create.instance.loader.stable": {
+    "message": "稳定版"
+  },
+  "create.instance.loader.subtitle": {
+    "message": "可选。不选择加载器将创建原版实例。"
+  },
+  "create.instance.loader.title": {
+    "message": "选择模组加载器"
+  },
+  "create.instance.loader.unsupported": {
+    "message": "{loader} 不支持 {version} 游戏版本"
+  },
+  "create.instance.name.label": {
+    "message": "实例名称"
+  },
+  "create.instance.name.placeholder": {
+    "message": "为你的实例命名"
+  },
+  "create.instance.starting": {
+    "message": "正在开始下载…"
+  },
+  "create.instance.version.back": {
+    "message": "返回"
+  },
+  "create.instance.version.count": {
+    "message": "{count, plural, other {# 个版本}}"
+  },
+  "create.instance.version.group.ancient": {
+    "message": "远古版"
+  },
+  "create.instance.version.group.fools": {
+    "message": "愚人节版"
+  },
+  "create.instance.version.group.release": {
+    "message": "正式版"
+  },
+  "create.instance.version.group.snapshot": {
+    "message": "测试版"
+  },
+  "create.instance.version.latest": {
+    "message": "最新"
+  },
+  "create.instance.version.load-failed": {
+    "message": "无法加载游戏版本"
+  },
+  "create.instance.version.retry": {
+    "message": "重试"
+  },
+  "create.instance.version.subtitle": {
+    "message": "选择要安装的 Minecraft 版本"
+  },
+  "create.instance.version.title": {
+    "message": "选择游戏版本"
   },
   "create.new.description": {
     "message": "创建一个新的 Minecraft 实例，自选模组加载器。"

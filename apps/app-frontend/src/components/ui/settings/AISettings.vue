@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {
     CheckIcon,
+    ChevronRightIcon,
     CopyIcon,
     ExternalIcon,
     GridIcon,
@@ -157,6 +158,10 @@ const messages = defineMessages({
         id: 'app.ai-settings.import-paste',
         defaultMessage: 'Paste OpenAI-compatible config',
     },
+    importSourceHint: {
+        id: 'app.ai-settings.import-source-hint',
+        defaultMessage: 'Pick the tool whose configuration you want to import.',
+    },
     pastePlaceholder: {
         id: 'app.ai-settings.paste-placeholder',
         defaultMessage:
@@ -263,6 +268,18 @@ const messages = defineMessages({
     saveKey: { id: 'app.ai-settings.save-key', defaultMessage: 'Save key' },
     clearKey: { id: 'app.ai-settings.clear-key', defaultMessage: 'Clear key' },
     saveProvider: { id: 'app.ai-settings.save-provider', defaultMessage: 'Save provider' },
+    defaultModel: {
+        id: 'app.ai-settings.default-model',
+        defaultMessage: 'Default model',
+    },
+    defaultModelAuto: {
+        id: 'app.ai-settings.default-model-auto',
+        defaultMessage: 'Auto (first enabled)',
+    },
+    defaultModelBadge: {
+        id: 'app.ai-settings.default-model-badge',
+        defaultMessage: 'Default',
+    },
     saved: { id: 'app.ai-settings.saved', defaultMessage: 'Provider settings saved.' },
     models: { id: 'app.ai-settings.models', defaultMessage: 'Text models' },
     modelId: { id: 'app.ai-settings.model-id', defaultMessage: 'Model ID' },
@@ -425,6 +442,23 @@ const selectedTestModel = ref('')
 const modelOptions = computed(() =>
     enabledModels.value.map((model) => ({ value: model.id, label: model.name || model.id })),
 )
+/**
+ * Default model id chosen per provider. Persisted in the provider's free-form
+ * `settings` JSON under `ai_default_model` so no schema migration is needed.
+ * The agent fallback (no explicit provider/model) prefers this value when the
+ * user has enabled it.
+ */
+const defaultModel = computed({
+    get: () => (selectedConfig.value?.settings?.['ai_default_model'] ?? '') as string,
+    set: (value) => {
+        const config = selectedConfig.value
+        if (!config) return
+        const settings = { ...config.settings }
+        if (value) settings['ai_default_model'] = value
+        else delete settings['ai_default_model']
+        config.settings = settings
+    },
+})
 const filteredModels = computed(() => {
     const query = modelSearch.value.trim().toLocaleLowerCase()
     if (!query) return selectedConfig.value?.models ?? []
@@ -443,8 +477,6 @@ interface CustomProviderForm {
     modelIds: string
 }
 const customProviderForm = ref<CustomProviderForm | null>(null)
-const importMenuOpen = ref(false)
-const pasteImportOpen = ref(false)
 const pasteImportText = ref('')
 
 type ImportSource = 'codex' | 'openclaw' | 'gemini' | 'ccswitch' | 'paste'
@@ -466,26 +498,45 @@ function startCustomProviderForm() {
         apiKey: '',
         modelIds: '',
     }
-    pasteImportOpen.value = false
-    importMenuOpen.value = false
 }
 
 function startImportView() {
     customViewMode.value = 'import'
     selectedId.value = ''
-    pasteImportOpen.value = true
     pasteImportText.value = ''
     customProviderForm.value = null
-    importMenuOpen.value = false
 }
 
-function openImportMenu() {
-    importMenuOpen.value = true
-}
+/** Import sources offered inside the right-hand panel, in reading order. */
+const importSources = computed(() => [
+    {
+        label: formatMessage(messages.importFromCodex),
+        hint: '~/.codex/config.toml',
+        action: importFromCodexConfig,
+    },
+    {
+        label: formatMessage(messages.importFromOpenClaw),
+        hint: '~/.openclaw/claude.json',
+        action: importFromOpenClaw,
+    },
+    {
+        label: formatMessage(messages.importFromGemini),
+        hint: '~/.gemini/settings.json',
+        action: importFromGemini,
+    },
+    {
+        label: formatMessage(messages.importFromCcSwitch),
+        hint: '~/.config/claude-code-proxy/config.json',
+        action: importFromCcSwitch,
+    },
+])
 
 function cancelCustomProviderForm() {
     customProviderForm.value = null
-    pasteImportOpen.value = false
+    importPending.value = null
+    importModelsInput.value = ''
+    keyRevealed.value = false
+    pasteImportText.value = ''
     customViewMode.value = null
     selectedId.value = 'all'
 }
@@ -537,6 +588,7 @@ async function saveCustomProvider() {
             }
             await reloadState()
             customProviderForm.value = null
+            customViewMode.value = null
         } catch (error) {
             handleError(error)
         } finally {
@@ -579,6 +631,37 @@ function normalizeKey(key?: string) {
 function endpointMatches(provider: AIProviderConfig, endpoint: string) {
     const normalize = (value: string) => value.trim().replace(/\/+$/, '').toLowerCase()
     return normalize(provider.endpoint) === normalize(endpoint)
+}
+
+interface ImportPending {
+    candidate: ImportedProvider
+    source: ImportSource
+    /** Editable copy of the key so the input stays two-way without mutating candidates. */
+    apiKeyEditable: string
+}
+const importPending = ref<ImportPending | null>(null)
+const importModelsInput = ref('')
+const keyRevealed = ref(false)
+
+function openImportReview(item: { candidate: ImportedProvider; source: ImportSource }) {
+    keyRevealed.value = false
+    importPending.value = {
+        ...item,
+        apiKeyEditable: item.candidate.apiKey ?? '',
+    }
+    importModelsInput.value = item.candidate.models.join(', ')
+    startImportView()
+}
+
+async function confirmImport() {
+    const pending = importPending.value
+    if (!pending) return
+    pending.candidate.apiKey = pending.apiKeyEditable.trim() || undefined
+    pending.candidate.models = importModelsInput.value
+        .split(',')
+        .map((value) => value.trim())
+        .filter(Boolean)
+    await importFromCandidate(pending.candidate, pending.source)
 }
 
 async function importFromCandidate(
@@ -633,6 +716,9 @@ async function importFromCandidate(
         }
         void source
         await reloadState()
+        customViewMode.value = null
+        importPending.value = null
+        pasteImportText.value = ''
         selectProvider(targetId)
     } catch (error) {
         handleError(error)
@@ -719,7 +805,7 @@ async function readAgentToolConfig(relativePath: string): Promise<string | null>
 async function importFromCodexConfig() {
     const raw = await readAgentToolConfig('.codex/config.toml')
     if (raw === null) {
-        handleError(new Error('Codex config not found'))
+        handleError(new Error(formatMessage(messages.importNotfound)))
         return
     }
     // Minimal TOML parse for [model_providers.X] base_url / env_key + model.
@@ -747,15 +833,17 @@ async function importFromCodexConfig() {
             apiKey: undefined,
             models: [],
         }))
-    for (const candidate of candidates) {
-        await importFromCandidate(candidate, 'codex')
+    if (!candidates.length) {
+        handleError(new Error('Codex config has no providers'))
+        return
     }
+    openImportReview({ candidate: candidates[0], source: 'codex' })
 }
 
 async function importFromOpenClaw() {
     const raw = await readAgentToolConfig('.openclaw/claude.json')
     if (raw === null) {
-        handleError(new Error('OpenClaw config not found'))
+        handleError(new Error(formatMessage(messages.importNotfound)))
         return
     }
     try {
@@ -770,7 +858,7 @@ async function importFromOpenClaw() {
             apiKey: apiKey || undefined,
             models: [],
         }
-        await importFromCandidate(candidate, 'openclaw')
+        openImportReview({ candidate, source: 'openclaw' })
     } catch {
         handleError(new Error('Invalid OpenClaw config'))
     }
@@ -779,7 +867,7 @@ async function importFromOpenClaw() {
 async function importFromGemini() {
     const raw = await readAgentToolConfig('.gemini/settings.json')
     if (raw === null) {
-        handleError(new Error('Gemini config not found'))
+        handleError(new Error(formatMessage(messages.importNotfound)))
         return
     }
     try {
@@ -791,7 +879,7 @@ async function importFromGemini() {
             apiKey: parsed.apiKey ? String(parsed.apiKey) : undefined,
             models: [],
         }
-        await importFromCandidate(candidate, 'gemini')
+        openImportReview({ candidate, source: 'gemini' })
     } catch {
         handleError(new Error('Invalid Gemini config'))
     }
@@ -800,7 +888,7 @@ async function importFromGemini() {
 async function importFromCcSwitch() {
     const raw = await readAgentToolConfig('.config/claude-code-proxy/config.json')
     if (raw === null) {
-        handleError(new Error('ccswitch config not found'))
+        handleError(new Error(formatMessage(messages.importNotfound)))
         return
     }
     try {
@@ -812,7 +900,7 @@ async function importFromCcSwitch() {
             apiKey: parsed.apiKey ? String(parsed.apiKey) : undefined,
             models: [],
         }
-        await importFromCandidate(candidate, 'ccswitch')
+        openImportReview({ candidate, source: 'ccswitch' })
     } catch {
         handleError(new Error('Invalid ccswitch config'))
     }
@@ -821,12 +909,7 @@ async function importFromCcSwitch() {
 async function importPasted() {
     const candidates = parseOpenAiCompatiblePaste(pasteImportText.value)
     if (!candidates.length) return
-    for (const candidate of candidates) {
-        await importFromCandidate(candidate, 'paste')
-    }
-    pasteImportText.value = ''
-    pasteImportOpen.value = false
-    customViewMode.value = null
+    openImportReview({ candidate: candidates[0], source: 'paste' })
 }
 
 const bedrockAuthMode = computed({
@@ -871,8 +954,6 @@ function selectProvider(id: string) {
     oauthInfo.value = null
     oauthStatus.value = null
     customProviderForm.value = null
-    importMenuOpen.value = false
-    pasteImportOpen.value = false
     customViewMode.value = null
     selectedTestModel.value =
         state.value.providers
@@ -1367,63 +1448,9 @@ onMounted(async () => {
                 <Button type="quiet" :icon="PlusIcon" block @click="startCustomProviderForm()">
                     {{ formatMessage(messages.addCustomProvider) }}
                 </Button>
-                <div class="relative ai-import-menu-wrap">
-                    <Button
-                        type="quiet"
-                        :icon="PlugIcon"
-                        block
-                        @click="openImportMenu()">
-                        {{ formatMessage(messages.importFrom) }}
-                    </Button>
-                    <div
-                        v-if="importMenuOpen"
-                        class="absolute bottom-full left-0 z-20 mb-1 w-56 overflow-hidden rounded-lg border border-[var(--color-stroke-primary)] bg-[var(--color-bg-tertiary)] shadow-lg"
-                    >
-                        <button
-                            v-for="item in [
-                                {
-                                    label: formatMessage(messages.importFromCodex),
-                                    action: importFromCodexConfig,
-                                },
-                                {
-                                    label: formatMessage(messages.importFromOpenClaw),
-                                    action: importFromOpenClaw,
-                                },
-                                {
-                                    label: formatMessage(messages.importFromGemini),
-                                    action: importFromGemini,
-                                },
-                                {
-                                    label: formatMessage(messages.importFromCcSwitch),
-                                    action: importFromCcSwitch,
-                                },
-                            ]"
-                            :key="item.label"
-                            type="button"
-                            class="block w-full px-3 py-2 text-left text-xs text-[var(--color-text-primary)] hover:bg-[var(--color-bg-secondary)]"
-                            @click="
-                                () => {
-                                    importMenuOpen = false
-                                    item.action()
-                                }
-                            "
-                        >
-                            {{ item.label }}
-                        </button>
-                        <button
-                            type="button"
-                            class="block w-full px-3 py-2 text-left text-xs text-[var(--color-text-primary)] hover:bg-[var(--color-bg-secondary)]"
-                            @click="
-                                () => {
-                                    importMenuOpen = false
-                                    startImportView()
-                                }
-                            "
-                        >
-                            {{ formatMessage(messages.importPaste) }}
-                        </button>
-                    </div>
-                </div>
+                <Button type="quiet" :icon="PlugIcon" block @click="startImportView()">
+                    {{ formatMessage(messages.importFrom) }}
+                </Button>
             </div>
             <div class="ai-master-switch">
                 <label
@@ -1442,7 +1469,7 @@ onMounted(async () => {
             </div>
         </aside>
 
-        <section v-if="selectedId === 'all'" class="ai-provider-overview">
+        <section v-if="!customViewMode && selectedId === 'all'" class="ai-provider-overview">
             <Admonition type="info">
                 <div class="flex flex-col gap-2">
                     <strong class="text-[var(--color-text-primary)]">
@@ -1645,45 +1672,213 @@ onMounted(async () => {
                     </article>
                 </div>
             </div>
+        </section>
 
-            <div v-if="customProviderForm" class="ai-provider-custom-form">
-                <div
-                    class="mb-4 rounded-lg border border-[var(--color-stroke-primary)] bg-[var(--color-bg-secondary)] p-4"
-                >
-                    <h4 class="m-0 mb-3 text-sm font-semibold">
-                        {{ formatMessage(messages.customProviderTitle) }}
+        <section v-else-if="customViewMode === 'custom'" class="ai-provider-custom-form">
+            <div
+                class="mb-4 rounded-lg border border-[var(--color-stroke-primary)] bg-[var(--color-bg-secondary)] p-4"
+            >
+                <h4 class="m-0 mb-3 text-sm font-semibold">
+                    {{ formatMessage(messages.customProviderTitle) }}
+                </h4>
+                <div class="grid grid-cols-1 gap-3 lg:grid-cols-2">
+                    <label class="flex flex-col gap-1.5 text-sm font-semibold">
+                        {{ formatMessage(messages.customProviderName) }}
+                        <StyledInput
+                            v-model="customProviderForm!.name"
+                            placeholder="My provider"
+                            wrapper-class="w-full"
+                        />
+                    </label>
+                    <label class="flex flex-col gap-1.5 text-sm font-semibold">
+                        {{ formatMessage(messages.customProviderProtocol) }}
+                        <Combobox
+                            v-model="customProviderForm!.protocol"
+                            :options="protocolOptions"
+                        />
+                    </label>
+                    <label class="flex flex-col gap-1.5 text-sm font-semibold lg:col-span-2">
+                        {{ formatMessage(messages.providerEndpoint) }}
+                        <StyledInput
+                            v-model="customProviderForm!.endpoint"
+                            type="url"
+                            placeholder="https://api.example.com/v1"
+                            wrapper-class="w-full"
+                        />
+                    </label>
+                    <label class="flex flex-col gap-1.5 text-sm font-semibold">
+                        {{ formatMessage(messages.apiKey) }}
+                        <StyledInput
+                            v-model="customProviderForm!.apiKey"
+                            :icon="KeyIcon"
+                            type="password"
+                            autocomplete="off"
+                            wrapper-class="w-full"
+                        />
+                    </label>
+                    <label class="flex flex-col gap-1.5 text-sm font-semibold">
+                        {{ formatMessage(messages.customProviderModels) }}
+                        <StyledInput
+                            v-model="customProviderForm!.modelIds"
+                            placeholder="gpt-4o, gpt-4o-mini"
+                            wrapper-class="w-full"
+                        />
+                    </label>
+                </div>
+                <div class="mt-3 flex gap-2">
+                    <Button type="base" :disabled="busy" @click="saveCustomProvider()">
+                        <CheckIcon />{{ formatMessage(messages.saveCustomProvider) }}
+                    </Button>
+                    <Button type="outlined" @click="cancelCustomProviderForm()">
+                        {{ formatMessage(messages.cancel) }}
+                    </Button>
+                </div>
+            </div>
+        </section>
+
+        <section v-else-if="customViewMode === 'import'" class="ai-paste-import-form">
+            <div
+                class="rounded-lg border border-[var(--color-stroke-primary)] bg-[var(--color-bg-secondary)] p-4"
+            >
+                <template v-if="!importPending">
+                    <h4 class="m-0 mb-1 text-sm font-semibold">
+                        {{ formatMessage(messages.importFrom) }}
                     </h4>
+                    <p class="m-0 mb-3 text-xs text-[var(--color-text-tertiary)]">
+                        {{ formatMessage(messages.importSourceHint) }}
+                    </p>
+                    <div class="flex flex-col gap-2">
+                        <button
+                            v-for="source in importSources"
+                            :key="source.label"
+                            type="button"
+                            class="flex items-center gap-3 rounded-lg border border-[var(--color-stroke-primary)] bg-[var(--color-bg-tertiary)] px-3 py-2.5 text-left transition hover:border-[var(--color-brand)] hover:bg-[var(--color-bg-secondary)] disabled:opacity-50"
+                            :disabled="busy"
+                            @click="source.action()"
+                        >
+                            <span
+                                class="grid size-8 shrink-0 place-items-center rounded-md bg-[var(--color-bg-secondary)] text-[var(--color-brand)]"
+                            >
+                                <PlugIcon class="size-4" />
+                            </span>
+                            <span class="min-w-0 flex-1">
+                                <span
+                                    class="block truncate text-sm font-semibold text-[var(--color-text-primary)]"
+                                >
+                                    {{ source.label }}
+                                </span>
+                                <span
+                                    class="block truncate text-xs text-[var(--color-text-tertiary)]"
+                                >
+                                    {{ source.hint }}
+                                </span>
+                            </span>
+                            <ChevronRightIcon
+                                class="size-4 shrink-0 text-[var(--color-text-tertiary)]"
+                            />
+                        </button>
+                    </div>
+
+                    <div class="mt-4 border-t border-[var(--color-stroke-primary)] pt-3">
+                        <h5 class="m-0 mb-1 text-sm font-semibold">
+                            {{ formatMessage(messages.importPaste) }}
+                        </h5>
+                        <p class="m-0 mb-2 text-xs text-[var(--color-text-tertiary)]">
+                            {{ formatMessage(messages.pastePlaceholder) }}
+                        </p>
+                        <label class="flex flex-col gap-1.5 text-sm font-semibold">
+                            <textarea
+                                v-model="pasteImportText"
+                                :placeholder="formatMessage(messages.pastePlaceholder)"
+                                rows="5"
+                                class="w-full rounded-lg border border-[var(--color-stroke-primary)] bg-[var(--color-bg-tertiary)] p-2 font-mono text-xs"
+                            />
+                        </label>
+                        <div class="mt-3 flex gap-2">
+                            <Button
+                                type="base"
+                                :disabled="busy || !pasteImportText.trim()"
+                                @click="importPasted()"
+                            >
+                                <CheckIcon />{{ formatMessage(messages.importFrom) }}
+                            </Button>
+                            <Button type="outlined" @click="cancelCustomProviderForm()">
+                                {{ formatMessage(messages.cancel) }}
+                            </Button>
+                        </div>
+                    </div>
+                </template>
+
+                <div v-else class="flex flex-col gap-3">
+                    <div class="flex items-center justify-between gap-2">
+                        <h4 class="m-0 text-sm font-semibold">
+                            {{ formatMessage(messages.importFrom) }}
+                        </h4>
+                        <span
+                            class="rounded-full border border-[var(--color-stroke-primary)] bg-[var(--color-bg-tertiary)] px-2 py-0.5 text-[11px] font-semibold text-[var(--color-text-tertiary)]"
+                        >
+                            {{ importPending.source }}
+                        </span>
+                    </div>
+
+                    <div
+                        class="flex items-center gap-2.5 rounded-lg border border-[var(--color-stroke-primary)] bg-[var(--color-bg-tertiary)] px-3 py-2.5"
+                    >
+                        <AIIcon
+                            kind="provider-avatar"
+                            :value="importPending.candidate.protocol"
+                            :size="32"
+                        />
+                        <div class="min-w-0 flex-1">
+                            <p
+                                class="m-0 truncate text-sm font-semibold text-[var(--color-text-primary)]"
+                            >
+                                {{ importPending.candidate.name || 'Unnamed provider' }}
+                            </p>
+                            <p class="m-0 truncate text-xs text-[var(--color-text-tertiary)]">
+                                {{ importPending.candidate.endpoint }}
+                            </p>
+                        </div>
+                        <span
+                            class="shrink-0 text-xs font-semibold text-[var(--color-text-tertiary)]"
+                        >
+                            {{ importPending.candidate.protocol }}
+                        </span>
+                    </div>
+
                     <div class="grid grid-cols-1 gap-3 lg:grid-cols-2">
                         <label class="flex flex-col gap-1.5 text-sm font-semibold">
                             {{ formatMessage(messages.customProviderName) }}
                             <StyledInput
-                                v-model="customProviderForm.name"
+                                v-model="importPending!.candidate.name"
                                 placeholder="My provider"
                                 wrapper-class="w-full"
-                            />
-                        </label>
-                        <label class="flex flex-col gap-1.5 text-sm font-semibold">
-                            {{ formatMessage(messages.customProviderProtocol) }}
-                            <Combobox
-                                v-model="customProviderForm.protocol"
-                                :options="protocolOptions"
                             />
                         </label>
                         <label class="flex flex-col gap-1.5 text-sm font-semibold lg:col-span-2">
                             {{ formatMessage(messages.providerEndpoint) }}
                             <StyledInput
-                                v-model="customProviderForm.endpoint"
+                                v-model="importPending!.candidate.endpoint"
                                 type="url"
                                 placeholder="https://api.example.com/v1"
                                 wrapper-class="w-full"
                             />
                         </label>
-                        <label class="flex flex-col gap-1.5 text-sm font-semibold">
-                            {{ formatMessage(messages.apiKey) }}
+                        <label class="flex flex-col gap-1.5 text-sm font-semibold lg:col-span-2">
+                            <span class="flex items-center justify-between">
+                                {{ formatMessage(messages.apiKey) }}
+                                <button
+                                    type="button"
+                                    class="text-xs font-normal text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)]"
+                                    @click="keyRevealed = !keyRevealed"
+                                >
+                                    {{ keyRevealed ? 'Hide' : 'Show' }}
+                                </button>
+                            </span>
                             <StyledInput
-                                v-model="customProviderForm.apiKey"
+                                v-model="importPending!.apiKeyEditable"
                                 :icon="KeyIcon"
-                                type="password"
+                                :type="keyRevealed ? 'text' : 'password'"
                                 autocomplete="off"
                                 wrapper-class="w-full"
                             />
@@ -1691,14 +1886,14 @@ onMounted(async () => {
                         <label class="flex flex-col gap-1.5 text-sm font-semibold">
                             {{ formatMessage(messages.customProviderModels) }}
                             <StyledInput
-                                v-model="customProviderForm.modelIds"
-                                placeholder="gpt-4o, gpt-4o-mini"
+                                v-model="importModelsInput"
+                                placeholder="gpt-4o, claude-sonnet-4"
                                 wrapper-class="w-full"
                             />
                         </label>
                     </div>
-                    <div class="mt-3 flex gap-2">
-                        <Button type="base" :disabled="busy" @click="saveCustomProvider()">
+                    <div class="mt-1 flex flex-wrap gap-2">
+                        <Button type="base" :disabled="busy" @click="confirmImport()">
                             <CheckIcon />{{ formatMessage(messages.saveCustomProvider) }}
                         </Button>
                         <Button type="outlined" @click="cancelCustomProviderForm()">
@@ -1707,35 +1902,12 @@ onMounted(async () => {
                     </div>
                 </div>
             </div>
-
-            <div v-if="pasteImportOpen" class="ai-paste-import-form">
-                <div
-                    class="mb-4 rounded-lg border border-[var(--color-stroke-primary)] bg-[var(--color-bg-secondary)] p-4"
-                >
-                    <h4 class="m-0 mb-3 text-sm font-semibold">
-                        {{ formatMessage(messages.importPaste) }}
-                    </h4>
-                    <label class="flex flex-col gap-1.5 text-sm font-semibold">
-                        <textarea
-                            v-model="pasteImportText"
-                            :placeholder="formatMessage(messages.pastePlaceholder)"
-                            rows="5"
-                            class="w-full rounded-lg border border-[var(--color-stroke-primary)] bg-[var(--color-bg-tertiary)] p-2 text-sm"
-                        />
-                    </label>
-                    <div class="mt-3 flex gap-2">
-                        <Button type="base" :disabled="busy" @click="importPasted()">
-                            <CheckIcon />{{ formatMessage(messages.saveCustomProvider) }}
-                        </Button>
-                        <Button type="outlined" @click="pasteImportOpen = false">
-                            {{ formatMessage(messages.cancel) }}
-                        </Button>
-                    </div>
-                </div>
-            </div>
         </section>
 
-        <section v-else-if="selectedDefinition && selectedConfig" class="ai-provider-detail">
+        <section
+            v-else-if="!customViewMode && selectedDefinition && selectedConfig"
+            class="ai-provider-detail"
+        >
             <header class="ai-provider-detail-header">
                 <div class="flex min-w-0 items-center gap-3">
                     <AIIcon kind="provider-avatar" :value="selectedDefinition.id" :size="40" />
@@ -1829,31 +2001,6 @@ onMounted(async () => {
                             <CheckIcon />{{ formatMessage(messages.saveCustomProvider) }}
                         </Button>
                         <Button type="outlined" @click="cancelCustomProviderForm()">
-                            {{ formatMessage(messages.cancel) }}
-                        </Button>
-                    </div>
-                </div>
-
-                <div
-                    v-else-if="pasteImportOpen"
-                    class="mb-4 rounded-lg border border-[var(--color-stroke-primary)] bg-[var(--color-bg-secondary)] p-4"
-                >
-                    <h4 class="m-0 mb-3 text-sm font-semibold">
-                        {{ formatMessage(messages.importPaste) }}
-                    </h4>
-                    <label class="flex flex-col gap-1.5 text-sm font-semibold">
-                        <textarea
-                            v-model="pasteImportText"
-                            :placeholder="formatMessage(messages.pastePlaceholder)"
-                            rows="5"
-                            class="w-full rounded-lg border border-[var(--color-stroke-primary)] bg-[var(--color-bg-tertiary)] p-2 text-sm"
-                        />
-                    </label>
-                    <div class="mt-3 flex gap-2">
-                        <Button type="base" :disabled="busy" @click="importPasted()">
-                            <CheckIcon />{{ formatMessage(messages.saveCustomProvider) }}
-                        </Button>
-                        <Button type="outlined" @click="pasteImportOpen = false">
                             {{ formatMessage(messages.cancel) }}
                         </Button>
                     </div>
@@ -2224,6 +2371,12 @@ onMounted(async () => {
                                     class="m-0 truncate text-sm font-semibold text-[var(--color-text-primary)]"
                                 >
                                     {{ model.name || model.id }}
+                                    <span
+                                        v-if="model.id === defaultModel"
+                                        class="ml-2 inline-block rounded border border-[var(--color-stroke-primary)] bg-[var(--color-bg-tertiary)] px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[var(--color-text-tertiary)]"
+                                    >
+                                        {{ formatMessage(messages.defaultModelBadge) }}
+                                    </span>
                                 </p>
                                 <p
                                     class="m-0 mt-0.5 truncate text-xs text-[var(--color-text-tertiary)]"
@@ -2282,6 +2435,18 @@ onMounted(async () => {
                     >
                         {{ formatMessage(messages.testModel) }}
                         <Combobox v-model="selectedTestModel" :options="modelOptions" />
+                    </label>
+                    <label
+                        class="flex min-w-48 flex-1 flex-col gap-1.5 text-sm font-semibold text-[var(--color-text-primary)]"
+                    >
+                        {{ formatMessage(messages.defaultModel) }}
+                        <Combobox
+                            v-model="defaultModel"
+                            :options="[
+                                { value: '', label: formatMessage(messages.defaultModelAuto) },
+                                ...modelOptions,
+                            ]"
+                        />
                     </label>
                     <Button type="base" :disabled="busy" @click="saveProvider">
                         <CheckIcon />{{ formatMessage(messages.saveProvider) }}
@@ -2404,6 +2569,35 @@ onMounted(async () => {
     padding: var(--gap-sm) var(--gap-md) 0;
     border-top: 1px solid
         var(--settings-divider, color-mix(in srgb, var(--surface-4) 55%, transparent));
+}
+
+.ai-provider-custom-form,
+.ai-paste-import-form {
+    display: flex;
+    height: 100%;
+    min-width: 0;
+    flex-direction: column;
+    overflow-y: auto;
+    padding: var(--gap-xl);
+    box-sizing: border-box;
+    scrollbar-gutter: stable;
+    animation: ai-panel-in 180ms ease both;
+}
+
+.ai-provider-overview,
+.ai-provider-detail {
+    animation: ai-panel-in 180ms ease both;
+}
+
+@keyframes ai-panel-in {
+    from {
+        opacity: 0;
+        transform: translateY(0.25rem);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
 }
 
 .ai-provider-custom-form textarea {

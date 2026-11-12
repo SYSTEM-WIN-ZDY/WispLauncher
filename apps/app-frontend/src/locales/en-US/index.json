@@ -284,6 +284,294 @@
   "app.action-bar.view-logs": {
     "message": "View logs"
   },
+  "app.ai-settings.add-custom-provider": {
+    "message": "Add custom provider"
+  },
+  "app.ai-settings.add-model": {
+    "message": "Add model"
+  },
+  "app.ai-settings.all-providers": {
+    "message": "All"
+  },
+  "app.ai-settings.api-key": {
+    "message": "API key"
+  },
+  "app.ai-settings.api-key-configured": {
+    "message": "A key is stored securely in the operating system credential store."
+  },
+  "app.ai-settings.api-key-optional": {
+    "message": "No key is stored. Local providers can work without one."
+  },
+  "app.ai-settings.bedrock.access-key-id": {
+    "message": "AWS access key ID"
+  },
+  "app.ai-settings.bedrock.api-key": {
+    "message": "API key"
+  },
+  "app.ai-settings.bedrock.authentication": {
+    "message": "Authentication"
+  },
+  "app.ai-settings.bedrock.aws-credentials": {
+    "message": "AWS credentials"
+  },
+  "app.ai-settings.bedrock.secret-access-key": {
+    "message": "AWS secret access key"
+  },
+  "app.ai-settings.bedrock.session-token": {
+    "message": "AWS session token (optional)"
+  },
+  "app.ai-settings.cancel": {
+    "message": "Cancel"
+  },
+  "app.ai-settings.clear-credential": {
+    "message": "Clear credential"
+  },
+  "app.ai-settings.clear-key": {
+    "message": "Clear key"
+  },
+  "app.ai-settings.configured-models": {
+    "message": "{count, plural, one {# text model} other {# text models}}"
+  },
+  "app.ai-settings.credential-configured": {
+    "message": "Stored securely in the operating system credential store."
+  },
+  "app.ai-settings.custom-provider-badge": {
+    "message": "Custom"
+  },
+  "app.ai-settings.custom-provider-description": {
+    "message": "Add your own OpenAI-compatible or other endpoint. Imported providers are deduplicated by service endpoint."
+  },
+  "app.ai-settings.custom-provider-models": {
+    "message": "Models (comma-separated)"
+  },
+  "app.ai-settings.custom-provider-name": {
+    "message": "Name"
+  },
+  "app.ai-settings.custom-provider-protocol": {
+    "message": "Protocol"
+  },
+  "app.ai-settings.custom-provider-title": {
+    "message": "Custom provider"
+  },
+  "app.ai-settings.default-model": {
+    "message": "Default model"
+  },
+  "app.ai-settings.default-model-auto": {
+    "message": "Auto (first enabled)"
+  },
+  "app.ai-settings.default-model-badge": {
+    "message": "Default"
+  },
+  "app.ai-settings.description": {
+    "message": "Configure text models once, then use them across launcher features."
+  },
+  "app.ai-settings.disabled": {
+    "message": "Disabled"
+  },
+  "app.ai-settings.disabled-providers": {
+    "message": "Disabled providers"
+  },
+  "app.ai-settings.enabled": {
+    "message": "Enabled"
+  },
+  "app.ai-settings.enabled-providers": {
+    "message": "Enabled providers"
+  },
+  "app.ai-settings.endpoint": {
+    "message": "API endpoint"
+  },
+  "app.ai-settings.field.account-id": {
+    "message": "Account ID"
+  },
+  "app.ai-settings.field.api-version": {
+    "message": "API version"
+  },
+  "app.ai-settings.field.deployment": {
+    "message": "Deployment"
+  },
+  "app.ai-settings.field.location": {
+    "message": "Location"
+  },
+  "app.ai-settings.field.project": {
+    "message": "Project ID"
+  },
+  "app.ai-settings.field.region": {
+    "message": "Region"
+  },
+  "app.ai-settings.import-from": {
+    "message": "Import from"
+  },
+  "app.ai-settings.import-from-ccswitch": {
+    "message": "ccswitch / Claude proxy"
+  },
+  "app.ai-settings.import-from-codex": {
+    "message": "Codex CLI (config.toml)"
+  },
+  "app.ai-settings.import-from-gemini": {
+    "message": "Gemini CLI (settings.json)"
+  },
+  "app.ai-settings.import-from-openclaw": {
+    "message": "OpenClaw / Claude Code (claude.json)"
+  },
+  "app.ai-settings.import-not-found": {
+    "message": "Config file not found. Make sure the tool is installed and configured."
+  },
+  "app.ai-settings.import-paste": {
+    "message": "Paste OpenAI-compatible config"
+  },
+  "app.ai-settings.import-source-hint": {
+    "message": "Pick the tool whose configuration you want to import."
+  },
+  "app.ai-settings.imported-from": {
+    "message": "Imported from {source}"
+  },
+  "app.ai-settings.imported-models": {
+    "message": "{count, plural, one {# imported model} other {# imported models}}"
+  },
+  "app.ai-settings.looking-for-translation": {
+    "message": "Looking for content translation?"
+  },
+  "app.ai-settings.looking-for-translation.description": {
+    "message": "Translating project titles and descriptions is configured under Language & translation. AI providers here can power that feature when you pick the AI translation service."
+  },
+  "app.ai-settings.master-switch": {
+    "message": "Enable AI features"
+  },
+  "app.ai-settings.master-switch-description": {
+    "message": "When disabled, AI actions and provider choices are hidden across the launcher."
+  },
+  "app.ai-settings.model-id": {
+    "message": "Model ID"
+  },
+  "app.ai-settings.model-name": {
+    "message": "Display name (optional)"
+  },
+  "app.ai-settings.models": {
+    "message": "Text models"
+  },
+  "app.ai-settings.no-matching-models": {
+    "message": "No models match your search."
+  },
+  "app.ai-settings.no-models": {
+    "message": "No models are available. Add a model ID to continue."
+  },
+  "app.ai-settings.no-providers": {
+    "message": "No providers found."
+  },
+  "app.ai-settings.oauth.check": {
+    "message": "Check authorization status"
+  },
+  "app.ai-settings.oauth.checking": {
+    "message": "Checking authorization status"
+  },
+  "app.ai-settings.oauth.code": {
+    "message": "Authorization code"
+  },
+  "app.ai-settings.oauth.connect": {
+    "message": "Connect account"
+  },
+  "app.ai-settings.oauth.connected": {
+    "message": "Account connected"
+  },
+  "app.ai-settings.oauth.copy-code": {
+    "message": "Copy authorization code"
+  },
+  "app.ai-settings.oauth.denied": {
+    "message": "Authorization was denied."
+  },
+  "app.ai-settings.oauth.disconnect": {
+    "message": "Disconnect"
+  },
+  "app.ai-settings.oauth.expired": {
+    "message": "The authorization code expired. Start again."
+  },
+  "app.ai-settings.oauth.open": {
+    "message": "Open authorization page"
+  },
+  "app.ai-settings.oauth.pending": {
+    "message": "Complete authorization in your browser. This page will update automatically."
+  },
+  "app.ai-settings.oauth.reconnect": {
+    "message": "Reconnect account"
+  },
+  "app.ai-settings.open-language-translation": {
+    "message": "Open Language & translation"
+  },
+  "app.ai-settings.paste-placeholder": {
+    "message": "One entry per line: name[TAB]endpoint[TAB]key[TAB]model1,model2 — or a JSON array"
+  },
+  "app.ai-settings.refresh-models": {
+    "message": "Fetch models"
+  },
+  "app.ai-settings.refreshing-models": {
+    "message": "Fetching…"
+  },
+  "app.ai-settings.save-credential": {
+    "message": "Save credential"
+  },
+  "app.ai-settings.save-custom-provider": {
+    "message": "Save"
+  },
+  "app.ai-settings.save-key": {
+    "message": "Save key"
+  },
+  "app.ai-settings.save-provider": {
+    "message": "Save provider"
+  },
+  "app.ai-settings.saved": {
+    "message": "Provider settings saved."
+  },
+  "app.ai-settings.search": {
+    "message": "Search providers"
+  },
+  "app.ai-settings.search-models": {
+    "message": "Search models"
+  },
+  "app.ai-settings.sponsored-providers": {
+    "message": "Sponsored providers"
+  },
+  "app.ai-settings.test": {
+    "message": "Test provider"
+  },
+  "app.ai-settings.test-model": {
+    "message": "Test model"
+  },
+  "app.ai-settings.test-success": {
+    "message": "Connection succeeded: {response}"
+  },
+  "app.ai-settings.testing": {
+    "message": "Testing…"
+  },
+  "app.ai-settings.title": {
+    "message": "AI providers"
+  },
+  "app.ai-settings.vertex.service-account": {
+    "message": "Service-account JSON"
+  },
+  "app.ai-settings.vertex.service-account-description": {
+    "message": "Paste the complete Google Cloud service-account JSON document."
+  },
+  "app.ai-settings.visit-website": {
+    "message": "Visit website"
+  },
+  "app.ai.history.delete": {
+    "message": "Delete conversation"
+  },
+  "app.ai.history.empty": {
+    "message": "No conversations yet"
+  },
+  "app.ai.history.new": {
+    "message": "New chat"
+  },
+  "app.ai.history.title": {
+    "message": "History"
+  },
+  "app.ai.history.unnamed": {
+    "message": "Unnamed conversation"
+  },
+  "app.ai.title": {
+    "message": "AI assistant"
+  },
   "app.appearance-settings.accent-color.blue": {
     "message": "Blue"
   },
@@ -670,6 +958,12 @@
   },
   "app.browse.choose-instance": {
     "message": "Choose instance"
+  },
+  "app.browse.curseforge-configure": {
+    "message": "Set up API key"
+  },
+  "app.browse.curseforge-unconfigured-notice": {
+    "message": "Without a CurseForge API key, browsing and downloads run through the accelerated mirror source. Configure a key to use the official API and CDN."
   },
   "app.browse.discover-content": {
     "message": "Discover content"
@@ -2235,7 +2529,7 @@
     "message": "Copy"
   },
   "app.home.ai.edit-hint": {
-    "message": "Create instances, install mods, manage accounts and fix launch errors."
+    "message": "Create instances, install mods, query live versions and resources, and fix launch errors."
   },
   "app.home.ai.error": {
     "message": "Something went wrong"
@@ -2256,8 +2550,14 @@
   "app.home.ai.greeting": {
     "message": "What can I help you with?"
   },
-  "app.home.ai.hint": {
-    "message": "Enter to send"
+  "app.home.ai.model-auto": {
+    "message": "Auto (default model)"
+  },
+  "app.home.ai.model-auto-short": {
+    "message": "Auto"
+  },
+  "app.home.ai.model-select": {
+    "message": "Model"
   },
   "app.home.ai.new-chat": {
     "message": "New chat"
@@ -2267,6 +2567,9 @@
   },
   "app.home.ai.open-settings-cta": {
     "message": "Open AI settings"
+  },
+  "app.home.ai.operations-header": {
+    "message": "Operations"
   },
   "app.home.ai.placeholder": {
     "message": "Ask about instances, mods or errors…"
@@ -2284,16 +2587,88 @@
     "message": "Create an instance"
   },
   "app.home.ai.suggestion.mods": {
-    "message": "Install mods"
+    "message": "Install a shader pack"
   },
   "app.home.ai.suggestion.repair": {
     "message": "Fix an error"
+  },
+  "app.home.ai.suggestion.resources": {
+    "message": "Query mod loaders"
+  },
+  "app.home.ai.suggestion.versions": {
+    "message": "Check Minecraft versions"
   },
   "app.home.ai.thinking": {
     "message": "Thinking…"
   },
   "app.home.ai.title": {
     "message": "Wisp"
+  },
+  "app.home.ai.tool.check-content-updates": {
+    "message": "Check content updates"
+  },
+  "app.home.ai.tool.check-for-update": {
+    "message": "Check for a launcher update"
+  },
+  "app.home.ai.tool.create-instance": {
+    "message": "Create an instance"
+  },
+  "app.home.ai.tool.create-offline-account": {
+    "message": "Create offline account"
+  },
+  "app.home.ai.tool.instance-detail": {
+    "message": "Read instance details"
+  },
+  "app.home.ai.tool.install-resource": {
+    "message": "Install a resource"
+  },
+  "app.home.ai.tool.loader-versions": {
+    "message": "Query loader versions"
+  },
+  "app.home.ai.tool.minecraft-versions": {
+    "message": "Query Minecraft versions"
+  },
+  "app.home.ai.tool.launcher-version": {
+    "message": "Read launcher version"
+  },
+  "app.home.ai.tool.list-accounts": {
+    "message": "List accounts"
+  },
+  "app.home.ai.tool.list-instances": {
+    "message": "List instances"
+  },
+  "app.home.ai.tool.list-instance-content": {
+    "message": "List instance content"
+  },
+  "app.home.ai.tool.remove-account": {
+    "message": "Remove an account"
+  },
+  "app.home.ai.tool.repair-instance": {
+    "message": "Repair an instance"
+  },
+  "app.home.ai.tool.resource-info": {
+    "message": "Read resource details"
+  },
+  "app.home.ai.tool.search-resources": {
+    "message": "Search resources"
+  },
+  "app.home.ai.tool.set-default-account": {
+    "message": "Set the default account"
+  },
+  "app.home.ai.tool.sign-in-device": {
+    "message": "Sign in with a device code"
+  },
+  "app.home.ai.tool.sign-in-microsoft": {
+    "message": "Sign in with Microsoft"
+  },
+  "app.home.ai.tool.sign-in-mojang": {
+    "message": "Sign in with Mojang"
+  },
+  "app.home.ai.tool.update-instance": {
+    "message": "Update instance content"
+  },
+  "app.home.ai.tool.update-launcher": {
+    "message": "Update the launcher"
   },
   "app.home.ai.working": {
     "message": "Working…"
@@ -2648,12 +3023,6 @@
   },
   "app.home.shortcut.server.players-online": {
     "message": "{count} online"
-  },
-  "app.home.tabs.ai": {
-    "message": "AI"
-  },
-  "app.home.tabs.widgets": {
-    "message": "Widgets"
   },
   "app.home.widgets.add": {
     "message": "Add widget"
@@ -8241,6 +8610,9 @@
   "app.multiplayer.verifying": {
     "message": "Verifying..."
   },
+  "app.navigation.ai": {
+    "message": "AI assistant"
+  },
   "app.navigation.create-instance": {
     "message": "Create new instance"
   },
@@ -11953,7 +12325,7 @@
     "message": "CurseForge"
   },
   "app.settings.resources.curseforge-mirror-description": {
-    "message": "CurseForge file downloads."
+    "message": "CurseForge file downloads and API requests. In mirror modes, requests are proxied through an accelerated source, so browsing can work without an API key."
   },
   "app.settings.resources.curseforge-restriction-bypass": {
     "message": "Automatically download restricted CurseForge files"
@@ -13976,6 +14348,78 @@
   },
   "create.import.title": {
     "message": "Import Existing"
+  },
+  "create.instance.download": {
+    "message": "Download"
+  },
+  "create.instance.loader.game-version": {
+    "message": "Game version"
+  },
+  "create.instance.loader.load-failed": {
+    "message": "Failed to load loader versions"
+  },
+  "create.instance.loader.no-version": {
+    "message": "Pick a game version first"
+  },
+  "create.instance.loader.no-version-action": {
+    "message": "Select a game version"
+  },
+  "create.instance.loader.other": {
+    "message": "Other uncommon loaders"
+  },
+  "create.instance.loader.stable": {
+    "message": "Stable"
+  },
+  "create.instance.loader.subtitle": {
+    "message": "Optional. Without a loader, a vanilla instance is created."
+  },
+  "create.instance.loader.title": {
+    "message": "Select a mod loader"
+  },
+  "create.instance.loader.unsupported": {
+    "message": "{loader} does not support game version {version}"
+  },
+  "create.instance.name.label": {
+    "message": "Instance name"
+  },
+  "create.instance.name.placeholder": {
+    "message": "Name your instance"
+  },
+  "create.instance.starting": {
+    "message": "Starting download…"
+  },
+  "create.instance.version.back": {
+    "message": "Back"
+  },
+  "create.instance.version.count": {
+    "message": "{count, plural, one {# version} other {# versions}}"
+  },
+  "create.instance.version.group.ancient": {
+    "message": "Ancient"
+  },
+  "create.instance.version.group.fools": {
+    "message": "April Fools"
+  },
+  "create.instance.version.group.release": {
+    "message": "Releases"
+  },
+  "create.instance.version.group.snapshot": {
+    "message": "Snapshots"
+  },
+  "create.instance.version.latest": {
+    "message": "Latest"
+  },
+  "create.instance.version.load-failed": {
+    "message": "Failed to load game versions"
+  },
+  "create.instance.version.retry": {
+    "message": "Retry"
+  },
+  "create.instance.version.subtitle": {
+    "message": "Pick which version of Minecraft to install"
+  },
+  "create.instance.version.title": {
+    "message": "Select a game version"
   },
   "create.new.description": {
     "message": "Create a new Minecraft instance from scratch."

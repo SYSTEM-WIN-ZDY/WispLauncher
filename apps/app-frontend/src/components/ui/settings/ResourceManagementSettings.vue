@@ -392,7 +392,8 @@ const messages = defineMessages({
     },
     curseforgeMirrorDescription: {
         id: 'app.settings.resources.curseforge-mirror-description',
-        defaultMessage: 'CurseForge file downloads.',
+        defaultMessage:
+            'CurseForge file downloads and API requests. In mirror modes, requests are proxied through an accelerated source, so browsing can work without an API key.',
     },
     curseforgeRestrictionBypass: {
         id: 'app.settings.resources.curseforge-restriction-bypass',

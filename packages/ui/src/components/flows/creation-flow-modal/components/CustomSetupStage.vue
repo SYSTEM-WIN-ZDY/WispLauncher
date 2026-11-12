@@ -853,21 +853,24 @@ const loaderVersionSelectorLabels = computed(() => {
     const loader = selectedLoader.value
     const gameVersion = selectedGameVersion.value
     let resolvedEmpty = false
+    let loadFailed = false
 
     if (loader && gameVersion && !isPaperLike.value && loader !== 'vanilla') {
         const apiLoader = toApiLoaderName(loader)
         const cacheKey = loaderMetadataCacheKey(apiLoader, gameVersion)
-        resolvedEmpty =
-            loaderSupportState(
-                ctx.loaderMetadataStatus.value[cacheKey] ?? 'unknown',
-                ctx.loaderVersionsCache.value[cacheKey],
-                gameVersion,
-            ) === 'unsupported'
+        const support = loaderSupportState(
+            ctx.loaderMetadataStatus.value[cacheKey] ?? 'unknown',
+            ctx.loaderVersionsCache.value[cacheKey],
+            gameVersion,
+        )
+        resolvedEmpty = support === 'unsupported'
+        loadFailed = support === 'error'
     }
 
-    return loaderVersionSelectorText(loaderVersionsLoading.value, resolvedEmpty, {
+    return loaderVersionSelectorText(loaderVersionsLoading.value, resolvedEmpty, loadFailed, {
         loading,
         empty,
+        loadFailed: formatMessage(messages.loaderCompatibilityLoadFailed),
         placeholder,
         searchPlaceholder,
     })

@@ -546,7 +546,7 @@ defineExpose({ openWidgetPicker, setLayout })
         @save="saveGreetingSettings"
     />
     <section class="home-dashboard p-6 pb-20" :class="{ 'is-dragging': dragging }">
-        <div ref="gridContainer" class="mx-auto w-full max-w-[96rem]">
+        <div ref="gridContainer" class="mx-auto w-full max-w-[120rem]">
             <Draggable
                 :list="draggableWidgets"
                 item-key="id"

@@ -5,6 +5,7 @@ import {
     BookmarkIcon,
     CheckIcon,
     ChevronDownIcon,
+    CircleAlertIcon,
     ClipboardCopyIcon,
     CurseForgeIcon,
     ExternalIcon,
@@ -211,13 +212,13 @@ function resolveInitialContentSource(): BrowseContentSource {
     ) {
         return 'planet_minecraft'
     }
-    if (curseForgeCapability.value.configured && route.query.source === 'curseforge') {
+    if (route.query.source === 'curseforge') {
         return 'curseforge'
     }
     if (route.query.source === 'modrinth') {
         return 'modrinth'
     }
-    if (rememberedContentSource === 'curseforge' && curseForgeCapability.value.configured) {
+    if (rememberedContentSource === 'curseforge') {
         return 'curseforge'
     }
     if (rememberedContentSource === 'modrinth') {
@@ -966,6 +967,15 @@ const messages = defineMessages({
         id: 'app.browse.source.curseforge',
         defaultMessage: 'CurseForge',
     },
+    curseForgeUnconfiguredNotice: {
+        id: 'app.browse.curseforge-unconfigured-notice',
+        defaultMessage:
+            'Without a CurseForge API key, browsing and downloads run through the accelerated mirror source. Configure a key to use the official API and CDN.',
+    },
+    curseForgeConfigureCta: {
+        id: 'app.browse.curseforge-configure',
+        defaultMessage: 'Set up API key',
+    },
     mcArchiveSource: {
         id: 'app.browse.source.mcarchive',
         defaultMessage: 'MCArchive',
@@ -1012,15 +1022,7 @@ const sourceOptions = computed(() =>
         : [
               { id: 'all' as const, label: messages.allSources, icon: GlobeIcon },
               { id: 'modrinth' as const, label: messages.modrinthSource, icon: ModrinthIcon },
-              ...(curseForgeCapability.value.configured
-                  ? [
-                        {
-                            id: 'curseforge' as const,
-                            label: messages.curseForgeSource,
-                            icon: CurseForgeIcon,
-                        },
-                    ]
-                  : []),
+              { id: 'curseforge' as const, label: messages.curseForgeSource, icon: CurseForgeIcon },
               ...(projectType.value === 'mod' && mcArchiveAvailable.value
                   ? [
                         {
@@ -2300,6 +2302,10 @@ function selectContentSource(source: string) {
     }
 }
 
+function openCurseForgeSettings() {
+    void router.push('/settings#content-downloads')
+}
+
 watch(
     [
         () => searchState.query.value,
@@ -2584,6 +2590,26 @@ provideBrowseManager({
                     class="mb-3 rounded-lg border border-solid border-surface-4 bg-surface-2 p-3 text-sm"
                 >
                     {{ resourceSearchNotice }}
+                </div>
+                <div
+                    v-else-if="contentSource === 'curseforge' && !curseForgeCapability.configured"
+                    role="status"
+                    class="mb-3 rounded-lg border border-orange bg-highlight-orange p-3"
+                >
+                    <div class="flex flex-wrap items-center gap-2">
+                        <CircleAlertIcon
+                            class="size-4 shrink-0 text-[var(--color-orange)]"
+                            aria-hidden="true"
+                        />
+                        <p
+                            class="m-0 min-w-0 flex-1 basis-48 text-sm text-[var(--color-text-default)]"
+                        >
+                            {{ formatMessage(messages.curseForgeUnconfiguredNotice) }}
+                        </p>
+                        <Button type="base" size="sm" @click="openCurseForgeSettings">
+                            {{ formatMessage(messages.curseForgeConfigureCta) }}
+                        </Button>
+                    </div>
                 </div>
             </template>
         </BrowsePageLayout>
