@@ -52,6 +52,11 @@ pub(crate) async fn create_instance(
     }
 
     let result = async {
+        // The `latest` alias is pinned to the concrete release it names at
+        // creation time so the instance records a real version id.
+        let game_version =
+            crate::launcher::resolve_game_version_alias(&input.game_version)
+                .await?;
         if let Some(game_dir_override) = input.game_dir_override.as_deref() {
             // External game directories are created before the launcher
             // resolves them with `canonicalize` during installation.
@@ -73,7 +78,7 @@ pub(crate) async fn create_instance(
 
         let loader_version = if input.loader != ModLoader::Vanilla {
             get_loader_version_from_profile(
-                &input.game_version,
+                &game_version,
                 input.loader,
                 input.loader_version.as_deref(),
             )
@@ -118,7 +123,7 @@ pub(crate) async fn create_instance(
             name: "Default".to_string(),
             source_kind: content_source_kind(&input.link),
             status: ContentSetStatus::Available,
-            game_version: input.game_version,
+            game_version: game_version,
             protocol_version: None,
             loader: input.loader,
             loader_version,

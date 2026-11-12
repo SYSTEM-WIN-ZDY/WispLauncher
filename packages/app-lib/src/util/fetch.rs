@@ -670,10 +670,6 @@ fn explicit_mirror_routes(
                        base: &str,
                        path: String,
                        source: DownloadRouteSource| {
-        // Disabled MCIM.
-        if source == DownloadRouteSource::Mcim {
-            return;
-        }
         if let Some(url) = url_with_base(&parsed, base, &path) {
             routes.push(route(url, source, true, supports_range));
         }
@@ -789,6 +785,22 @@ fn explicit_mirror_routes(
             format!("/curseforge{path}"),
             DownloadRouteSource::Mcim,
         ),
+        // MCIMirror mirrors the CurseForge file CDN paths as-is; files it
+        // does not cache redirect to a Cloudflare edge, which the download
+        // redirect rules follow.
+        CURSEFORGE_EDGE_HOST | FETCH_MEDIAFILEZ_FORGECDN_NET => push_mirror(
+            &mut routes,
+            MCIM_BASE_URL,
+            path.to_string(),
+            DownloadRouteSource::Mcim,
+        ),
+        // Same-path mirror for Modrinth file downloads.
+        modrinth_cdn::HOST => push_mirror(
+            &mut routes,
+            MCIM_BASE_URL,
+            path.to_string(),
+            DownloadRouteSource::Mcim,
+        ),
         _ => {}
     }
 
@@ -809,8 +821,15 @@ fn is_official_version_manifest_url(url: &str) -> bool {
     route_policy::is_official_version_manifest_url(url)
 }
 
-fn order_auto_routes(routes: &mut [DownloadRoute], resource: ResourceClass) {
+fn order_auto_routes(
+    routes: &mut [DownloadRoute],
+    resource: ResourceClass,
+    mirror_first: bool,
+) {
     let health = ROUTE_HEALTH.lock().clone();
+    // `mirror_first` leads with mirror routes on ties: in mirror-preferring
+    // locales the official loader maven hosts can be unreachable while the
+    // mirror proxy serves the same content.
     routes.sort_by(|left, right| {
         let route_health = |route: &DownloadRoute| {
             let Some(key) = route_health_key(route, resource) else {
@@ -836,11 +855,15 @@ fn order_auto_routes(routes: &mut [DownloadRoute], resource: ResourceClass) {
                     .cmp(&right_health.consecutive_failures)
             })
             .then_with(|| {
-                // Automatic content downloads start from the supplied
-                // official URL. Health can still move a failing official
-                // route behind a mirror, but connectivity alone is not a
-                // reason to call a mirror faster.
-                (!is_official_route(left)).cmp(&(!is_official_route(right)))
+                if mirror_first {
+                    (!left.is_mirror).cmp(&(!right.is_mirror))
+                } else {
+                    // Automatic content downloads start from the supplied
+                    // official URL. Health can still move a failing official
+                    // route behind a mirror, but connectivity alone is not a
+                    // reason to call a mirror faster.
+                    (!is_official_route(left)).cmp(&(!is_official_route(right)))
+                }
             })
             .then_with(|| {
                 (right_health.success_samples > 0)
@@ -856,8 +879,33 @@ fn order_auto_routes(routes: &mut [DownloadRoute], resource: ResourceClass) {
                 };
                 ordering.unwrap_or(std::cmp::Ordering::Equal)
             })
-            .then_with(|| left.is_mirror.cmp(&right.is_mirror))
+            .then_with(|| {
+                if mirror_first {
+                    (!left.is_mirror).cmp(&(!right.is_mirror))
+                } else {
+                    left.is_mirror.cmp(&right.is_mirror)
+                }
+            })
     });
+}
+
+/// Auto mode leads with mirror routes for Loader resources (loader maven
+/// metadata and installer jars) when the locale prefers mirrors: the
+/// official maven hosts for those loaders are frequently unreachable in
+/// those regions, while the mirror proxy answers for them.
+fn auto_loader_mirror_first(resource: ResourceClass) -> bool {
+    let locale_prefers_mirror = crate::State::get_if_initialized()
+        .is_some_and(|state| state.auto_prefers_mirror());
+    loader_auto_mirror_first(resource, locale_prefers_mirror)
+}
+
+/// Pure ordering decision so the routing tests do not require a live
+/// launcher state.
+fn loader_auto_mirror_first(
+    resource: ResourceClass,
+    auto_prefers_mirror: bool,
+) -> bool {
+    matches!(resource, ResourceClass::Loader) && auto_prefers_mirror
 }
 
 pub fn resolve_download_routes_for(
@@ -884,9 +932,11 @@ pub fn resolve_download_routes_for(
         {
             routes.sort_by_key(|route| route.is_mirror)
         }
-        crate::state::DownloadSourceMode::Auto => {
-            order_auto_routes(&mut routes, resource)
-        }
+        crate::state::DownloadSourceMode::Auto => order_auto_routes(
+            &mut routes,
+            resource,
+            auto_loader_mirror_first(resource),
+        ),
         crate::state::DownloadSourceMode::OfficialOnly => {
             routes.retain(|route| !route.is_mirror);
         }
@@ -4288,7 +4338,11 @@ async fn ensure_task_routes_probed(
             });
         }
     }
-    order_auto_routes(routes, request.resource);
+    order_auto_routes(
+        routes,
+        request.resource,
+        auto_loader_mirror_first(request.resource),
+    );
 }
 
 pub(crate) async fn prepare_native_download_routes(
@@ -4308,7 +4362,11 @@ pub(crate) async fn prepare_native_download_routes(
     if source_mode_for_resource(request.resource)
         == crate::state::DownloadSourceMode::Auto
     {
-        order_auto_routes(routes, request.resource);
+        order_auto_routes(
+            routes,
+            request.resource,
+            auto_loader_mirror_first(request.resource),
+        );
     }
 }
 
@@ -8277,21 +8335,50 @@ mod tests {
                 "https://cdn-alt.modrinth.com/data/other.jar?x=%2b",
             ]);
             let routes = build_download_routes(&request, mode);
-            assert_eq!(routes.len(), 2);
+            match mode {
+                crate::state::DownloadSourceMode::OfficialOnly => {
+                    assert_eq!(routes.len(), 2);
+                    assert_eq!(
+                        routes[0].url,
+                        "https://cdn.modrinth.com/data/pack.mrpack"
+                    );
+                    assert_eq!(
+                        routes[1].url,
+                        "https://cdn.modrinth.com/data/other.jar?x=%2b"
+                    );
+                }
+                _ => {
+                    // Each URL contributes one MCIMirror copy next to its
+                    // official CDN route.
+                    assert_eq!(routes.len(), 4);
+                    let urls: Vec<&str> =
+                        routes.iter().map(|route| route.url.as_str()).collect();
+                    assert!(urls.contains(
+                        &"https://cdn.modrinth.com/data/pack.mrpack"
+                    ));
+                    assert!(urls.contains(
+                        &"https://cdn.modrinth.com/data/other.jar?x=%2b"
+                    ));
+                    assert!(urls.contains(
+                        &"https://mod.mcimirror.top/data/pack.mrpack"
+                    ));
+                    assert!(urls.contains(
+                        &"https://mod.mcimirror.top/data/other.jar?x=%2b"
+                    ));
+                }
+            }
+            assert!(!routes.iter().any(|route| route.url.contains("cdn-alt")));
+            let official =
+                routes.iter().find(|route| !route.is_mirror).unwrap();
             assert_eq!(
-                routes[0].url,
+                official.url,
                 "https://cdn.modrinth.com/data/pack.mrpack"
             );
+            assert_eq!(official.source, DownloadRouteSource::Official);
+            assert!(is_official_modrinth_download_url(&official.url));
+            assert_eq!(modrinth_request_kind(&official.url), Some("CDN"));
             assert_eq!(
-                routes[1].url,
-                "https://cdn.modrinth.com/data/other.jar?x=%2b"
-            );
-            assert!(!routes.iter().any(|route| route.url.contains("cdn-alt")));
-            assert_eq!(routes[0].source, DownloadRouteSource::Official);
-            assert!(is_official_modrinth_download_url(&routes[0].url));
-            assert_eq!(modrinth_request_kind(&routes[0].url), Some("CDN"));
-            assert_eq!(
-                infer_resource_class(&routes[0].url),
+                infer_resource_class(&official.url),
                 ResourceClass::Modrinth
             );
         }
@@ -8907,7 +8994,11 @@ mod tests {
             },
         );
 
-        order_auto_routes(&mut routes, ResourceClass::Modrinth);
+        order_auto_routes(
+            &mut routes,
+            ResourceClass::Modrinth,
+            auto_loader_mirror_first(ResourceClass::Modrinth),
+        );
 
         assert_eq!(routes[0].source, DownloadRouteSource::Official);
         *ROUTE_HEALTH.lock() = previous_health;
@@ -8943,9 +9034,26 @@ mod tests {
                             "https://mod.tianpao.top/unknown",
                         ]);
                 let routes = build_download_routes(&request, mode);
-                assert_eq!(routes.len(), 1);
-                assert_eq!(routes[0].url, official);
-                assert_eq!(routes[0].source, DownloadRouteSource::Official);
+                // The official route always survives; no retired tianpao host
+                // remains after normalization.
+                assert!(
+                    routes
+                        .iter()
+                        .any(|route| route.url == official && !route.is_mirror)
+                );
+                assert!(
+                    routes.iter().all(|route| !route.url.contains("tianpao"))
+                );
+                // Every mirror route is a same-path MCIMirror copy of the
+                // official URL.
+                let official_url = Url::parse(official).unwrap();
+                for route in routes.iter().filter(|route| route.is_mirror) {
+                    assert_eq!(route.source, DownloadRouteSource::Mcim);
+                    assert_eq!(
+                        Url::parse(&route.url).unwrap().path(),
+                        official_url.path()
+                    );
+                }
             }
             assert!(
                 resolve_download_routes_for(
@@ -8960,9 +9068,11 @@ mod tests {
                 ResourceClass::Modpack,
             )
             .with_candidate_urls(["https://cdn.modrinth.com/data/file.jar"]);
-            assert_eq!(
-                build_download_routes(&request, mode)[0].url,
-                "https://cdn.modrinth.com/data/file.jar"
+            assert!(
+                build_download_routes(&request, mode)
+                    .iter()
+                    .any(|route| route.url
+                        == "https://cdn.modrinth.com/data/file.jar")
             );
         }
     }
@@ -9241,15 +9351,16 @@ mod tests {
             ResourceClass::MinecraftLibrary,
             crate::state::DownloadSourceMode::MirrorPreferred,
         );
-        assert_eq!(routes.len(), 2);
+        // Four CN maven mirrors, then the official fallback.
+        assert_eq!(routes.len(), 5);
         assert_eq!(
             routes[0].url,
             "https://maven.aliyun.com/repository/public/org/javassist/javassist/3.30.2-GA/javassist-3.30.2-GA.jar"
         );
         assert!(routes[0].is_mirror);
 
-        assert_eq!(routes[1].url, source);
-        assert!(!routes[1].is_mirror);
+        assert_eq!(routes[4].url, source);
+        assert!(!routes[4].is_mirror);
 
         let official_only = resolve_download_routes_for(
             source,
@@ -9303,6 +9414,65 @@ mod tests {
     }
 
     #[test]
+    fn curseforge_and_modrinth_files_have_mcimirror_routes() {
+        for (source, mirror_url, resource) in [
+            (
+                "https://edge.forgecdn.net/files/4134/12345678/some_mod.jar",
+                "https://mod.mcimirror.top/files/4134/12345678/some_mod.jar",
+                ResourceClass::CurseForge,
+            ),
+            (
+                "https://mediafilez.forgecdn.net/files/4134/12345678/some_mod.jar",
+                "https://mod.mcimirror.top/files/4134/12345678/some_mod.jar",
+                ResourceClass::CurseForge,
+            ),
+            (
+                "https://cdn.modrinth.com/data/abcdef12/file-1.0.0.jar",
+                "https://mod.mcimirror.top/data/abcdef12/file-1.0.0.jar",
+                ResourceClass::Modrinth,
+            ),
+        ] {
+            let routes = resolve_download_routes_for(
+                source,
+                resource,
+                crate::state::DownloadSourceMode::MirrorPreferred,
+            );
+            assert_eq!(routes.len(), 2);
+            assert_eq!(routes[0].url, mirror_url);
+            assert!(routes[0].is_mirror);
+            assert_eq!(routes[0].source, DownloadRouteSource::Mcim);
+            // Mirrors must not receive the CurseForge API key.
+            assert!(!routes[0].allow_sensitive_headers);
+            assert_eq!(routes[1].url, source);
+            assert_eq!(routes[1].source, DownloadRouteSource::Official);
+            assert!(!routes[1].is_mirror);
+
+            let official_only = resolve_download_routes_for(
+                source,
+                resource,
+                crate::state::DownloadSourceMode::OfficialOnly,
+            );
+            assert_eq!(official_only.len(), 1);
+            assert_eq!(official_only[0].url, source);
+        }
+
+        let api = "https://api.curseforge.com/v1/mods/123456";
+        let routes = resolve_download_routes_for(
+            api,
+            ResourceClass::CurseForge,
+            crate::state::DownloadSourceMode::MirrorPreferred,
+        );
+        assert_eq!(routes.len(), 2);
+        assert_eq!(
+            routes[0].url,
+            "https://mod.mcimirror.top/curseforge/v1/mods/123456"
+        );
+        assert_eq!(routes[0].source, DownloadRouteSource::Mcim);
+        assert!(!routes[0].allow_sensitive_headers);
+        assert_eq!(routes[1].url, api);
+    }
+
+    #[test]
     fn auto_loader_routes_start_official_and_retain_explicit_mirror_preference()
     {
         let _guard = AUTO_SOURCE_TEST_LOCK.lock().unwrap();
@@ -9338,6 +9508,46 @@ mod tests {
     }
 
     #[test]
+    fn auto_loader_routes_lead_with_mirrors_when_the_locale_prefers_them() {
+        let _guard = AUTO_SOURCE_TEST_LOCK.lock().unwrap();
+        let previous_health = std::mem::take(&mut *ROUTE_HEALTH.lock());
+        let source = "https://maven.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml";
+
+        // The pure predicate only promotes mirrors for Loader resources and
+        // only when the locale prefers mirrors.
+        assert!(loader_auto_mirror_first(ResourceClass::Loader, true));
+        assert!(!loader_auto_mirror_first(ResourceClass::Loader, false));
+        assert!(!loader_auto_mirror_first(
+            ResourceClass::MinecraftAsset,
+            true
+        ));
+
+        // Mirror-first ordering puts an explicit mirror ahead of the
+        // official route even with clean, empty health.
+        let mut routes = explicit_mirror_routes(source, ResourceClass::Loader);
+        routes.push(official_route(source, ResourceClass::Loader));
+        assert!(routes.iter().any(|route| route.is_mirror));
+        order_auto_routes(&mut routes, ResourceClass::Loader, true);
+        assert!(routes[0].is_mirror);
+
+        // Without the flag the official route stays first on ties.
+        let mut official_first =
+            explicit_mirror_routes(source, ResourceClass::Loader);
+        official_first.push(official_route(source, ResourceClass::Loader));
+        order_auto_routes(&mut official_first, ResourceClass::Loader, false);
+        assert!(!official_first[0].is_mirror);
+
+        *ROUTE_HEALTH.lock() = previous_health;
+    }
+
+    #[test]
+    fn auto_loader_mirror_first_resolves_false_without_launcher_state() {
+        // Without an initialized launcher state the routing helper must stay
+        // conservative and keep the historical official-first behaviour.
+        assert!(!auto_loader_mirror_first(ResourceClass::Loader));
+    }
+
+    #[test]
     fn maven_central_routes_mirror_to_aliyun_with_official_fallback() {
         for source in [
             "https://repo1.maven.org/maven2/com/example/library/1/library-1.jar?download=1",
@@ -9348,14 +9558,15 @@ mod tests {
                 ResourceClass::MinecraftLibrary,
                 crate::state::DownloadSourceMode::MirrorPreferred,
             );
-            assert_eq!(routes.len(), 2);
+            // Four CN maven mirrors, then the official fallback.
+            assert_eq!(routes.len(), 5);
             assert_eq!(routes[0].source, DownloadRouteSource::Aliyun);
             assert!(routes[0].is_mirror);
             assert!(routes[0]
                 .url
                 .starts_with("https://maven.aliyun.com/repository/public/com/example/library/1/library-1.jar"));
-            assert_eq!(routes[1].url, source);
-            assert_eq!(routes[1].source, DownloadRouteSource::Official);
+            assert_eq!(routes[4].url, source);
+            assert_eq!(routes[4].source, DownloadRouteSource::Official);
         }
 
         let unmatched = resolve_download_routes_for(

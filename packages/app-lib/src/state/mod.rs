@@ -784,6 +784,10 @@ impl State {
         )
     }
 
+    pub(crate) fn auto_prefers_mirror(&self) -> bool {
+        self.auto_prefers_mirror.load(Ordering::Relaxed)
+    }
+
     pub(crate) fn bypass_curseforge_download_restrictions(&self) -> bool {
         self.bypass_curseforge_download_restrictions
             .load(Ordering::Relaxed)

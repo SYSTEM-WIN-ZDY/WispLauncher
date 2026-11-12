@@ -367,7 +367,9 @@ mod range_policy_tests {
 
     #[test]
     fn large_ranges_reserve_global_capacity_and_respect_disk_limit() {
-        assert_eq!(h2_range_limit(128 * 1024 * 1024, 16, 64, 8), 4);
+        // With 16 ranges per file, 64/2 fair-share slots, and a disk limit
+        // of 8 ranges, the disk limit is what binds.
+        assert_eq!(h2_range_limit(128 * 1024 * 1024, 16, 64, 8), 8);
         assert_eq!(h2_range_limit(128 * 1024 * 1024, 16, 4, 8), 2);
         assert_eq!(h2_range_limit(128 * 1024 * 1024, 16, 64, 1), 1);
         assert_eq!(h2_range_limit(1024 * 1024, 16, 64, 8), 1);

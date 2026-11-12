@@ -674,6 +674,19 @@ pub async fn resolve_minecraft_manifest(
     resolve_minecraft_manifest_with_cache(game_version, state, None).await
 }
 
+/// Resolves the `latest` alias to the newest release version id; any other
+/// version string passes through unchanged.
+pub async fn resolve_game_version_alias(
+    game_version: &str,
+) -> crate::Result<String> {
+    if !game_version.eq_ignore_ascii_case("latest") {
+        return Ok(game_version.to_string());
+    }
+    let manifest =
+        crate::api::metadata::get_minecraft_versions_with_cache(None).await?;
+    Ok(manifest.latest.release)
+}
+
 pub async fn resolve_minecraft_manifest_with_cache(
     game_version: &str,
     state: &State,
@@ -684,10 +697,16 @@ pub async fn resolve_minecraft_manifest_with_cache(
     )
     .await?;
 
-    if let Some(idx) = minecraft
-        .versions
-        .iter()
-        .position(|it| it.id == game_version)
+    // The `latest` alias resolves to the manifest's newest release so
+    // callers can request the newest game without a concrete version id.
+    let requested = if game_version.eq_ignore_ascii_case("latest") {
+        minecraft.latest.release.clone()
+    } else {
+        game_version.to_string()
+    };
+
+    if let Some(idx) =
+        minecraft.versions.iter().position(|it| it.id == requested)
     {
         return Ok((minecraft, idx));
     }
@@ -712,7 +731,7 @@ pub async fn resolve_minecraft_manifest_with_cache(
     let idx = refreshed
         .versions
         .iter()
-        .position(|it| it.id == game_version)
+        .position(|it| it.id == requested)
         .ok_or(crate::ErrorKind::LauncherError(format!(
             "Invalid game version: {game_version}"
         )))?;
