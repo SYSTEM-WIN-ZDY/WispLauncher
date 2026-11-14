@@ -41,7 +41,7 @@ for (const suffix of suffixes) {
 for (const file of selected) {
     const name =
         values.platform === 'macos' && file.endsWith('.app.tar.gz')
-            ? 'Axolotl.Launcher_universal.app.tar.gz'
+            ? 'WispLauncher_universal.app.tar.gz'
             : path.basename(file).replaceAll(' ', '.')
     fs.copyFileSync(file, path.join(destination, name))
     if (fs.existsSync(`${file}.sig`))

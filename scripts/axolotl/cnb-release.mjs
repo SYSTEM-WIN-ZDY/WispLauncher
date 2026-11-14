@@ -92,7 +92,7 @@ async function ensureRelease(githubRelease) {
 				name:
 					process.env.CNB_TAG_RELEASE_TITLE ||
 					githubRelease.name ||
-					`Axolotl Launcher ${tag}`,
+					`WispLauncher ${tag}`,
 				body: process.env.CNB_TAG_RELEASE_DESC || githubRelease.body || '',
 				draft: true,
 				prerelease,
@@ -337,7 +337,7 @@ async function finalizeRelease() {
 		method: 'PATCH',
 		headers: { 'Content-Type': 'application/json' },
 		body: JSON.stringify({
-			name: githubRelease.name || `Axolotl Launcher ${tag}`,
+			name: githubRelease.name || `WispLauncher ${tag}`,
 			body: githubRelease.body || '',
 			draft: false,
 			prerelease,

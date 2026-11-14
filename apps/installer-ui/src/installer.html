@@ -3,7 +3,7 @@
 	<head>
 		<meta charset="UTF-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1.0" />
-		<title>Axolotl Launcher</title>
+		<title>Wisp Launcher</title>
 		<style>
 			:root {
 				color-scheme: dark;
@@ -16,12 +16,12 @@
 				--text: #ffffff;
 				--text-secondary: #a1a1aa;
 				--text-tertiary: #71717a;
-				--brand: #f472b6;
-				--brand-strong: #ec4899;
-				--brand-shadow: rgba(244, 114, 182, 0.6);
-				--brand-highlight: rgba(244, 114, 182, 0.2);
-				--brand-highlight-hover: rgba(244, 114, 182, 0.3);
-				--brand-bg: rgba(244, 114, 182, 0.1);
+				--brand: #4f9cff;
+				--brand-strong: #357ffc;
+				--brand-shadow: rgba(79, 156, 255, 0.6);
+				--brand-highlight: rgba(79, 156, 255, 0.2);
+				--brand-highlight-hover: rgba(79, 156, 255, 0.3);
+				--brand-bg: rgba(79, 156, 255, 0.1);
 				--red: #f43f5e;
 				--red-bg: rgba(244, 63, 94, 0.15);
 				--green: #10b981;
@@ -93,7 +93,7 @@
 				left: -10%;
 				width: 40vw;
 				height: 40vw;
-				background: radial-gradient(circle, #8b5cf6 0%, transparent 70%);
+				background: radial-gradient(circle, #357ffc 0%, transparent 70%);
 				opacity: 0.55;
 				animation: float2 14s ease-in-out infinite alternate;
 			}
@@ -120,7 +120,7 @@
 				left: -10%;
 				width: 40vw;
 				height: 40vw;
-				background: radial-gradient(circle, #a855f7 0%, transparent 70%);
+				background: radial-gradient(circle, #1f5ff1 0%, transparent 70%);
 				opacity: 0.7;
 				animation: fastFlow2 3s ease-in-out infinite alternate;
 			}
@@ -428,14 +428,14 @@
 						#ffffff 0%,
 						rgba(255, 255, 255, 0) 65%
 					),
-					linear-gradient(180deg, #fbcfe8 0%, #f472b6 100%);
+					linear-gradient(180deg, #90c4ff 0%, #4f9cff 100%);
 				animation: random-spotlight 16s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 				-webkit-background-clip: text;
 				-webkit-text-fill-color: transparent;
 				max-width: 100%;
 				white-space: normal;
 				overflow-wrap: anywhere;
-				filter: drop-shadow(0 16px 32px rgba(244, 114, 182, 0.2));
+				filter: drop-shadow(0 16px 32px rgba(79, 156, 255, 0.2));
 			}
 
 			h2 {
@@ -778,7 +778,7 @@
 				height: 100%;
 				border-radius: 16px;
 				box-shadow:
-					0 8px 32px rgba(244, 114, 182, 0.4),
+					0 8px 32px rgba(79, 156, 255, 0.4),
 					inset 0 1px 0 rgba(255, 255, 255, 0.2);
 				background: var(--brand-bg);
 				object-fit: cover;
@@ -907,22 +907,22 @@
 			}
 
 			.action-button.primary {
-				background: #db2777;
-				border: 1px solid #be185d;
+				background: #1f5ff1;
+				border: 1px solid #1749de;
 				color: #ffffff;
 				box-shadow:
 					0 0 0 1px rgba(255, 255, 255, 0.08) inset,
-					0 4px 12px rgba(219, 39, 119, 0.2);
+					0 4px 12px rgba(31, 95, 241, 0.25);
 				font-weight: 600;
 				text-shadow: none;
 			}
 
 			.action-button.primary:hover:not(:disabled) {
-				background: #ec4899;
-				border-color: #db2777;
+				background: #357ffc;
+				border-color: #1f5ff1;
 				box-shadow:
 					0 0 0 1px rgba(255, 255, 255, 0.15) inset,
-					0 6px 20px rgba(236, 72, 153, 0.4);
+					0 6px 20px rgba(53, 127, 252, 0.4);
 			}
 
 			.action-button:disabled {
@@ -965,8 +965,8 @@
 		<header class="titlebar">
 			<div class="titlebar-left" data-drag-region>
 				<div class="titlebar-brand">
-					<img class="titlebar-logo" id="product-logo" alt="Axolotl Launcher" />
-					<div class="titlebar-name">Axolotl Launcher</div>
+					<img class="titlebar-logo" id="product-logo" alt="Wisp Launcher" />
+					<div class="titlebar-name">Wisp Launcher</div>
 				</div>
 			</div>
 
@@ -1008,7 +1008,7 @@
 								Your Minecraft worlds, in one place.
 							</h1>
 							<p id="welcome-copy" class="lead" data-i18n="welcomeCopy">
-								Install Axolotl Launcher, a focused home for instances, content, saves, and Java
+								Install Wisp Launcher, a focused home for instances, content, saves, and Java
 								runtimes.
 							</p>
 
@@ -1020,7 +1020,7 @@
 					<!-- Uninstall confirmation -->
 					<section class="screen" data-screen="uninstall">
 						<div class="screen-content-wrapper">
-							<h2 data-i18n="uninstallTitle">Uninstall Axolotl Launcher</h2>
+							<h2 data-i18n="uninstallTitle">Uninstall Wisp Launcher</h2>
 							<p class="task-copy" data-i18n="uninstallCopy"></p>
 							<div class="install-facts">
 								<div class="install-fact">
@@ -1173,7 +1173,7 @@
 							<div class="progress-heading">
 								<div>
 									<h2 id="progress-title" data-i18n="progressPreparing">
-										Preparing Axolotl Launcher
+										Preparing Wisp Launcher
 									</h2>
 								</div>
 								<div class="progress-value"><span id="progress-value">4</span>%</div>
@@ -1211,14 +1211,14 @@
 					<section class="screen" data-screen="complete">
 						<div class="screen-content-wrapper" style="align-items: center; text-align: center">
 							<div class="complete-brand">
-								<img id="complete-logo" alt="Axolotl Launcher" class="complete-logo" />
+								<img id="complete-logo" alt="Wisp Launcher" class="complete-logo" />
 								<div class="complete-badge">
 									<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.5">
 										<path d="M5 12l4 4L19 7" stroke-linecap="round" stroke-linejoin="round" />
 									</svg>
 								</div>
 							</div>
-							<h2 data-i18n="completeTitle">Axolotl Launcher is ready</h2>
+							<h2 data-i18n="completeTitle">Wisp Launcher is ready</h2>
 							<p class="lead" style="margin-top: 16px" data-i18n="completeCopy">
 								Installation completed successfully. Your new launcher is ready to use.
 							</p>
@@ -1250,12 +1250,12 @@
 			</section>
 		</main>
 		<script>
-			const boot = window.__AXOLOTL_INSTALLER__ || {
+			const boot = window.__WISP_INSTALLER__ || {
 				language: 'zhCn',
 				version: 'v2.0.0 (Preview)',
 				logoDataUrl: '../../app/icons/128x128.png',
-				installDir: 'C:\\Program Files\\Axolotl Launcher',
-				resourceDir: 'C:\\Users\\Admin\\AppData\\Roaming\\axolotl-launcher',
+				installDir: 'C:\\Program Files\\WispLauncher',
+				resourceDir: 'C:\\Users\\Admin\\AppData\\Roaming\\red.ghs.wisplauncher',
 				freshInstall: false,
 				uninstall: false,
 			}
@@ -1264,7 +1264,7 @@
 			const copy = {
 				en: {
 					installer: 'Installer',
-					windowTitle: 'Axolotl Launcher Setup',
+					windowTitle: 'Wisp Launcher Setup',
 					minimize: 'Minimize',
 					browse: 'Browse',
 					stepWelcome: 'Welcome',
@@ -1275,7 +1275,7 @@
 					scope: 'Windows 10/11 · Current user',
 					ready: 'Ready to install',
 					welcomeTitle: 'Your last next launcher.',
-					welcomeCopy: 'Install Axolotl Launcher and start a whole new Minecraft experience.',
+					welcomeCopy: 'Install Wisp Launcher and start a whole new Minecraft experience.',
 					packageVersion: 'Version',
 					packageArch: 'Architecture',
 					packageScope: 'Scope',
@@ -1284,7 +1284,7 @@
 					configureTitle: 'Choose installation locations',
 					configureCopy:
 						'Keep the defaults or choose separate locations for the program and its data.',
-					updateTitle: 'Update Axolotl Launcher',
+					updateTitle: 'Update Wisp Launcher',
 					updateCopy:
 						'The launcher will be updated in place and your application data will be preserved.',
 					programLocation: 'Program location',
@@ -1296,34 +1296,34 @@
 					desktopShortcut: 'Desktop shortcut',
 					launchAfter: 'Launch when complete',
 					deleteAppData: 'Delete configuration and caches',
-					uninstallTitle: 'Uninstall Axolotl Launcher',
+					uninstallTitle: 'Uninstall Wisp Launcher',
 					uninstallCopy:
-						'Remove Axolotl Launcher and its Windows shortcuts from this computer. Application data is kept by default.',
+						'Remove Wisp Launcher and its Windows shortcuts from this computer. Application data is kept by default.',
 					uninstallDataScope:
-						'The optional cleanup removes Axolotl data in AppData. Instances, saves, Java and resources in a custom application directory are kept.',
+						'The optional cleanup removes Wisp data in AppData. Instances, saves, Java and resources in a custom application directory are kept.',
 					uninstall: 'Uninstall',
 					uninstalling: 'Uninstalling',
 					cancel: 'Cancel',
-					uninstallPreparing: 'Preparing to uninstall Axolotl Launcher',
+					uninstallPreparing: 'Preparing to uninstall Wisp Launcher',
 					uninstallFiles: 'Removing launcher files',
 					uninstallIntegrations: 'Removing Windows shortcuts and integrations',
 					uninstallFinalizing: 'Finishing uninstallation',
 					uninstallWait: 'Keep this window open while uninstallation completes.',
 					uninstallFailed: 'Uninstallation failed',
 					uninstallFailedDetail:
-						'Close Axolotl Launcher and check access to the installation directory, then retry.',
+						'Close Wisp Launcher and check access to the installation directory, then retry.',
 					uninstallFooter: 'Custom application directories are kept.',
 					uninstallCompleteFooter: 'You can now close this uninstaller.',
-					uninstallCompleteTitle: 'Axolotl Launcher was removed',
-					uninstallCompleteCopy: 'Axolotl Launcher has been uninstalled successfully.',
+					uninstallCompleteTitle: 'Wisp Launcher was removed',
+					uninstallCompleteCopy: 'Wisp Launcher has been uninstalled successfully.',
 					installingEyebrow: 'Installation in progress',
-					progressPreparing: 'Preparing Axolotl Launcher',
+					progressPreparing: 'Preparing Wisp Launcher',
 					progressRuntime: 'Checking WebView2 runtime',
 					progressFiles: 'Installing launcher files',
 					progressIntegrations: 'Creating Windows integrations',
 					progressFinalizing: 'Finishing setup',
 					progressWait: 'This usually takes less than a minute.',
-					completeTitle: 'Axolotl Launcher is ready',
+					completeTitle: 'Wisp Launcher is ready',
 					completeCopy: 'Installation completed successfully. Your new launcher is ready to use.',
 					footerWelcome: 'No account or game files are changed during setup.',
 					footerConfigure: 'Both locations can be changed later.',
@@ -1336,21 +1336,21 @@
 					update: 'Update',
 					retry: 'Retry',
 					finish: 'Finish',
-					launch: 'Launch Axolotl Launcher',
+					launch: 'Launch Wisp Launcher',
 					close: 'Close',
 					absolutePath: 'Choose an absolute Windows path.',
 					driveRoot: 'A drive root cannot be used as the application directory.',
 					insideInstall: 'The application directory must be separate from the program location.',
-					notWritable: 'Axolotl cannot write to this directory.',
+					notWritable: 'Wisp cannot write to this directory.',
 					installFailed: 'Installation failed',
 					installFailedDetail:
-						'The installation core returned an error. Check that Axolotl Launcher is closed, then retry.',
+						'The installation core returned an error. Check that Wisp Launcher is closed, then retry.',
 					launchFailed:
-						'Installation completed, but Axolotl Launcher could not be started. Try again or close this installer.',
+						'Installation completed, but Wisp Launcher could not be started. Try again or close this installer.',
 				},
 				zhCn: {
 					installer: 'Windows 安装程序',
-					windowTitle: 'Axolotl Launcher 安装程序',
+					windowTitle: 'Wisp Launcher 安装程序',
 					minimize: '最小化',
 					browse: '浏览',
 					stepWelcome: '欢迎',
@@ -1361,7 +1361,7 @@
 					scope: 'Windows 10/11 · 当前用户',
 					ready: '准备安装',
 					welcomeTitle: '你的最后一款启动器',
-					welcomeCopy: '安装 Axolotl Launcher，开启Minecraft全新体验',
+					welcomeCopy: '安装 Wisp Launcher，开启Minecraft全新体验',
 					packageVersion: '版本',
 					packageArch: '架构',
 					packageScope: '安装范围',
@@ -1369,7 +1369,7 @@
 					packageEngine: '界面引擎',
 					configureTitle: '选择安装位置',
 					configureCopy: '可以直接使用默认值，也可以把程序与游戏数据放到不同位置。',
-					updateTitle: '更新 Axolotl Launcher',
+					updateTitle: '更新 Wisp Launcher',
 					updateCopy: '启动器会原位更新，并完整保留现有应用数据。',
 					programLocation: '程序安装位置',
 					programHint: '启动器程序文件',
@@ -1379,32 +1379,32 @@
 					desktopShortcut: '创建桌面快捷方式',
 					launchAfter: '完成后启动',
 					deleteAppData: '删除配置与缓存',
-					uninstallTitle: '卸载 Axolotl Launcher',
-					uninstallCopy: '从此电脑移除 Axolotl Launcher 及其 Windows 快捷方式。默认保留应用数据。',
+					uninstallTitle: '卸载 Wisp Launcher',
+					uninstallCopy: '从此电脑移除 Wisp Launcher 及其 Windows 快捷方式。默认保留应用数据。',
 					uninstallDataScope:
-						'可选清理仅移除 AppData 中的 Axolotl 数据。自定义应用目录中的实例、存档、Java 和资源会保留。',
+						'可选清理仅移除 AppData 中的 Wisp 数据。自定义应用目录中的实例、存档、Java 和资源会保留。',
 					uninstall: '卸载',
 					uninstalling: '正在卸载',
 					cancel: '取消',
-					uninstallPreparing: '正在准备卸载 Axolotl Launcher',
+					uninstallPreparing: '正在准备卸载 Wisp Launcher',
 					uninstallFiles: '正在移除启动器文件',
 					uninstallIntegrations: '正在移除 Windows 快捷方式与集成',
 					uninstallFinalizing: '正在完成卸载',
 					uninstallWait: '卸载完成前请保持此窗口打开。',
 					uninstallFailed: '卸载失败',
-					uninstallFailedDetail: '请关闭 Axolotl Launcher，检查安装目录的访问权限，然后重试。',
+					uninstallFailedDetail: '请关闭 Wisp Launcher，检查安装目录的访问权限，然后重试。',
 					uninstallFooter: '自定义应用目录会保留。',
 					uninstallCompleteFooter: '现在可以关闭卸载程序。',
-					uninstallCompleteTitle: 'Axolotl Launcher 已卸载',
-					uninstallCompleteCopy: 'Axolotl Launcher 已成功卸载。',
+					uninstallCompleteTitle: 'Wisp Launcher 已卸载',
+					uninstallCompleteCopy: 'Wisp Launcher 已成功卸载。',
 					installingEyebrow: '正在安装',
-					progressPreparing: '正在准备 Axolotl Launcher',
+					progressPreparing: '正在准备 Wisp Launcher',
 					progressRuntime: '正在检查 WebView2 运行时',
 					progressFiles: '正在安装启动器文件',
 					progressIntegrations: '正在创建 Windows 集成',
 					progressFinalizing: '正在完成安装',
 					progressWait: '通常不到一分钟即可完成。',
-					completeTitle: 'Axolotl Launcher 已就绪',
+					completeTitle: 'Wisp Launcher 已就绪',
 					completeCopy: '安装已成功完成，现在可以开始使用你的全新启动器。',
 					footerWelcome: '安装过程不会修改账号或现有游戏文件。',
 					footerConfigure: '这两个位置之后仍可调整。',
@@ -1417,15 +1417,15 @@
 					update: '更新',
 					retry: '重试',
 					finish: '完成',
-					launch: '启动 Axolotl Launcher',
+					launch: '启动 Wisp Launcher',
 					close: '关闭',
 					absolutePath: '请选择有效的 Windows 绝对路径。',
 					driveRoot: '不能把磁盘根目录直接用作应用目录。',
 					insideInstall: '应用目录必须与程序安装位置分开。',
-					notWritable: 'Axolotl 无法写入此目录。',
+					notWritable: 'Wisp 无法写入此目录。',
 					installFailed: '安装失败',
-					installFailedDetail: '安装核心返回了错误。请确认 Axolotl Launcher 已关闭，然后重试。',
-					launchFailed: '安装已完成，但无法启动 Axolotl Launcher。请重试或关闭安装程序。',
+					installFailedDetail: '安装核心返回了错误。请确认 Wisp Launcher 已关闭，然后重试。',
+					launchFailed: '安装已完成，但无法启动 Wisp Launcher。请重试或关闭安装程序。',
 				},
 			}
 
@@ -1556,7 +1556,7 @@
 				state.failed = false
 				state.launchFailed = false
 				if (boot.uninstall) {
-					window.axolotlInstaller.receive({ type: 'installStarted' })
+					window.wispInstaller.receive({ type: 'installStarted' })
 					state.launchAfter = false
 					post({ command: 'uninstall', deleteAppData: $('#delete-app-data').checked })
 					return
@@ -1571,16 +1571,16 @@
 				})
 
 				// Developer Preview Mock
-				if (!window.__AXOLOTL_INSTALLER__) {
-					window.axolotlInstaller.receive({ type: 'installStarted' })
+				if (!window.__WISP_INSTALLER__) {
+					window.wispInstaller.receive({ type: 'installStarted' })
 					let p = 4
 					const timer = setInterval(() => {
 						p += Math.floor(Math.random() * 15) + 5
 						if (p >= 100) {
 							clearInterval(timer)
-							window.axolotlInstaller.receive({ type: 'installFinished' })
+							window.wispInstaller.receive({ type: 'installFinished' })
 						} else {
-							window.axolotlInstaller.receive({ type: 'progress', value: p })
+							window.wispInstaller.receive({ type: 'progress', value: p })
 						}
 					}, 600)
 				}
@@ -1635,7 +1635,7 @@
 				boot.uninstall ? post({ command: 'close' }) : setScreen('welcome'),
 			)
 
-			window.axolotlInstaller = {
+			window.wispInstaller = {
 				receive(message) {
 					if (message.type === 'pathSelected') {
 						$(`#${message.target}-dir`).value = message.path

@@ -33,4 +33,4 @@ for (const cargoPath of ['apps/app/Cargo.toml', 'packages/app-lib/Cargo.toml']) 
 // Refresh path-package versions while preserving locked third-party dependencies.
 execFileSync('cargo', ['update', '--workspace'], { stdio: 'inherit' })
 
-console.log(`Configured Axolotl Launcher ${version}`)
+console.log(`Configured WispLauncher ${version}`)

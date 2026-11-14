@@ -35,7 +35,7 @@ use wry::{
 
 const HTML: &str = include_str!("installer.html");
 const LOGO: &[u8] = include_bytes!("../../app/icons/128x128.png");
-const MAIN_BINARY_NAME: &str = "Axolotl Launcher.exe";
+const MAIN_BINARY_NAME: &str = "WispLauncher.exe";
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -160,7 +160,7 @@ pub fn run() -> Result<(), String> {
     let arguments = parse_arguments()?;
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let window = WindowBuilder::new()
-        .with_title("Axolotl Launcher")
+        .with_title("Wisp Launcher")
         .with_inner_size(LogicalSize::new(940.0, 620.0))
         .with_min_inner_size(LogicalSize::new(940.0, 620.0))
         .with_max_inner_size(LogicalSize::new(940.0, 620.0))
@@ -210,7 +210,7 @@ pub fn run() -> Result<(), String> {
         WebViewBuilder::new_with_web_context(&mut webview_context)
             .with_html(HTML)
             .with_initialization_script(format!(
-                "window.__AXOLOTL_INSTALLER__ = {bootstrap};"
+                "window.__WISP_INSTALLER__ = {bootstrap};"
             ))
             .with_background_color((22, 24, 28, 255))
             .with_ipc_handler(handler)
@@ -458,7 +458,7 @@ fn webview_data_directory() -> Result<PathBuf, String> {
         .map(PathBuf::from)
         .unwrap_or_else(env::temp_dir);
     let directory = root
-        .join("Axolotl")
+        .join("Wisp")
         .join("InstallerUI")
         .join(format!("WebView2-{}", std::process::id()));
 
@@ -504,9 +504,9 @@ fn validate_request(
     if fs::create_dir_all(&resource_dir).is_err() {
         return Err(("resource", "notWritable"));
     }
-    let write_test = resource_dir
-        .join(format!(".axolotl-write-test-{}", std::process::id()));
-    if fs::write(&write_test, b"Axolotl Launcher").is_err() {
+    let write_test =
+        resource_dir.join(format!(".wisp-write-test-{}", std::process::id()));
+    if fs::write(&write_test, b"Wisp Launcher").is_err() {
         return Err(("resource", "notWritable"));
     }
     let _ = fs::remove_file(write_test);
@@ -541,7 +541,7 @@ fn start_install(
 ) {
     thread::spawn(move || {
         let status_path = env::temp_dir().join(format!(
-            "axolotl-installer-{}-{}.status",
+            "wisp-installer-{}-{}.status",
             std::process::id(),
             thread_id_suffix()
         ));
@@ -569,7 +569,7 @@ fn start_uninstall(
 ) {
     thread::spawn(move || {
         let status_path = env::temp_dir().join(format!(
-            "axolotl-uninstaller-{}-{}.status",
+            "wisp-uninstaller-{}-{}.status",
             std::process::id(),
             thread_id_suffix()
         ));
@@ -745,7 +745,7 @@ fn install_dir_requires_elevation(install_dir: &Path) -> bool {
     };
 
     let write_test = existing_directory.join(format!(
-        ".axolotl-install-write-test-{}-{}",
+        ".wisp-install-write-test-{}-{}",
         std::process::id(),
         thread_id_suffix(),
     ));
@@ -753,7 +753,7 @@ fn install_dir_requires_elevation(install_dir: &Path) -> bool {
         .write(true)
         .create_new(true)
         .open(&write_test)
-        .and_then(|mut file| file.write_all(b"Axolotl Launcher"))
+        .and_then(|mut file| file.write_all(b"Wisp Launcher"))
         .is_ok();
     let removed = fs::remove_file(&write_test).is_ok();
 
@@ -888,7 +888,7 @@ fn send_to_webview(webview: Option<&WebView>, payload: serde_json::Value) {
     };
     if let Ok(payload) = serde_json::to_string(&payload) {
         let _ = webview.evaluate_script(&format!(
-            "window.axolotlInstaller && window.axolotlInstaller.receive({payload});"
+            "window.wispInstaller && window.wispInstaller.receive({payload});"
         ));
     }
 }
@@ -922,7 +922,7 @@ mod tests {
             .expect("system time should be after Unix epoch")
             .as_nanos();
         let missing = existing
-            .join(format!("axolotl-installer-ui-{unique}"))
+            .join(format!("wisp-installer-ui-{unique}"))
             .join("nested");
         assert!(!missing.exists());
 
@@ -937,7 +937,7 @@ mod tests {
     #[test]
     fn install_request_includes_launch_after_choice() {
         let command = serde_json::from_str::<UiCommand>(
-            r#"{"command":"install","installDir":"C:\\Axolotl","resourceDir":"C:\\AxolotlData","desktopShortcut":true,"launchAfter":true}"#,
+            r#"{"command":"install","installDir":"C:\\Wisp","resourceDir":"C:\\WispData","desktopShortcut":true,"launchAfter":true}"#,
         )
         .expect("install request should deserialize");
         let UiCommand::Install(request) = command else {
@@ -950,19 +950,16 @@ mod tests {
     #[test]
     fn nsis_option_keeps_name_outside_quoted_value() {
         assert_eq!(
-            nsis_value_option(
-                "INSTALL_DIR",
-                r"C:\Program Files\Axolotl Launcher",
-            ),
-            r#"/INSTALL_DIR="C:\Program Files\Axolotl Launcher""#,
+            nsis_value_option("INSTALL_DIR", r"C:\Program Files\Wisp Launcher",),
+            r#"/INSTALL_DIR="C:\Program Files\Wisp Launcher""#,
         );
     }
 
     #[test]
     fn uninstall_directory_is_the_last_unquoted_argument() {
         for directory in [
-            r"C:\Program Files\Axolotl Launcher",
-            "D:\\游戏\\Axolotl Launcher\\",
+            r"C:\Program Files\Wisp Launcher",
+            "D:\\游戏\\Wisp Launcher\\",
         ] {
             for delete_app_data in [false, true] {
                 let args = uninstaller_arguments(
@@ -1000,7 +997,7 @@ mod tests {
     #[test]
     fn uninstall_success_requires_completion_and_removed_executables() {
         let directory = std::env::temp_dir()
-            .join(format!("axolotl-uninstall-result-{}", std::process::id()));
+            .join(format!("wisp-uninstall-result-{}", std::process::id()));
         fs::create_dir_all(&directory).unwrap();
         let status = directory.join("uninstall.status");
         assert!(uninstall_result(0, &status, &directory).is_err());
@@ -1028,7 +1025,7 @@ mod tests {
     #[test]
     fn uninstall_preserves_unicode_failure_paths() {
         let directory = std::env::temp_dir()
-            .join(format!("axolotl-uninstall-unicode-{}", std::process::id()));
+            .join(format!("wisp-uninstall-unicode-{}", std::process::id()));
         fs::create_dir_all(&directory).unwrap();
         let status = directory.join("uninstall.status");
         let message = r"error:Could not remove: D:\游戏\启动器.exe";
@@ -1063,14 +1060,14 @@ mod tests {
     #[test]
     fn writable_install_directory_does_not_require_elevation() {
         let directory = std::env::temp_dir().join(format!(
-            "axolotl-installer-ui-elevation-{}",
+            "wisp-installer-ui-elevation-{}",
             std::process::id()
         ));
         fs::create_dir_all(&directory)
             .expect("test directory should be created");
 
         assert!(!install_dir_requires_elevation(
-            &directory.join("Axolotl Launcher")
+            &directory.join("Wisp Launcher")
         ));
 
         fs::remove_dir_all(directory)
@@ -1079,22 +1076,20 @@ mod tests {
 
     #[test]
     fn wide_strings_preserve_windows_paths_and_end_with_null() {
-        let value = wide_null(r"C:\Downloads\Axolotl Launcher Setup.exe");
+        let value = wide_null(r"C:\Downloads\Wisp Launcher Setup.exe");
 
         assert_eq!(value.last(), Some(&0));
         assert_eq!(
             String::from_utf16(&value[..value.len() - 1])
                 .expect("test path should be valid UTF-16"),
-            r"C:\Downloads\Axolotl Launcher Setup.exe"
+            r"C:\Downloads\Wisp Launcher Setup.exe"
         );
     }
 
     #[test]
     fn launching_from_missing_install_directory_reports_error() {
-        let missing = std::env::temp_dir().join(format!(
-            "axolotl-installer-ui-missing-{}",
-            std::process::id()
-        ));
+        let missing = std::env::temp_dir()
+            .join(format!("wisp-installer-ui-missing-{}", std::process::id()));
         assert!(!missing.exists());
 
         assert!(launch_main_process(&missing).is_err());

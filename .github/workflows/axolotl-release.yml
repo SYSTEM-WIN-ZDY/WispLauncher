@@ -1,4 +1,4 @@
-name: Axolotl release
+name: Wisp release
 
 on:
   workflow_dispatch:
@@ -97,7 +97,7 @@ jobs:
           release_args=(
             --draft
             --notes-file "$release_notes"
-            --title "Axolotl Launcher ${RELEASE_TAG}"
+            --title "WispLauncher ${RELEASE_TAG}"
           )
           if [[ "${RELEASE_TAG}" == *-* ]]; then
             release_args+=(--prerelease)
@@ -227,7 +227,7 @@ jobs:
           name: macos-${{ matrix.target }}
           overwrite: true
           path: |
-            target/${{ matrix.target }}/release/Axolotl Launcher
+            target/${{ matrix.target }}/release/WispLauncher
             target/${{ matrix.target }}/release/axolotl-build.json
           retention-days: 7
           if-no-files-found: error
@@ -457,7 +457,7 @@ jobs:
           if-no-files-found: error
       - name: Sync generated release data to main
         run: |
-          git -C website-publish config user.name "Axolotl Release Bot"
+          git -C website-publish config user.name "Wisp Release Bot"
           git -C website-publish config user.email "release@axolotl.local"
           git -C website-publish add apps/website/releases/latest.json apps/website/releases/catalog.json
           if git -C website-publish diff --cached --quiet; then

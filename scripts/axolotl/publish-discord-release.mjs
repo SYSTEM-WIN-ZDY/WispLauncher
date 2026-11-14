@@ -138,7 +138,7 @@ export function buildReleaseNotification(
         throw new Error('Announcement version mismatch')
     if (!Number.isSafeInteger(release.id) || release.id <= 0) throw new Error('Invalid release ID')
     const url = `https://github.com/${repository}/releases/tag/${encodeURIComponent(tag)}`
-    const title = `Axolotl Launcher ${tag}`
+    const title = `WispLauncher ${tag}`
     if (title.length > 220 || url.length > 512)
         throw new Error('Release tag is too long for Discord')
     const installers = release.assets.filter(isDiscordInstaller)
@@ -166,7 +166,7 @@ export function buildReleaseNotification(
         }
     })
     const notes = buildReleaseNotesText(announcement, { notice })
-    const footer = `Axolotl Launcher · 更新日志 / Release notes · #${release.id}`
+    const footer = `WispLauncher · 更新日志 / Release notes · #${release.id}`
     const textLength =
         title.length +
         footer.length +

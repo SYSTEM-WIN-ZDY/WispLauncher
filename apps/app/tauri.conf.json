@@ -63,7 +63,7 @@
   },
   "productName": "WispLauncher",
   "version": "../app-frontend/package.json",
-  "mainBinaryName": "Axolotl Launcher",
+  "mainBinaryName": "WispLauncher",
   "identifier": "red.ghs.wisplauncher",
   "plugins": {
     "deep-link": {
@@ -83,7 +83,7 @@
         "fullscreen": false,
         "height": 800,
         "resizable": true,
-        "title": "Axolotl Launcher",
+        "title": "Wisp Launcher",
         "label": "main",
         "width": 1280,
         "minHeight": 700,
