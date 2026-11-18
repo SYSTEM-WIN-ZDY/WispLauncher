@@ -4,7 +4,7 @@ import { Button, defineMessages, injectNotificationManager, NavTabs, useVIntl } 
 import { onUnmounted, shallowRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
-import { NewInstanceImage } from '@/assets/icons'
+import allayImage from '@/assets/allay.png'
 import { useNetworkStatus } from '@/composables/useNetworkStatus'
 import { DIRECT_LINKS_CHANGED_EVENT } from '@/helpers/direct-link-sync'
 import { instance_groups_listener, instance_listener } from '@/helpers/events.js'
@@ -75,7 +75,7 @@ onUnmounted(() => {
         </template>
         <div v-else class="no-instance flex flex-col items-center justify-center h-full gap-3">
             <div class="icon">
-                <NewInstanceImage />
+                <img :src="allayImage" alt="" />
             </div>
             <h3>{{ formatMessage(messages.noInstances) }}</h3>
             <Button
@@ -99,9 +99,10 @@ onUnmounted(() => {
     }
 
     .icon {
-        svg {
+        img {
             width: 10rem;
             height: 10rem;
+            object-fit: contain;
         }
     }
 }
