@@ -7062,7 +7062,7 @@ dependencies = [
 
 [[package]]
 name = "theseus"
-version = "1.10.0"
+version = "0.0.1-beta1"
 dependencies = [
  "ariadne",
  "async-minecraft-ping",
@@ -7173,7 +7173,7 @@ dependencies = [
 
 [[package]]
 name = "theseus_gui"
-version = "0.1.0"
+version = "0.0.1-beta1"
 dependencies = [
  "ashpd",
  "async_zip",
