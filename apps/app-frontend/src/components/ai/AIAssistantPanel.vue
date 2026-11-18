@@ -271,6 +271,8 @@ interface PendingConfirmation {
 type Operation = ConversationOperation
 
 interface ChatEntry extends ConversationEntry {
+    /** Stable identity for list reconciliation; never persisted. */
+    id: string
     /** True while the model is still producing this turn. */
     pending?: boolean
 }
@@ -286,7 +288,7 @@ const busy = ref(false)
 const entries = ref<ChatEntry[]>([])
 const pendingConfirmation = ref<PendingConfirmation | null>(null)
 const status = ref<'idle' | 'thinking' | 'working'>('idle')
-const copiedIndex = ref<number | null>(null)
+const copiedId = ref<string | null>(null)
 const conversationId = ref(crypto.randomUUID())
 
 const emit = defineEmits<{
@@ -670,8 +672,8 @@ async function submit() {
     // The assistant row exists from the start so its operation log can stream in.
     entries.value = [
         ...entries.value,
-        { role: 'user', content: text },
-        { role: 'assistant', content: '', operations: [], pending: true },
+        { id: crypto.randomUUID(), role: 'user', content: text },
+        { id: crypto.randomUUID(), role: 'assistant', content: '', operations: [], pending: true },
     ]
     const turnIndex = entries.value.length - 1
     busy.value = true
@@ -725,7 +727,8 @@ async function submit() {
                     }))
                     return
                 }
-                status.value = 'thinking'
+                // Status moves thinking -> working once a tool starts and stays
+                // there; resetting it here made the label flicker on every event.
             },
             confirm: requestConfirmation,
         })
@@ -744,7 +747,11 @@ async function submit() {
             }))
             entries.value = [
                 ...entries.value,
-                { role: 'notice', content: formatMessage(messages.stopped) },
+                {
+                    id: crypto.randomUUID(),
+                    role: 'notice',
+                    content: formatMessage(messages.stopped),
+                },
             ]
         } else {
             const classified = classifyError(error)
@@ -829,7 +836,10 @@ function openConversation(id: string) {
     if (!conversation) return
     conversationId.value = id
     selectedModel.value = conversation.model ?? null
-    entries.value = conversation.entries.map((entry) => ({ ...entry }))
+    entries.value = conversation.entries.map((entry) => ({
+        ...entry,
+        id: crypto.randomUUID(),
+    }))
     input.value = ''
     pendingConfirmation.value = null
     emit('conversation-change', conversationId.value)
@@ -841,16 +851,16 @@ function deleteConversation(id: string) {
     if (id === conversationId.value) startNewChat()
 }
 
-async function copyEntry(index: number, content: string) {
+async function copyEntry(id: string, content: string) {
     try {
         await navigator.clipboard.writeText(content)
-        copiedIndex.value = index
+        copiedId.value = id
         if (copyTimer) clearTimeout(copyTimer)
         copyTimer = setTimeout(() => {
-            copiedIndex.value = null
+            copiedId.value = null
         }, 1500)
     } catch {
-        copiedIndex.value = null
+        copiedId.value = null
     }
 }
 
@@ -933,7 +943,7 @@ defineExpose({ requestConfirmation, startNewChat, openConversation, deleteConver
                         v-for="suggestion in suggestions"
                         :key="suggestion.label"
                         type="button"
-                        class="flex items-center gap-1.5 rounded-full border border-surface-4 bg-surface-3 px-3 py-1.5 text-xs text-[var(--color-text-default)] transition duration-150 hover:-translate-y-0.5 hover:border-brand hover:shadow-sm focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-brand-shadow"
+                        class="flex items-center gap-1.5 rounded-full border border-surface-4 bg-surface-3 px-3 py-1.5 text-xs text-[var(--color-text-default)] transition-colors hover:border-brand hover:bg-surface-4 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-brand-shadow"
                         @click="useSuggestion(suggestion)"
                     >
                         <component
@@ -946,7 +956,7 @@ defineExpose({ requestConfirmation, startNewChat, openConversation, deleteConver
             </div>
 
             <div v-else class="mx-auto flex w-full max-w-3xl flex-col gap-5 py-5">
-                <template v-for="(entry, index) in entries" :key="index">
+                <template v-for="entry in entries" :key="entry.id">
                     <div v-if="entry.role === 'user'" class="ai-entry flex justify-end">
                         <p
                             class="m-0 max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-tr-lg bg-surface-3 px-3.5 py-2 text-sm leading-relaxed text-[var(--color-text-primary)]"
@@ -963,14 +973,27 @@ defineExpose({ requestConfirmation, startNewChat, openConversation, deleteConver
 
                     <!-- Assistant turn: every launcher operation first, then the answer. -->
                     <div v-else class="ai-entry group flex flex-col gap-2">
-                        <div class="flex items-center gap-2.5">
+                        <div class="flex min-h-7 items-center gap-2.5">
                             <span
                                 class="grid size-7 shrink-0 place-items-center rounded-lg bg-[var(--color-brand-highlight)] text-[var(--color-brand)]"
                                 aria-hidden="true"
                             >
                                 <SparklesIcon class="size-3.5" />
                             </span>
+                            <template
+                                v-if="entry.pending && !entry.content && !entry.operations?.length"
+                            >
+                                <span class="ai-typing" aria-hidden="true">
+                                    <span></span>
+                                    <span></span>
+                                    <span></span>
+                                </span>
+                                <span class="text-xs text-[var(--color-text-tertiary)]">
+                                    {{ statusText }}
+                                </span>
+                            </template>
                             <span
+                                v-else
                                 class="text-xs font-semibold tracking-wide text-[var(--color-text-tertiary)]"
                             >
                                 {{ formatMessage(messages.title) }}
@@ -980,7 +1003,7 @@ defineExpose({ requestConfirmation, startNewChat, openConversation, deleteConver
                         <section
                             v-if="entry.operations?.length"
                             class="overflow-hidden rounded-xl border border-surface-4 bg-surface-2"
-                            aria-label="Operations"
+                            :aria-label="formatMessage(messages.operationsHeader)"
                         >
                             <header
                                 class="flex items-center gap-2 border-b border-surface-4 px-3 py-2"
@@ -1078,47 +1101,28 @@ defineExpose({ requestConfirmation, startNewChat, openConversation, deleteConver
                             <button
                                 v-tooltip="
                                     formatMessage(
-                                        copiedIndex === index ? messages.copied : messages.copy,
+                                        copiedId === entry.id ? messages.copied : messages.copy,
                                     )
                                 "
                                 type="button"
                                 class="grid size-5 place-items-center rounded border-0 bg-transparent text-[var(--color-text-tertiary)] opacity-0 transition hover:text-[var(--color-text-primary)] focus-visible:opacity-100 focus-visible:outline-none group-hover:opacity-100"
                                 :aria-label="
                                     formatMessage(
-                                        copiedIndex === index ? messages.copied : messages.copy,
+                                        copiedId === entry.id ? messages.copied : messages.copy,
                                     )
                                 "
-                                @click="copyEntry(index, entry.content)"
+                                @click="copyEntry(entry.id, entry.content)"
                             >
-                                <CheckIcon v-if="copiedIndex === index" class="size-3.5" />
+                                <CheckIcon v-if="copiedId === entry.id" class="size-3.5" />
                                 <CopyIcon v-else class="size-3.5" />
                             </button>
                         </div>
                     </div>
                 </template>
-
-                <div v-if="busy" class="ai-entry flex items-center gap-2.5">
-                    <span
-                        class="grid size-7 shrink-0 place-items-center rounded-lg bg-[var(--color-brand-highlight)] text-[var(--color-brand)]"
-                        aria-hidden="true"
-                    >
-                        <SparklesIcon class="size-3.5" />
-                    </span>
-                    <div class="flex flex-col gap-1">
-                        <span class="ai-typing" aria-hidden="true">
-                            <span></span>
-                            <span></span>
-                            <span></span>
-                        </span>
-                        <span class="text-xs text-[var(--color-text-tertiary)]">
-                            {{ statusText }}
-                        </span>
-                    </div>
-                </div>
             </div>
         </div>
 
-        <footer class="shrink-0 border-t border-surface-4 bg-[var(--color-bg)] px-5 pb-4 pt-3">
+        <footer class="shrink-0 border-t border-surface-4 bg-surface-1 px-5 pb-4 pt-3">
             <div class="mx-auto w-full max-w-3xl">
                 <div
                     v-if="pendingConfirmation"
