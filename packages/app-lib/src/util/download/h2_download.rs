@@ -7,7 +7,7 @@
 pub(crate) use super::constants::ASSET_BATCH_CONCURRENCY;
 use super::constants::{
     ASSET_BATCH_RETRY_PASSES, ASSET_RESOURCE_WAIT_TIMEOUT,
-    H2_RANGE_FILE_THRESHOLD, MAX_H2_RANGES_PER_FILE,
+    H2_RANGE_FILE_THRESHOLD, MAX_H2_RANGES_PER_FILE, STREAM_OUTPUT_CAPACITY,
 };
 use super::h2_pool::{H2ConnectFailureKind, SharedH2Connection};
 use crate::util::download::constants::{
@@ -38,7 +38,7 @@ use std::sync::Arc;
 #[cfg(test)]
 use std::time::Duration;
 use std::time::Instant;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncWriteExt, BufWriter};
 use url::Url;
 
 /// Outcome of attempting a multiplexed download.
@@ -1419,8 +1419,11 @@ async fn download_asset_item(
     // Any failure below leaves a partial file behind; clean it up so retries
     // start from a clean slate and no orphaned `.part` files accumulate.
     let result: crate::Result<AssetBatchItemOutcome> = async {
+        // Buffer small H2 DATA frames in memory instead of one blocking-pool
+        // write (plus a flush) per frame. The single flush at the end still
+        // commits everything before integrity verification / finalize.
         let mut file = match tokio::fs::File::create(&part_path).await {
-            Ok(file) => file,
+            Ok(file) => BufWriter::with_capacity(STREAM_OUTPUT_CAPACITY, file),
             Err(error) => {
                 return Ok(AssetBatchItemOutcome::LocalObjectFailed {
                     error: error.into(),
@@ -1441,10 +1444,7 @@ async fn download_asset_item(
             if let Err(error) = super::local_resources::write(
                 &part_path,
                 chunk.len() as u64,
-                async {
-                    file.write_all(&chunk).await?;
-                    file.flush().await
-                },
+                file.write_all(&chunk),
             )
             .await
             {

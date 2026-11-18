@@ -201,13 +201,14 @@ impl RangeWriter {
             tokio::time::sleep(probe.delay).await;
         }
 
+        // `self.file` is a BufWriter: write_all buffers the chunk and flushes
+        // itself when full. Flushing the underlying File here was a no-op that
+        // still cost a blocking-pool round trip per chunk; durability is handled
+        // by RangeWriter::flush at each checkpoint and at completion.
         let result = super::local_resources::write(
             &self.path,
             bytes.len() as u64,
-            async {
-                self.file.write_all(bytes).await?;
-                self.file.get_mut().flush().await
-            },
+            self.file.write_all(bytes),
         )
         .await
         .map_err(|error| io::io_error_with_lock_info(error, &self.path));
