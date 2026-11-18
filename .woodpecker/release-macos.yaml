@@ -1,0 +1,82 @@
+# Optional macOS release job (universal .app/.dmg). Disabled by default.
+# To enable: set repository variable ENABLE_MACOS=true and provide native macOS
+# agents (Xcode toolchain) for both archs plus a packaging agent. This mirrors
+# the GitHub workflow's macos-build + macos-universal jobs:
+#   .github/workflows/axolotl-release.yml:193-275
+when:
+  - event: tag
+    ref: refs/tags/v*
+    evaluate: 'ENABLE_MACOS == "true"'
+
+clone:
+  git:
+    image: woodpeckerci/plugin-git:latest
+    settings:
+      recursive: true
+
+steps:
+  # Step 1+2 compile each architecture on a native macOS agent and stash the
+  # binaries. Substitute a shared artifact store (S3) for the placeholder echo
+  # below; Woodpecker workflows don't share workspaces across agents.
+  - name: compile-macos-arm64
+    image: rust:1.95
+    labels:
+      platform: darwin/arm64
+    environment:
+      SQLX_OFFLINE: 'true'
+      CARGO_PROFILE_RELEASE_LTO: 'true'
+      TARGET: macos-arm64
+    commands:
+      - rustup target add aarch64-apple-darwin
+      - corepack enable && pnpm install --frozen-lockfile
+      - bash scripts/axolotl/woodpecker-build.sh
+      - echo "Upload target/aarch64-apple-darwin/release/WispLauncher + axolotl-build.json to shared store 'macos-input/aarch64-apple-darwin'"
+
+  - name: compile-macos-x64
+    image: rust:1.95
+    labels:
+      platform: darwin/amd64
+    environment:
+      SQLX_OFFLINE: 'true'
+      CARGO_PROFILE_RELEASE_LTO: 'true'
+      TARGET: macos-x64
+    commands:
+      - rustup target add x86_64-apple-darwin
+      - corepack enable && pnpm install --frozen-lockfile
+      - bash scripts/axolotl/woodpecker-build.sh
+      - echo "Upload target/x86_64-apple-darwin/release/WispLauncher + axolotl-build.json to shared store 'macos-input/x86_64-apple-darwin'"
+
+  # Step 3 merges both binaries with lipo and packages the universal app/dmg.
+  - name: package-macos-universal
+    image: rust:1.95
+    labels:
+      platform: darwin/arm64
+    depends_on: [compile-macos-arm64, compile-macos-x64]
+    environment:
+      SQLX_OFFLINE: 'true'
+      CARGO_PROFILE_RELEASE_LTO: 'true'
+      TAURI_BUNDLER_DMG_IGNORE_CI: 'true'
+      CODEBERG_TOKEN:
+        from_secret: codeberg_token
+      TAURI_SIGNING_PRIVATE_KEY:
+        from_secret: tauri_signing_key
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD:
+        from_secret: tauri_signing_password
+    commands:
+      - echo "Download both arch artifacts from shared store into target/macos-input/<triple>/"
+      - corepack enable && pnpm install --frozen-lockfile
+      - export AXOLOTL_BUILD_RESOURCES="$PWD/target/build-resources"
+      - node scripts/axolotl/prepare-build-resources.mjs --consume --output "$AXOLOTL_BUILD_RESOURCES"
+      - node scripts/axolotl/package-macos-universal.mjs
+      - node scripts/axolotl/stage-release-assets.mjs --input target/universal-apple-darwin/release/bundle --output target/release-assets/upload --platform macos
+      - node scripts/axolotl/codeberg-release.mjs publish "$CI_COMMIT_TAG" target/release-assets/upload
+      - cp target/release-assets/upload/latest.json ./latest.json
+      - |
+        git config user.name "Wisp Release Bot"
+        git config user.email "release@wisp.local"
+        git add latest.json
+        if ! git diff --cached --quiet; then
+          git commit -m "chore: update latest.json for $CI_COMMIT_TAG [skip ci]"
+          git pull --rebase "https://SYSTEM-WIN-ZDY:${CODEBERG_TOKEN}@codeberg.org/SYSTEM-WIN-ZDY/Wisp.git" main
+          git push "https://SYSTEM-WIN-ZDY:${CODEBERG_TOKEN}@codeberg.org/SYSTEM-WIN-ZDY/Wisp.git" HEAD:main
+        fi

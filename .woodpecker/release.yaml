@@ -1,0 +1,61 @@
+# Wisp release pipeline for Codeberg Woodpecker CI (Linux x64).
+#
+# Triggered by pushing a version tag (e.g. v0.0.1-beta1). This workflow runs on
+# Codeberg's hosted linux/amd64 runner. It builds the Linux x64 installers,
+# publishes them to the Codeberg Release, and refreshes the Tauri updater
+# `latest.json` that the updater endpoint reads from the raw branch.
+#
+# Other platforms (Linux arm64 / Windows / macOS) have their own opt-in
+# workflows in .woodpecker/release-*.yaml. They require self-hosted native
+# agents and are disabled until the matching ENABLE_* repository variable is
+# set to "true". Each platform uploads to the same release; the last upload
+# refreshes latest.json with all available updater platforms.
+#
+# Repository secrets (Woodpecker -> repo -> Secrets):
+#   codeberg_token          PAT with repo write access
+#   tauri_signing_key       TAURI_SIGNING_PRIVATE_KEY (updater .sig signing)
+#   tauri_signing_password  TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+#   curseforge_api_key      CURSEFORGE_API_KEY (build-time, optional)
+
+when:
+  - event: tag
+    ref: refs/tags/v*
+
+clone:
+  git:
+    image: woodpeckerci/plugin-git:latest
+    settings:
+      recursive: true
+
+steps:
+  - name: build-and-publish-linux-x64
+    image: rust:1.95-bookworm
+    environment:
+      SQLX_OFFLINE: 'true'
+      CARGO_PROFILE_RELEASE_LTO: 'true'
+      TARGET: linux-x64
+      CODEBERG_TOKEN:
+        from_secret: codeberg_token
+      TAURI_SIGNING_PRIVATE_KEY:
+        from_secret: tauri_signing_key
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD:
+        from_secret: tauri_signing_password
+      CURSEFORGE_API_KEY:
+        from_secret: curseforge_api_key
+    commands:
+      - apt-get update
+      - apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils rpm curl build-essential clang cmake pkg-config
+      - corepack enable && pnpm install --frozen-lockfile
+      - bash scripts/axolotl/woodpecker-build.sh
+      - node scripts/axolotl/codeberg-release.mjs publish "$CI_COMMIT_TAG" target/release-assets/upload
+      # Publish the updater manifest to the raw branch endpoint.
+      - cp target/release-assets/upload/latest.json ./latest.json
+      - |
+        git config user.name "Wisp Release Bot"
+        git config user.email "release@wisp.local"
+        git add latest.json
+        if ! git diff --cached --quiet; then
+          git commit -m "chore: update latest.json for $CI_COMMIT_TAG [skip ci]"
+          git pull --rebase "https://SYSTEM-WIN-ZDY:${CODEBERG_TOKEN}@codeberg.org/SYSTEM-WIN-ZDY/Wisp.git" main
+          git push "https://SYSTEM-WIN-ZDY:${CODEBERG_TOKEN}@codeberg.org/SYSTEM-WIN-ZDY/Wisp.git" HEAD:main
+        fi

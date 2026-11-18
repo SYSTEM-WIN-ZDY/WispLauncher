@@ -1,0 +1,39 @@
+# Optional Windows x64 release job (NSIS installers). Disabled by default.
+# To enable: set repository variable ENABLE_WINDOWS=true and provide a native
+# Windows Woodpecker agent with the toolchain from
+# .github/actions/setup-desktop-build/action.yml (Rust 1.95, MSYS2 UCRT64 gcc
+# for cubiomes, NSIS/makensis, Node/pnpm).
+#
+# Because Windows steps run in PowerShell, commands are delegated to a batch
+# wrapper. Adapt the `image` to your Windows agent (e.g. mcr.microsoft.com/...
+# windowsservercore with Rust preinstalled, or a self-hosted local backend).
+when:
+  - event: tag
+    ref: refs/tags/v*
+    evaluate: 'ENABLE_WINDOWS == "true"'
+
+clone:
+  git:
+    image: woodpeckerci/plugin-git:latest
+    settings:
+      recursive: true
+
+steps:
+  - name: build-and-publish-windows-x64
+    image: rust:1.95-windowsservercore-ltsc2022
+    labels:
+      platform: windows/amd64
+    environment:
+      SQLX_OFFLINE: 'true'
+      CARGO_PROFILE_RELEASE_LTO: 'true'
+      TARGET: windows
+      CODEBERG_TOKEN:
+        from_secret: codeberg_token
+      TAURI_SIGNING_PRIVATE_KEY:
+        from_secret: tauri_signing_key
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD:
+        from_secret: tauri_signing_password
+    commands:
+      - corepack enable
+      - pnpm install --frozen-lockfile
+      - scripts\axolotl\woodpecker-build.cmd
