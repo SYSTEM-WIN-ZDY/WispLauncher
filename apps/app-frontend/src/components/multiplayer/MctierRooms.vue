@@ -136,6 +136,12 @@ const statusLabel = computed(() => {
             return formatMessage(messages.statusDisconnected)
     }
 })
+const transportLabel = computed(() => {
+    const transport = snapshot.value?.transport
+    if (!transport) return ''
+    const base = transport === 'p2p' ? 'P2P' : 'Central'
+    return snapshot.value?.p2pPeers ? `${base} · ${snapshot.value.p2pPeers} peer(s)` : base
+})
 
 let pollTimer: ReturnType<typeof setInterval> | undefined
 
@@ -225,9 +231,14 @@ onUnmounted(() => stopPolling())
             <h2 class="m-0 text-xl font-semibold text-[var(--color-text-primary)]">
                 {{ formatMessage(messages.title) }}
             </h2>
-            <span class="text-sm text-[var(--color-text-tertiary)]">
-                {{ statusLabel }}
-            </span>
+            <div class="flex flex-col items-end gap-0.5">
+                <span class="text-sm text-[var(--color-text-tertiary)]">
+                    {{ statusLabel }}
+                </span>
+                <span v-if="transportLabel" class="text-xs text-[var(--color-text-tertiary)]">
+                    {{ transportLabel }}
+                </span>
+            </div>
         </div>
 
         <Admonition v-if="!consentAccepted" type="info">

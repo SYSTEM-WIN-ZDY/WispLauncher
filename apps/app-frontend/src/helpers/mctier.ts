@@ -21,6 +21,9 @@ export interface MctierSnapshot {
     localIdentity: { clientId: string; publicKey: string } | null
     lastError: string | null
     chat: MctierChatEntry[]
+    transport: 'p2p' | 'central' | null
+    transportReason: string | null
+    p2pPeers: number
 }
 
 export interface MctierRoomConfig {

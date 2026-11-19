@@ -8,11 +8,13 @@
 
 mod identity;
 mod manager;
+mod p2p;
 mod protocol;
 mod session;
 
 pub use identity::{IdentityProof, RoomIdentity};
 pub use manager::RoomSnapshot;
+pub use p2p::{Peer, PeerMessage, TransportKind, TransportSelection};
 pub use protocol::{PlayerInfo, RoomMessage, SignalingEnvelope};
 pub use session::{
     ChatEntry, ConnectionPhase, RoomConfig, RoomSession, RoomSessionState,
