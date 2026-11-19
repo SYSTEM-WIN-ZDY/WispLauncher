@@ -97,6 +97,7 @@ Linux x64 和 Windows x64（交叉编译）用 Codeberg 官方 linux/amd64 runne
 3. 从 Release 当前全量资产重新生成 Tauri updater `latest.json`（v1 兼容格式）
    - 只为带 `.sig` 的更新归档生成 platform 项，缺失的平台自动省略
 4. 把 `latest.json` 上传到 Release，并推送到仓库 `main` 分支根目录
+5. 自动维护 Release 正文：列出该下载的安装包（`.exe`/`.deb`/`.AppImage` 等），并附上「请勿手动下载更新文件（`*.nsis.zip`、`*.sig`、`latest.json`）」的中英文提示，避免用户误下更新归档
 
 updater 端点（`apps/app/tauri-release.conf.json:16`）指向：
 

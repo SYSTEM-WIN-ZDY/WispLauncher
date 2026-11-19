@@ -110,11 +110,40 @@ function findRelease() {
     return status === 404 ? null : asJson({ status, body })
 }
 
-function createRelease() {
+/**
+ * Release body with clear download guidance: which files are installers for
+ * users and which are updater-internal files that must not be downloaded.
+ */
+function renderReleaseBody(assetNames) {
+    const installers = assetNames.filter((name) => /\.(exe|deb|rpm|AppImage|dmg|zip)$/.test(name) && !name.endsWith('.nsis.zip'))
+    const lines = [
+        `WispLauncher ${tag}`,
+        '',
+        '## 下载 / Downloads',
+        '',
+        '请只下载对应平台的**安装包**，不要手动下载更新用的文件。',
+        'Please download only the **installer** for your platform; do not manually download the update files.',
+        '',
+    ]
+    for (const name of installers) lines.push(`- \`${name}\``)
+    lines.push(
+        '',
+        '> 以下文件仅供自动更新后台使用，**请勿手动下载**：',
+        '> The following files are for automatic updates only — **do not download them**:',
+        '',
+        '> - `*.nsis.zip`（更新归档 / update archive）',
+        '> - `*.sig`（更新签名 / update signatures）',
+        '> - `latest.json`（更新清单 / update manifest）',
+        '',
+    )
+    return lines.join('\n')
+}
+
+function createRelease(body) {
     const payload = JSON.stringify({
         tag_name: tag,
         name: `WispLauncher ${tag}`,
-        body: `WispLauncher ${tag}`,
+        body,
         prerelease,
         draft: false,
         target_commitish: 'main',
@@ -125,6 +154,13 @@ function createRelease() {
             data: payload,
         }),
     )
+}
+
+function updateReleaseBody(releaseId, body) {
+    http('PATCH', `${apiEndpoint}/repos/${repo}/releases/${releaseId}`, {
+        headers: ['Content-Type: application/json'],
+        data: JSON.stringify({ body }),
+    })
 }
 
 function uploadAsset(releaseId, filename) {
@@ -197,7 +233,7 @@ function main() {
     if (release) {
         console.log(`==> Reusing release #${release.id}`)
     } else {
-        release = createRelease()
+        release = createRelease(renderReleaseBody(localAssets))
         console.log(`==> Created release #${release.id}`)
     }
 
@@ -227,6 +263,9 @@ function main() {
         }
     }
     uploadAsset(release.id, 'latest.json')
+    // Keep the release body in sync with the actual assets (installer list +
+    // "do not download" note for updater-internal files).
+    updateReleaseBody(release.id, renderReleaseBody(assetNames))
     console.log(
         `==> Refreshed latest.json (${Object.keys(manifest.platforms).length} updater platforms)`,
     )
