@@ -14,7 +14,7 @@ use super::identity::{RoomIdentity, sign_registration};
 use super::protocol::{PlayerInfo, RoomMessage, SignalingEnvelope};
 
 /// Current phase of a room connection.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub enum ConnectionPhase {
     Disconnected,
     Connecting,
@@ -24,7 +24,8 @@ pub enum ConnectionPhase {
 }
 
 /// Describes a room to join or create.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RoomConfig {
     pub server_url: String,
     pub player_name: String,
@@ -69,6 +70,16 @@ fn registration_for_challenge(
     serde_json::to_string(&frame).map_err(Into::into)
 }
 
+/// A single received chat message.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatEntry {
+    pub from: String,
+    pub player_name: String,
+    pub content: String,
+    pub timestamp: i64,
+}
+
 /// Live room session state shared with the frontend.
 #[derive(Clone, Debug)]
 pub struct RoomSessionState {
@@ -76,6 +87,7 @@ pub struct RoomSessionState {
     pub players: Vec<PlayerInfo>,
     pub local_identity: Option<RoomIdentity>,
     pub last_error: Option<String>,
+    pub chat: Vec<ChatEntry>,
 }
 
 impl Default for RoomSessionState {
@@ -85,9 +97,12 @@ impl Default for RoomSessionState {
             players: Vec::new(),
             local_identity: None,
             last_error: None,
+            chat: Vec::new(),
         }
     }
 }
+
+const MAX_CHAT_ENTRIES: usize = 500;
 
 /// A live signaling connection. Owns the write half of the WebSocket and
 /// updates shared state as frames arrive.
@@ -232,10 +247,27 @@ impl RoomSession {
     }
 
     pub async fn send_chat(&self, text: &str) -> eyre::Result<()> {
-        // Chat messages are signed with the same identity in MCTier; the
-        // signature field is added by the chat layer (phase 2).
-        self.send(json!({ "type": "chat-message", "text": text }))
+        let identity = self
+            .state
+            .lock()
             .await
+            .local_identity
+            .clone()
+            .map(|identity| identity.client_id)
+            .unwrap_or_default();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64;
+        self.send(json!({
+            "type": "chat-message",
+            "from": identity,
+            "playerId": identity,
+            "playerName": self.config.player_name,
+            "content": text,
+            "timestamp": now,
+        }))
+        .await
     }
 
     pub fn config(&self) -> &RoomConfig {
@@ -281,6 +313,23 @@ async fn apply_server_message(
         }
         RoomMessage::PlayerLeft { player_id } => {
             guard.players.retain(|p| p.player_id != player_id);
+        }
+        RoomMessage::ChatMessage {
+            from,
+            player_name,
+            content,
+            timestamp,
+            ..
+        } => {
+            guard.chat.push(ChatEntry {
+                from,
+                player_name,
+                content,
+                timestamp: timestamp.unwrap_or_default(),
+            });
+            if guard.chat.len() > MAX_CHAT_ENTRIES {
+                guard.chat.remove(0);
+            }
         }
         RoomMessage::Pong => {}
         _ => {}

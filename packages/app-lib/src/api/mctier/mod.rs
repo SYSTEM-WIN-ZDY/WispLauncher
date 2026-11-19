@@ -7,9 +7,17 @@
 //! attribution.
 
 mod identity;
+mod manager;
 mod protocol;
 mod session;
 
 pub use identity::{IdentityProof, RoomIdentity};
+pub use manager::RoomSnapshot;
 pub use protocol::{PlayerInfo, RoomMessage, SignalingEnvelope};
-pub use session::{ConnectionPhase, RoomConfig, RoomSession, RoomSessionState};
+pub use session::{
+    ChatEntry, ConnectionPhase, RoomConfig, RoomSession, RoomSessionState,
+};
+
+pub use manager::{
+    connect, disconnect, is_connected, request_players, send_chat, snapshot,
+};

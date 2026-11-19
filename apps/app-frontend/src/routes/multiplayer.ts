@@ -45,6 +45,11 @@ export const multiplayerRoutes: RouteRecordRaw[] = [
                 name: 'MultiplayerRooms',
                 component: () => import('@/components/multiplayer/MultiplayerRooms.vue'),
             },
+            {
+                path: 'mctier',
+                name: 'MultiplayerMctier',
+                component: () => import('@/components/multiplayer/MctierRooms.vue'),
+            },
         ],
     },
 ]

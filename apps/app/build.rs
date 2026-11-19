@@ -1127,6 +1127,20 @@ fn main() {
                     ),
             )
             .plugin(
+                "mctier",
+                InlinedPlugin::new()
+                    .commands(&[
+                        "mctier_get_state",
+                        "mctier_connect",
+                        "mctier_disconnect",
+                        "mctier_request_players",
+                        "mctier_send_chat",
+                    ])
+                    .default_permission(
+                        DefaultPermissionRule::AllowAllCommands,
+                    ),
+            )
+            .plugin(
                 "servers",
                 InlinedPlugin::new()
                     .commands(&[

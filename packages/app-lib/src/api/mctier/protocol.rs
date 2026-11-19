@@ -80,8 +80,13 @@ pub enum RoomMessage {
         player_id: String,
     },
     ChatMessage {
+        #[serde(default)]
         from: String,
-        text: String,
+        #[serde(rename = "playerId", default)]
+        player_id: String,
+        #[serde(rename = "playerName", default)]
+        player_name: String,
+        content: String,
         #[serde(default)]
         timestamp: Option<i64>,
     },
@@ -148,14 +153,16 @@ mod tests {
 
     #[test]
     fn chat_message_decodes() {
-        let frame = r#"{"type":"chat-message","from":"peer","text":"hi"}"#;
+        let frame = r#"{"type":"chat-message","from":"peer","playerId":"p1","playerName":"Alice","content":"hi","timestamp":123}"#;
         let parsed: RoomMessage = serde_json::from_str(frame).unwrap();
         assert_eq!(
             parsed,
             RoomMessage::ChatMessage {
                 from: "peer".to_string(),
-                text: "hi".to_string(),
-                timestamp: None,
+                player_id: "p1".to_string(),
+                player_name: "Alice".to_string(),
+                content: "hi".to_string(),
+                timestamp: Some(123),
             }
         );
     }

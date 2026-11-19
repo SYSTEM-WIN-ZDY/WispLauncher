@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ServerIcon, UsersIcon } from '@modrinth/assets'
+import { MessageIcon, ServerIcon, UsersIcon } from '@modrinth/assets'
 import { defineMessages, NavTabs, useVIntl } from '@modrinth/ui'
 import { computed } from 'vue'
 import { RouterView, useRoute, useRouter } from 'vue-router'
@@ -12,11 +12,17 @@ const messages = defineMessages({
     title: { id: 'app.multiplayer.title', defaultMessage: 'Multiplayer' },
     serversTab: { id: 'app.multiplayer.tab.servers', defaultMessage: 'Servers' },
     roomsTab: { id: 'app.multiplayer.tab.rooms', defaultMessage: 'Rooms' },
+    mctierTab: {
+        id: 'app.multiplayer.tab.mctier',
+        defaultMessage: 'MCTier Rooms',
+    },
 })
 
-const activeTab = computed(() =>
-    route.path.startsWith('/multiplayer/rooms') ? 'rooms' : 'servers',
-)
+const activeTab = computed(() => {
+    if (route.path.startsWith('/multiplayer/mctier')) return 'mctier'
+    if (route.path.startsWith('/multiplayer/rooms')) return 'rooms'
+    return 'servers'
+})
 // 服务器详情页用固定高度布局：控制台内部滚动，命令输入框始终可见
 const isStudioMode = computed(() => route.name === 'MultiplayerServerFileStudio')
 const isFixedRender = computed(
@@ -25,6 +31,7 @@ const isFixedRender = computed(
 const tabLinks = computed(() => [
     { label: formatMessage(messages.serversTab), href: '/multiplayer/servers', icon: ServerIcon },
     { label: formatMessage(messages.roomsTab), href: '/multiplayer/rooms', icon: UsersIcon },
+    { label: formatMessage(messages.mctierTab), href: '/multiplayer/mctier', icon: MessageIcon },
 ])
 
 function handleTabClick(index: number) {
@@ -55,7 +62,7 @@ function handleTabClick(index: number) {
 			-->
             <NavTabs
                 mode="local"
-                :active-index="activeTab === 'rooms' ? 1 : 0"
+                :active-index="activeTab === 'mctier' ? 2 : activeTab === 'rooms' ? 1 : 0"
                 :links="tabLinks"
                 @tab-click="handleTabClick"
             />

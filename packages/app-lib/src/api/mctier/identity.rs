@@ -15,6 +15,7 @@ const PROTOCOL_VERSION: u8 = 3;
 const CHALLENGE_HEX_LEN: usize = 64;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct RoomIdentity {
     /// 64 lowercase hex chars: SHA-256 of the DER public key.
     pub client_id: String,

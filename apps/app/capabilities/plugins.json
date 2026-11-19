@@ -197,6 +197,7 @@
     "drop:default",
     "terracotta:default",
     "multiplayer:default",
+    "mctier:default",
     "servers:default",
     "friends:default",
     "telemetry:default",
