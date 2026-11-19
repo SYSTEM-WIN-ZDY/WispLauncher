@@ -486,7 +486,8 @@ async fn download_minecraft_file_with_candidates(
 pub(crate) fn minecraft_library_mirrors(url: &str) -> Vec<String> {
     use crate::util::download::constants::{
         ALIYUN_MAVEN_BASE_URL, HUAWEI_MAVEN_BASE_URL, MACHINA_LWJGL_RELEASE,
-        MOJANG_LWJGL_PATH, TUNA_MAVEN_BASE_URL, USTC_MAVEN_BASE_URL,
+        MCMIRROR_BASE_URL, MOJANG_LWJGL_PATH, TUNA_MAVEN_BASE_URL,
+        USTC_MAVEN_BASE_URL,
     };
 
     let mut mirrors = vec![url.to_string()];
@@ -497,6 +498,7 @@ pub(crate) fn minecraft_library_mirrors(url: &str) -> Vec<String> {
         url.strip_prefix("https://libraries.minecraft.net/")
     {
         for (base, suffix) in [
+            (MCMIRROR_BASE_URL, "/maven/"),
             (ALIYUN_MAVEN_BASE_URL, "/"),
             (TUNA_MAVEN_BASE_URL, "/"),
             (USTC_MAVEN_BASE_URL, "/"),

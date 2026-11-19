@@ -71,6 +71,24 @@
           "url": "https://mod.mcimirror.top/*"
         },
         {
+          "url": "https://mirror.minguncle.cn/*"
+        },
+        {
+          "url": "https://mirrors.hit.edu.cn/*"
+        },
+        {
+          "url": "https://mirror.nju.edu.cn/*"
+        },
+        {
+          "url": "https://mirror.sjtu.edu.cn/*"
+        },
+        {
+          "url": "https://mirror.nyist.edu.cn/*"
+        },
+        {
+          "url": "https://mirrors.ha.edu.cn/*"
+        },
+        {
           "url": "https://codeberg.org/*"
         },
         {

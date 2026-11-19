@@ -350,6 +350,17 @@ pub(crate) const USTC_MAVEN_BASE_URL: &str =
 pub(crate) const HUAWEI_MAVEN_BASE_URL: &str =
     "https://mirrors.huaweicloud.com/repository/maven";
 pub(crate) const BMCLAPI_BASE_URL: &str = "https://bmclapi2.bangbang93.com";
+/// Self-hosted BMCLAPI-compatible mirror with full Minecraft metadata,
+/// assets and Maven coverage. Preferred over other mirrors when healthy.
+pub(crate) const MCMIRROR_BASE_URL: &str = "https://mirror.minguncle.cn";
+/// University-hosted BMCLAPI Maven trees. They mirror loader artifacts
+/// (Forge/Fabric/NeoForge) but not Mojang's own library jars, so they are
+/// only used for loader Maven paths.
+pub(crate) const HIT_MAVEN_BASE_URL: &str = "https://mirrors.hit.edu.cn";
+pub(crate) const NJU_MAVEN_BASE_URL: &str = "https://mirror.nju.edu.cn";
+pub(crate) const SJTU_MAVEN_BASE_URL: &str = "https://mirror.sjtu.edu.cn";
+pub(crate) const NYIST_MAVEN_BASE_URL: &str = "https://mirror.nyist.edu.cn";
+pub(crate) const HA_MAVEN_BASE_URL: &str = "https://mirrors.ha.edu.cn";
 pub(crate) const CURSEFORGE_API_HOST: &str = "api.curseforge.com";
 pub(crate) const CURSEFORGE_EDGE_HOST: &str = "edge.forgecdn.net";
 pub(crate) const FABRIC_MAVEN: &str = "https://maven.fabricmc.net";
@@ -485,6 +496,14 @@ pub(crate) const FETCH_AXOLOTL_RETRY: &str = "axolotl_retry";
 pub(crate) const FETCH_BMCLAPI: &str = "bmclapi";
 pub(crate) const FETCH_BMCLAPI2_BANGBANG93_COM: &str =
     "bmclapi2.bangbang93.com";
+pub(crate) const FETCH_MCMIRROR: &str = "mcmirror";
+pub(crate) const FETCH_CAMPUS: &str = "campus";
+pub(crate) const FETCH_MIRROR_MINGUNCLE_CN: &str = "mirror.minguncle.cn";
+pub(crate) const FETCH_MIRRORS_HIT_EDU_CN: &str = "mirrors.hit.edu.cn";
+pub(crate) const FETCH_MIRROR_NJU_EDU_CN: &str = "mirror.nju.edu.cn";
+pub(crate) const FETCH_MIRROR_SJTU_EDU_CN: &str = "mirror.sjtu.edu.cn";
+pub(crate) const FETCH_MIRROR_NYIST_EDU_CN: &str = "mirror.nyist.edu.cn";
+pub(crate) const FETCH_MIRRORS_HA_EDU_CN: &str = "mirrors.ha.edu.cn";
 pub(crate) const FETCH_BYTES: &str = "bytes ";
 pub(crate) const FETCH_CDN: &str = "CDN";
 pub(crate) const FETCH_CHECKPOINT_RESUME_FAILED_DUE_TO_LOCAL_I_O: &str =

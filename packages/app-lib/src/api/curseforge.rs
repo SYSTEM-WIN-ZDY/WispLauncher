@@ -10187,7 +10187,9 @@ fn request_routes_with_mode(
         use_api_key: route.allow_sensitive_headers,
         use_system_proxy: route.proxy == ProxyPolicy::System,
         source: match route.source {
-            DownloadRouteSource::Bmclapi
+            DownloadRouteSource::Mcmirror
+            | DownloadRouteSource::Campus
+            | DownloadRouteSource::Bmclapi
             | DownloadRouteSource::Mcim
             | DownloadRouteSource::Aliyun
             | DownloadRouteSource::Tuna

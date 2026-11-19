@@ -821,6 +821,14 @@ const messages = defineMessages({
     downloadSourceOfficial: { id: 'app.downloads.source.official', defaultMessage: 'Official' },
     downloadSourceBmclapi: { id: 'app.downloads.source.bmclapi', defaultMessage: 'OpenBMCLAPI' },
     downloadSourceMcim: { id: 'app.downloads.source.mcim', defaultMessage: 'MCIM' },
+    downloadSourceMcmirror: {
+        id: 'app.downloads.source.mcmirror',
+        defaultMessage: 'MCMirror',
+    },
+    downloadSourceCampus: {
+        id: 'app.downloads.source.campus',
+        defaultMessage: 'University mirror',
+    },
     downloadSourceTianpao: { id: 'app.downloads.source.tianpao', defaultMessage: 'Tianpao' },
     downloadSourceAlternate: {
         id: 'app.downloads.source.alternate',
@@ -1332,6 +1340,10 @@ function downloadSourceLabel(source: string) {
             return formatMessage(messages.downloadSourceBmclapi)
         case 'mcim':
             return formatMessage(messages.downloadSourceMcim)
+        case 'mcmirror':
+            return formatMessage(messages.downloadSourceMcmirror)
+        case 'campus':
+            return formatMessage(messages.downloadSourceCampus)
         case 'tianpao':
             return formatMessage(messages.downloadSourceTianpao)
         default:

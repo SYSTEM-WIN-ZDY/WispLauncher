@@ -30,7 +30,7 @@ use crate::util::download::constants::{
     DOWNLOAD_SCHEDULER_INTERVAL, DOWNLOAD_SCHEDULING_GRACE, FETCH_ABORT,
     FETCH_ACTIVE_SEGMENT_BODY, FETCH_ALIYUN, FETCH_ALTERNATE, FETCH_API,
     FETCH_AUTHORIZATION, FETCH_AXOLOTL_RETRY, FETCH_BMCLAPI,
-    FETCH_BMCLAPI2_BANGBANG93_COM, FETCH_BYTES, FETCH_CDN,
+    FETCH_BMCLAPI2_BANGBANG93_COM, FETCH_BYTES, FETCH_CAMPUS, FETCH_CDN,
     FETCH_CHECKPOINT_RESUME_FAILED_DUE_TO_LOCAL_I_O, FETCH_CLEAN_RETRY,
     FETCH_CLEAR_PARTIAL_AND_RETRY, FETCH_CLEAR_PARTIAL_AND_SWITCH,
     FETCH_CLIENT_CONFIGURATION_SHOULD_BE_VALID,
@@ -48,14 +48,16 @@ use crate::util::download::constants::{
     FETCH_INSUFFICIENT_AGGREGATE_SPEED_SAMPLES, FETCH_INVALID_CONTENT_RANGE,
     FETCH_INVALID_HEDGED_CONTENT_RANGE, FETCH_JAVA_RUNTIME,
     FETCH_LAUNCHER_MOJANG_COM, FETCH_LIBRARIES_MINECRAFT_NET, FETCH_MAVEN,
-    FETCH_MAVEN_ALIYUN_COM, FETCH_MAVEN2, FETCH_MCIM,
+    FETCH_MAVEN_ALIYUN_COM, FETCH_MAVEN2, FETCH_MCIM, FETCH_MCMIRROR,
     FETCH_MEDIAFILEZ_FORGECDN_NET, FETCH_MELOONG_COM, FETCH_META_FABRICMC_NET,
-    FETCH_MIRROR, FETCH_MISSING, FETCH_MOD_MCIMIRROR_TOP, FETCH_MOMOT_RS,
-    FETCH_MRPACK, FETCH_NCAUSED_BY, FETCH_NO_GLOBAL_PERMIT_AVAILABLE,
-    FETCH_OFFICIAL, FETCH_OPENING_DOWNLOAD_FILE, FETCH_OPTIFINE_NET,
-    FETCH_PART_RANGES_JSON, FETCH_PART_RANGES_JSON_2,
-    FETCH_PISTON_DATA_MOJANG_COM, FETCH_PROTOCOL_ERROR,
-    FETCH_PROXIED_CLIENT_CONFIGURATION_SHOULD_BE_VALID,
+    FETCH_MIRROR, FETCH_MIRROR_MINGUNCLE_CN, FETCH_MIRROR_NJU_EDU_CN,
+    FETCH_MIRROR_NYIST_EDU_CN, FETCH_MIRROR_SJTU_EDU_CN,
+    FETCH_MIRRORS_HA_EDU_CN, FETCH_MIRRORS_HIT_EDU_CN, FETCH_MISSING,
+    FETCH_MOD_MCIMIRROR_TOP, FETCH_MOMOT_RS, FETCH_MRPACK, FETCH_NCAUSED_BY,
+    FETCH_NO_GLOBAL_PERMIT_AVAILABLE, FETCH_OFFICIAL,
+    FETCH_OPENING_DOWNLOAD_FILE, FETCH_OPTIFINE_NET, FETCH_PART_RANGES_JSON,
+    FETCH_PART_RANGES_JSON_2, FETCH_PISTON_DATA_MOJANG_COM,
+    FETCH_PROTOCOL_ERROR, FETCH_PROXIED_CLIENT_CONFIGURATION_SHOULD_BE_VALID,
     FETCH_PROXY_AUTHORIZATION, FETCH_PROXY_CONFIGURATION_SHOULD_BE_VALID,
     FETCH_RANGE_BYTE_COUNT_MISMATCH, FETCH_RANGE_END_OVERFLOW,
     FETCH_RANGE_RESPONSE_ENDED_BEFORE_EXPECTED_BOUNDARY, FETCH_REFUSED_STREAM,
@@ -78,21 +80,23 @@ use crate::util::download::constants::{
     FETCH_V2_USER, FETCH_V3_FRIEND, FETCH_V3_FRIENDS, FETCH_V3_NOTIFICATION,
     FILE_H2_KEEPALIVE, FILE_TCP_KEEPALIVE, FILE_TRANSFER_CONNECT_TIMEOUT,
     FILE_TRANSFER_FIRST_BYTE_TIMEOUT, FILE_TRANSFER_READ_TIMEOUT,
-    H2_FALLBACK_TTL, H2_SLOW_FALLBACK_TTL, HTTPS_SCHEME, HUAWEI_MAVEN_BASE_URL,
+    H2_FALLBACK_TTL, H2_SLOW_FALLBACK_TTL, HA_MAVEN_BASE_URL,
+    HIT_MAVEN_BASE_URL, HTTPS_SCHEME, HUAWEI_MAVEN_BASE_URL,
     INITIAL_SEGMENT_CONCURRENCY, JOB_PROBE_WINDOW, MAX_FAILURE_COOLDOWN,
     MAX_GLOBAL_TAIL_HEDGES, MAX_SEGMENT_CONCURRENCY, MAX_TAIL_HEDGES_PER_FILE,
-    MAX_TASK_PROBE_STATES, MCIM_BASE_URL, METADATA_ATTEMPT_BUDGET,
-    METADATA_HEDGE_DELAY, METADATA_REQUEST_TIMEOUT, MIN_SEGMENT_SIZE,
-    MODRINTH_API_HOST, MODRINTH_DATA_PREFIX,
-    NATIVE_DOWNLOAD_SOURCE_HAS_BEEN_RETIRED, PARTIAL_FILE_SUFFIX,
-    RANGE_IDLE_RECONNECT_TIMEOUT, REASSIGNABLE_FIRST_BYTE_TIMEOUT,
-    RESOURCE_WAIT_TIMEOUT, RETIRED_SOURCES_MEDIA_FORGECDN_NET, RETRY_AFTER_CAP,
+    MAX_TASK_PROBE_STATES, MCIM_BASE_URL, MCMIRROR_BASE_URL,
+    METADATA_ATTEMPT_BUDGET, METADATA_HEDGE_DELAY, METADATA_REQUEST_TIMEOUT,
+    MIN_SEGMENT_SIZE, MODRINTH_API_HOST, MODRINTH_DATA_PREFIX,
+    NATIVE_DOWNLOAD_SOURCE_HAS_BEEN_RETIRED, NJU_MAVEN_BASE_URL,
+    NYIST_MAVEN_BASE_URL, PARTIAL_FILE_SUFFIX, RANGE_IDLE_RECONNECT_TIMEOUT,
+    REASSIGNABLE_FIRST_BYTE_TIMEOUT, RESOURCE_WAIT_TIMEOUT,
+    RETIRED_SOURCES_MEDIA_FORGECDN_NET, RETRY_AFTER_CAP,
     ROUTE_POLICY_LAUNCHERMETA_MOJANG_COM, ROUTE_POLICY_MAVEN_FABRICMC_NET,
     ROUTE_POLICY_MAVEN_MINECRAFTFORGE_NET, ROUTE_POLICY_MAVEN_NEOFORGED_NET,
     ROUTE_POLICY_PISTON_META_MOJANG_COM, ROUTE_PROBE_BYTES,
     ROUTE_PROBE_MIN_IMPROVEMENT_PERCENT, ROUTE_PROBE_TIMEOUT,
     SEGMENT_EXPANSION_INTERVAL, SEGMENT_EXPANSION_SAMPLE_COUNT,
-    SEGMENT_RETRY_ATTEMPTS, SEGMENTED_DOWNLOAD_THRESHOLD,
+    SEGMENT_RETRY_ATTEMPTS, SEGMENTED_DOWNLOAD_THRESHOLD, SJTU_MAVEN_BASE_URL,
     TAIL_HEDGE_IDLE_TIMEOUT, TAIL_HEDGE_MIN_REMAINING, TASK_PROBE_MAX_ROUTES,
     TASK_PROBE_MAX_WAIT, TASK_PROBE_WINDOW, TUNA_MAVEN_BASE_URL,
     USTC_MAVEN_BASE_URL,
@@ -160,10 +164,15 @@ pub enum ResourceClass {
     Other,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DownloadRouteSource {
     Official,
+    /// Self-hosted BMCLAPI-compatible mirror (MCMirror). Highest mirror
+    /// priority because it has the broadest path coverage.
+    Mcmirror,
+    /// University-hosted BMCLAPI Maven trees (loader artifacts only).
+    Campus,
     Bmclapi,
     Mcim,
     Aliyun,
@@ -177,6 +186,8 @@ impl DownloadRouteSource {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Official => FETCH_OFFICIAL,
+            Self::Mcmirror => FETCH_MCMIRROR,
+            Self::Campus => FETCH_CAMPUS,
             Self::Bmclapi => FETCH_BMCLAPI,
             Self::Mcim => FETCH_MCIM,
             Self::Aliyun => FETCH_ALIYUN,
@@ -184,6 +195,20 @@ impl DownloadRouteSource {
             Self::Ustc => FETCH_USTC,
             Self::Huawei => FETCH_HUAWEI,
             Self::Alternate => FETCH_ALTERNATE,
+        }
+    }
+
+    /// Lower ranks are tried first among otherwise equally healthy mirrors.
+    /// Official and alternate routes are ranked last because a verified
+    /// official response is the final fallback.
+    const fn mirror_rank(self) -> u8 {
+        match self {
+            Self::Mcmirror => 0,
+            Self::Campus => 1,
+            Self::Bmclapi => 2,
+            Self::Mcim => 3,
+            Self::Aliyun | Self::Tuna | Self::Ustc | Self::Huawei => 4,
+            Self::Official | Self::Alternate => 5,
         }
     }
 }
@@ -600,17 +625,19 @@ fn official_route(url: &str, resource: ResourceClass) -> DownloadRoute {
         .as_ref()
         .and_then(|url| url.host_str().map(str::to_string))
         .map_or(DownloadRouteSource::Official, |host| match host.as_str() {
+            FETCH_MIRROR_MINGUNCLE_CN => DownloadRouteSource::Mcmirror,
+            FETCH_MIRRORS_HIT_EDU_CN
+            | FETCH_MIRROR_NJU_EDU_CN
+            | FETCH_MIRROR_SJTU_EDU_CN
+            | FETCH_MIRROR_NYIST_EDU_CN
+            | FETCH_MIRRORS_HA_EDU_CN => DownloadRouteSource::Campus,
             FETCH_BMCLAPI2_BANGBANG93_COM => DownloadRouteSource::Bmclapi,
             FETCH_MOD_MCIMIRROR_TOP => DownloadRouteSource::Mcim,
             FETCH_MAVEN_ALIYUN_COM => DownloadRouteSource::Aliyun,
             _ => DownloadRouteSource::Official,
         });
-    let is_mirror = matches!(
-        source,
-        DownloadRouteSource::Bmclapi
-            | DownloadRouteSource::Mcim
-            | DownloadRouteSource::Aliyun
-    );
+    let is_mirror = source != DownloadRouteSource::Official
+        && source != DownloadRouteSource::Alternate;
     let route = route(
         url,
         source,
@@ -651,6 +678,18 @@ fn url_with_base(original: &Url, base: &str, path: &str) -> Option<String> {
     Some(target.into())
 }
 
+/// University BMCLAPI trees mirror loader Maven artifacts at the root of
+/// `/bmclapi/`, so the Maven path can be appended verbatim.
+fn campus_maven_bases() -> [&'static str; 5] {
+    [
+        HIT_MAVEN_BASE_URL,
+        NJU_MAVEN_BASE_URL,
+        SJTU_MAVEN_BASE_URL,
+        NYIST_MAVEN_BASE_URL,
+        HA_MAVEN_BASE_URL,
+    ]
+}
+
 fn explicit_mirror_routes(
     url: &str,
     resource: ResourceClass,
@@ -679,12 +718,24 @@ fn explicit_mirror_routes(
         FETCH_RESOURCES_DOWNLOAD_MINECRAFT_NET => {
             push_mirror(
                 &mut routes,
+                MCMIRROR_BASE_URL,
+                format!("/assets{path}"),
+                DownloadRouteSource::Mcmirror,
+            );
+            push_mirror(
+                &mut routes,
                 BMCLAPI_BASE_URL,
                 format!("/assets{path}"),
                 DownloadRouteSource::Bmclapi,
             );
         }
         FETCH_LIBRARIES_MINECRAFT_NET => {
+            push_mirror(
+                &mut routes,
+                MCMIRROR_BASE_URL,
+                format!("/maven{path}"),
+                DownloadRouteSource::Mcmirror,
+            );
             push_mirror(
                 &mut routes,
                 BMCLAPI_BASE_URL,
@@ -710,6 +761,12 @@ fn explicit_mirror_routes(
                 path.trim_start_matches("/maven2")
             );
             let maven_path = format!("{}", path.trim_start_matches("/maven2"));
+            push_mirror(
+                &mut routes,
+                MCMIRROR_BASE_URL,
+                format!("/maven{maven_path}"),
+                DownloadRouteSource::Mcmirror,
+            );
             push_mirror(
                 &mut routes,
                 ALIYUN_MAVEN_BASE_URL,
@@ -739,30 +796,79 @@ fn explicit_mirror_routes(
         | ROUTE_POLICY_MAVEN_FABRICMC_NET => {
             push_mirror(
                 &mut routes,
+                MCMIRROR_BASE_URL,
+                format!("/maven{path}"),
+                DownloadRouteSource::Mcmirror,
+            );
+            push_mirror(
+                &mut routes,
                 BMCLAPI_BASE_URL,
                 format!("/maven{path}"),
                 DownloadRouteSource::Bmclapi,
             );
+            for base in campus_maven_bases() {
+                push_mirror(
+                    &mut routes,
+                    base,
+                    format!("/bmclapi{path}"),
+                    DownloadRouteSource::Campus,
+                );
+            }
         }
         FETCH_FILES_MINECRAFTFORGE_NET if path.starts_with(FETCH_MAVEN) => {
+            push_mirror(
+                &mut routes,
+                MCMIRROR_BASE_URL,
+                path.to_string(),
+                DownloadRouteSource::Mcmirror,
+            );
             push_mirror(
                 &mut routes,
                 BMCLAPI_BASE_URL,
                 path.to_string(),
                 DownloadRouteSource::Bmclapi,
             );
+            for base in campus_maven_bases() {
+                push_mirror(
+                    &mut routes,
+                    base,
+                    format!("/bmclapi{}", path.trim_start_matches(FETCH_MAVEN)),
+                    DownloadRouteSource::Campus,
+                );
+            }
         }
         ROUTE_POLICY_MAVEN_NEOFORGED_NET
             if path.starts_with(FETCH_RELEASES) =>
         {
+            let artifact_path = path.trim_start_matches("/releases/");
+            push_mirror(
+                &mut routes,
+                MCMIRROR_BASE_URL,
+                format!("/maven/{artifact_path}"),
+                DownloadRouteSource::Mcmirror,
+            );
             push_mirror(
                 &mut routes,
                 BMCLAPI_BASE_URL,
-                format!("/maven/{}", path.trim_start_matches("/releases/")),
+                format!("/maven/{artifact_path}"),
                 DownloadRouteSource::Bmclapi,
             );
+            for base in campus_maven_bases() {
+                push_mirror(
+                    &mut routes,
+                    base,
+                    format!("/bmclapi/{artifact_path}"),
+                    DownloadRouteSource::Campus,
+                );
+            }
         }
         FETCH_META_FABRICMC_NET => {
+            push_mirror(
+                &mut routes,
+                MCMIRROR_BASE_URL,
+                format!("/fabric-meta{path}"),
+                DownloadRouteSource::Mcmirror,
+            );
             push_mirror(
                 &mut routes,
                 BMCLAPI_BASE_URL,
@@ -773,12 +879,20 @@ fn explicit_mirror_routes(
         ROUTE_POLICY_PISTON_META_MOJANG_COM
         | ROUTE_POLICY_LAUNCHERMETA_MOJANG_COM
         | FETCH_LAUNCHER_MOJANG_COM
-        | FETCH_PISTON_DATA_MOJANG_COM => push_mirror(
-            &mut routes,
-            BMCLAPI_BASE_URL,
-            path.to_string(),
-            DownloadRouteSource::Bmclapi,
-        ),
+        | FETCH_PISTON_DATA_MOJANG_COM => {
+            push_mirror(
+                &mut routes,
+                MCMIRROR_BASE_URL,
+                path.to_string(),
+                DownloadRouteSource::Mcmirror,
+            );
+            push_mirror(
+                &mut routes,
+                BMCLAPI_BASE_URL,
+                path.to_string(),
+                DownloadRouteSource::Bmclapi,
+            );
+        }
         CURSEFORGE_API_HOST => push_mirror(
             &mut routes,
             MCIM_BASE_URL,
@@ -854,6 +968,16 @@ fn order_auto_routes(
                     .consecutive_failures
                     .cmp(&right_health.consecutive_failures)
             })
+            // Among mirrors only, prefer the broadest and best-maintained.
+            // Health (cooldown/failures) still outranks this, and official
+            // routes keep their leading position when mirror_first is false.
+            .then_with(|| {
+                if left.is_mirror && right.is_mirror {
+                    left.source.mirror_rank().cmp(&right.source.mirror_rank())
+                } else {
+                    std::cmp::Ordering::Equal
+                }
+            })
             .then_with(|| {
                 if mirror_first {
                     (!left.is_mirror).cmp(&(!right.is_mirror))
@@ -887,6 +1011,54 @@ fn order_auto_routes(
                 }
             })
     });
+}
+
+/// Rotates once per route resolution so consecutive file downloads are
+/// spread across healthy mirrors instead of always using the first one.
+static MIRROR_ROTATION: AtomicUsize = AtomicUsize::new(0);
+
+/// Reorders healthy mirror routes round-robin while keeping each route's own
+/// URL and source intact. Mirrors in cooldown or with recent failures keep
+/// their position so they cannot be rotated into the primary slot.
+fn rotate_healthy_mirror_routes(
+    routes: &mut [DownloadRoute],
+    resource: ResourceClass,
+) {
+    let health = ROUTE_HEALTH.lock().clone();
+    let now = Instant::now();
+    let mut positions: Vec<usize> = routes
+        .iter()
+        .enumerate()
+        .filter_map(|(index, route)| {
+            if !route.is_mirror {
+                return None;
+            }
+            let key = route_health_key(route, resource)?;
+            let state = health
+                .get(&key)
+                .cloned()
+                .unwrap_or_else(|| persisted_route_health(&key, route.proxy));
+            let cooling = state.cooldown_until.is_some_and(|until| until > now);
+            (!cooling && state.consecutive_failures == 0).then_some(index)
+        })
+        .collect();
+    if positions.len() < 2 {
+        return;
+    }
+    let offset =
+        MIRROR_ROTATION.fetch_add(1, Ordering::Relaxed) % positions.len();
+    if offset == 0 {
+        return;
+    }
+    let original = positions.clone();
+    positions.rotate_right(offset);
+    let rotated: Vec<DownloadRoute> = original
+        .iter()
+        .map(|&index| routes[index].clone())
+        .collect();
+    for (index, route) in positions.into_iter().zip(rotated) {
+        routes[index] = route;
+    }
 }
 
 /// Auto mode leads with mirror routes for Loader resources (loader maven
@@ -946,6 +1118,11 @@ pub fn resolve_download_routes_for(
         crate::state::DownloadSourceMode::MirrorPreferred => {
             routes.sort_by_key(|route| !route.is_mirror);
         }
+    }
+    // Unit tests resolve routes without a launcher state; keep their order
+    // deterministic there while spreading real downloads across mirrors.
+    if crate::State::get_if_initialized().is_some() {
+        rotate_healthy_mirror_routes(&mut routes, resource);
     }
     routes
 }
@@ -9324,23 +9501,138 @@ mod tests {
     }
 
     #[test]
-    fn vanilla_libraries_have_both_bmcl_routes() {
+    fn vanilla_libraries_have_mcmirror_and_bmcl_routes() {
         let source = "https://libraries.minecraft.net/com/example/library/1/library-1.jar";
         let routes = resolve_download_routes_for(
             source,
             ResourceClass::MinecraftLibrary,
             crate::state::DownloadSourceMode::MirrorPreferred,
         );
-        assert_eq!(routes.len(), 3);
+        assert_eq!(routes.len(), 4);
+        assert_eq!(routes[0].source, DownloadRouteSource::Mcmirror);
         assert_eq!(
             routes[0].url,
-            "https://bmclapi2.bangbang93.com/maven/com/example/library/1/library-1.jar"
+            "https://mirror.minguncle.cn/maven/com/example/library/1/library-1.jar"
         );
         assert_eq!(
             routes[1].url,
+            "https://bmclapi2.bangbang93.com/maven/com/example/library/1/library-1.jar"
+        );
+        assert_eq!(
+            routes[2].url,
             "https://bmclapi2.bangbang93.com/libraries/com/example/library/1/library-1.jar"
         );
-        assert_eq!(routes[2].url, source);
+        assert_eq!(routes[3].url, source);
+    }
+
+    #[test]
+    fn mcmirror_leads_minecraft_metadata_and_asset_routes() {
+        for (source, resource, expected) in [
+            (
+                "https://launchermeta.mojang.com/mc/game/version_manifest_v2.json",
+                ResourceClass::Metadata,
+                "https://mirror.minguncle.cn/mc/game/version_manifest_v2.json",
+            ),
+            (
+                "https://piston-meta.mojang.com/v1/packages/abc/1.21.8.json",
+                ResourceClass::Metadata,
+                "https://mirror.minguncle.cn/v1/packages/abc/1.21.8.json",
+            ),
+            (
+                "https://resources.download.minecraft.net/ab/abcdef",
+                ResourceClass::MinecraftAsset,
+                "https://mirror.minguncle.cn/assets/ab/abcdef",
+            ),
+        ] {
+            let routes = resolve_download_routes_for(
+                source,
+                resource,
+                crate::state::DownloadSourceMode::MirrorPreferred,
+            );
+            assert_eq!(routes[0].source, DownloadRouteSource::Mcmirror);
+            assert_eq!(routes[0].url, expected);
+            assert!(
+                routes
+                    .iter()
+                    .any(|route| route.source == DownloadRouteSource::Bmclapi)
+            );
+        }
+    }
+
+    #[test]
+    fn university_mirrors_cover_loader_maven_only() {
+        let loader = "https://maven.minecraftforge.net/net/minecraftforge/forge/1.20.1/forge-1.20.1.jar";
+        let routes = resolve_download_routes_for(
+            loader,
+            ResourceClass::Loader,
+            crate::state::DownloadSourceMode::MirrorPreferred,
+        );
+        let campus: Vec<_> = routes
+            .iter()
+            .filter(|route| route.source == DownloadRouteSource::Campus)
+            .collect();
+        assert_eq!(campus.len(), 5);
+        assert!(campus.iter().all(|route| route.url.contains("/bmclapi/")));
+
+        // University trees do not mirror Mojang's own library jars.
+        let vanilla = "https://libraries.minecraft.net/com/example/library/1/library-1.jar";
+        let routes = resolve_download_routes_for(
+            vanilla,
+            ResourceClass::MinecraftLibrary,
+            crate::state::DownloadSourceMode::MirrorPreferred,
+        );
+        assert!(
+            !routes
+                .iter()
+                .any(|route| route.source == DownloadRouteSource::Campus)
+        );
+    }
+
+    #[test]
+    fn healthy_mirror_rotation_spreads_consecutive_downloads() {
+        let _guard = AUTO_SOURCE_TEST_LOCK.lock().unwrap();
+        let previous_health = std::mem::take(&mut *ROUTE_HEALTH.lock());
+        let source = "https://libraries.minecraft.net/com/example/library/1/library-1.jar";
+        let mut routes =
+            explicit_mirror_routes(source, ResourceClass::MinecraftLibrary);
+        routes.push(official_route(source, ResourceClass::MinecraftLibrary));
+
+        let mark_all_healthy = |candidates: &[DownloadRoute]| {
+            let mut health = ROUTE_HEALTH.lock();
+            for route in candidates {
+                if let Some(key) =
+                    route_health_key(route, ResourceClass::MinecraftLibrary)
+                {
+                    health.insert(
+                        key,
+                        RouteHealth {
+                            success_samples: 1,
+                            ..Default::default()
+                        },
+                    );
+                }
+            }
+        };
+
+        let mut primaries = std::collections::HashSet::new();
+        for _ in 0..8 {
+            mark_all_healthy(&routes);
+            rotate_healthy_mirror_routes(
+                &mut routes,
+                ResourceClass::MinecraftLibrary,
+            );
+            primaries.insert(routes[0].source);
+        }
+        // Round-robin must actually move the primary slot between mirrors;
+        // exact offsets are not asserted because other tests may share the
+        // global rotation counter.
+        assert!(
+            primaries.len() >= 2,
+            "rotation never changed the primary mirror"
+        );
+        assert_eq!(routes[3].url, source);
+
+        *ROUTE_HEALTH.lock() = previous_health;
     }
 
     #[test]
@@ -9351,16 +9643,17 @@ mod tests {
             ResourceClass::MinecraftLibrary,
             crate::state::DownloadSourceMode::MirrorPreferred,
         );
-        // Four CN maven mirrors, then the official fallback.
-        assert_eq!(routes.len(), 5);
+        // MCMirror, four CN maven mirrors, then the official fallback.
+        assert_eq!(routes.len(), 6);
+        assert_eq!(routes[0].source, DownloadRouteSource::Mcmirror);
         assert_eq!(
-            routes[0].url,
+            routes[1].url,
             "https://maven.aliyun.com/repository/public/org/javassist/javassist/3.30.2-GA/javassist-3.30.2-GA.jar"
         );
-        assert!(routes[0].is_mirror);
+        assert!(routes[1].is_mirror);
 
-        assert_eq!(routes[4].url, source);
-        assert!(!routes[4].is_mirror);
+        assert_eq!(routes[5].url, source);
+        assert!(!routes[5].is_mirror);
 
         let official_only = resolve_download_routes_for(
             source,
@@ -9379,17 +9672,18 @@ mod tests {
             ResourceClass::MinecraftLibrary,
             crate::state::DownloadSourceMode::MirrorPreferred,
         );
-        assert_eq!(routes.len(), 3);
+        assert_eq!(routes.len(), 4);
+        assert_eq!(routes[0].source, DownloadRouteSource::Mcmirror);
         assert_eq!(
-            routes[0].url,
+            routes[1].url,
             "https://bmclapi2.bangbang93.com/maven/net/minecraftforge/forge/1.20.1/forge-1.20.1.jar"
         );
         assert_eq!(
-            routes[1].url,
+            routes[2].url,
             "https://bmclapi2.bangbang93.com/libraries/net/minecraftforge/forge/1.20.1/forge-1.20.1.jar"
         );
-        assert_eq!(routes[2].url, source);
-        assert!(!routes[2].is_mirror);
+        assert_eq!(routes[3].url, source);
+        assert!(!routes[3].is_mirror);
 
         let official_only = resolve_download_routes_for(
             source,
@@ -9404,7 +9698,7 @@ mod tests {
             ResourceClass::MinecraftLibrary,
             crate::state::DownloadSourceMode::OfficialPreferred,
         );
-        assert_eq!(official_preferred.len(), 3);
+        assert_eq!(official_preferred.len(), 4);
         assert_eq!(official_preferred[0].url, source);
         assert!(official_preferred[1..].iter().all(|route| route.is_mirror));
         assert!(official_preferred.iter().all(|route| {
@@ -9558,15 +9852,16 @@ mod tests {
                 ResourceClass::MinecraftLibrary,
                 crate::state::DownloadSourceMode::MirrorPreferred,
             );
-            // Four CN maven mirrors, then the official fallback.
-            assert_eq!(routes.len(), 5);
-            assert_eq!(routes[0].source, DownloadRouteSource::Aliyun);
-            assert!(routes[0].is_mirror);
-            assert!(routes[0]
+            // MCMirror, four CN maven mirrors, then the official fallback.
+            assert_eq!(routes.len(), 6);
+            assert_eq!(routes[0].source, DownloadRouteSource::Mcmirror);
+            assert_eq!(routes[1].source, DownloadRouteSource::Aliyun);
+            assert!(routes[1].is_mirror);
+            assert!(routes[1]
                 .url
                 .starts_with("https://maven.aliyun.com/repository/public/com/example/library/1/library-1.jar"));
-            assert_eq!(routes[4].url, source);
-            assert_eq!(routes[4].source, DownloadRouteSource::Official);
+            assert_eq!(routes[5].url, source);
+            assert_eq!(routes[5].source, DownloadRouteSource::Official);
         }
 
         let unmatched = resolve_download_routes_for(
