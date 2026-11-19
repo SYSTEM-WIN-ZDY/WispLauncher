@@ -1,6 +1,11 @@
-# Windows has stack overflows when calling from Tauri, so we increase the default stack size used by the compiler
-[target."cfg(windows)"]
+# Windows has stack overflows when calling from Tauri, so we increase the default stack size used by the compiler.
+# MSVC uses /STACK; the GNU (mingw-w64) toolchain uses -Wl,--stack. Restricting by
+# target_env keeps the MSVC-only flag out of cross-compiled GNU builds.
+[target.'cfg(all(windows, target_env = "msvc"))']
 rustflags = ["-C", "link-args=/STACK:16777220"]
+
+[target.'cfg(all(windows, target_env = "gnu"))']
+rustflags = ["-C", "link-arg=-Wl,--stack,16777220"]
 
 # Local Linux build speedups: sccache compile cache + mold linker.
 # Kept host-specific (no [target] filter) so other platforms are unaffected.

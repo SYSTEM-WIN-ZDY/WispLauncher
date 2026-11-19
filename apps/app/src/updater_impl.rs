@@ -86,7 +86,9 @@ async fn check_with_endpoints<R: Runtime>(
     let platform = update_platform()?;
     let current_version =
         webview.app_handle().package_info().version.to_string();
-    let updater = webview
+    // Mutable only on Windows, where the installer_arg is appended below.
+    #[allow(unused_mut)]
+    let mut updater = webview
         .updater_builder()
         .endpoints(vec![update_endpoint()?])?
         .header("Accept", "application/json")?

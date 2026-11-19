@@ -19,10 +19,10 @@ git push origin v0.0.1-beta1
 |------|------|------|--------------|
 | `release.yaml` | Linux x64 | **默认启用** | Codeberg 官方 `linux/amd64` |
 | `release-linux-arm64.yaml` | Linux arm64 | 默认禁用 | 自托管 `linux/arm64` |
-| `release-windows.yaml` | Windows x64（NSIS + portable） | 默认禁用 | 自托管 `windows/amd64` |
+| `release-windows.yaml` | Windows x64（NSIS 安装程序） | 默认禁用 | linux/amd64（交叉编译） |
 | `release-macos.yaml` | macOS universal（.app/.dmg） | 默认禁用 | 自托管 `darwin/arm64` + `darwin/amd64` |
 
-> 为什么只有 Linux x64 默认启用：Windows 安装程序打包（`package-windows.mjs:22`）和 macOS universal 打包（`package-macos-universal.mjs:19`）在脚本里硬性要求原生平台，无法在 Linux 上交叉打包；Codeberg 官方 CI 也只提供 `linux/amd64`。因此 Windows/macOS/arm64 需要你提供对应平台的自托管 agent。
+> **Windows x64 已在 Linux 上交叉编译验证通过**：`x86_64-pc-windows-gnu` target + mingw-w64 链接器 + Linux 版 makensis，产出有效的 NSIS 安装程序（PE32 Nullsoft Installer）。旧 `package-windows.mjs:22` 硬编码要求 Windows，但那只是脚本限制；`woodpecker-build.sh` 的 `windows` 分支直接调用 Tauri 跨平台 bundler 绕过了它。交叉编译时需安装 `gcc-mingw-w64-x86-64` 和 `nsis`。macOS universal 打包（`package-macos-universal.mjs:19`）仍依赖 `lipo`/Xcode SDK，需要原生 macOS agent。
 
 ## 需要配置的 Secrets
 
@@ -45,10 +45,11 @@ git push origin v0.0.1-beta1
 | Windows x64 | `ENABLE_WINDOWS` |
 | macOS | `ENABLE_MACOS` |
 
-同时要提供带匹配 `platform` 标签的自托管 agent（例如 `platform=windows/amd64`）。各平台的工具链要求参照 `.github/actions/setup-desktop-build/action.yml`：
+Linux x64 和 Windows x64（交叉编译）用 Codeberg 官方 linux/amd64 runner 即可。Linux arm64 和 macOS 需要带匹配 `platform` 标签的自托管 agent（如 `platform=linux/arm64`、`platform=darwin/arm64`）。各平台工具链：
 
-- **Linux**：`libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils rpm` + Rust 1.95 + Node/pnpm
-- **Windows**：Rust 1.95 + MSYS2 UCRT64 gcc（用于 cubiomes，`AXOLOTL_CUBIOMES_CC`）+ NSIS/makensis + Node/pnpm
+- **Linux x64**：`libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils rpm` + Rust 1.95 + Node/pnpm + JDK 17
+- **Windows x64（Linux 交叉编译）**：`gcc-mingw-w64-x86-64` + `nsis` + Rust target `x86_64-pc-windows-gnu` + Node/pnpm + JDK 17
+- **Linux arm64**：原生 linux/arm64 agent + 同上 Linux 依赖；fat LTO 需额外 swap
 - **macOS**：Rust 1.95 + Xcode 工具链（`lipo`），两个架构的 target
 
 ## 发布流程

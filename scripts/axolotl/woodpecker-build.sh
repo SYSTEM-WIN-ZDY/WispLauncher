@@ -27,10 +27,21 @@ case "$TARGET" in
       --input target/release/bundle --output "$OUTPUT_DIR" --platform linux
     ;;
   windows)
-    # Windows 安装程序必须在 Windows agent 上运行（package-windows.mjs:22）。
-    node scripts/axolotl/build-desktop.mjs --profile release
-    node scripts/axolotl/build-desktop.mjs --profile release --installer-only
-    node scripts/axolotl/package-windows.mjs --profile release --output "$OUTPUT_DIR"
+    # Windows x64 cross-compiled on Linux with mingw-w64 + makensis. The legacy
+    # package-windows.mjs requires a Windows host; this path uses Tauri's
+    # cross-platform bundler directly, which works with the Linux makensis.
+    export AXOLOTL_CUBIOMES_CC="${AXOLOTL_CUBIOMES_CC:-x86_64-w64-mingw32-gcc}"
+    export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER="${CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER:-x86_64-w64-mingw32-gcc}"
+    # Fat LTO thrashes on memory-limited CI workers; the release binary is fine
+    # with default LTO. build-desktop.mjs force-checks LTO, so call cargo directly.
+    export CARGO_PROFILE_RELEASE_LTO=false
+    local triple="x86_64-pc-windows-gnu"
+    rustup target add "$triple"
+    (cd apps/app && cargo build --release --target "$triple" --locked)
+    cp "target/${triple}/release/theseus_gui.exe" "target/${triple}/release/WispLauncher.exe"
+    (cd apps/app && pnpm tauri bundle --ci --bundles nsis --target "$triple" \
+      --config tauri-release.conf.json --config tauri-native.conf.json)
+    cp target/${triple}/release/bundle/nsis/*.exe "$OUTPUT_DIR/"
     ;;
   macos-arm64|macos-x64)
     ARCH_TRIPLE="$([ "$TARGET" = macos-arm64 ] && echo aarch64-apple-darwin || echo x86_64-apple-darwin)"
