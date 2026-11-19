@@ -12,7 +12,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDNGNEE1MkMxOTI0MDA4NzYKUldSMkNFQ1N3VkpLUC9kcEtlZFRWak5FRXJsWUw3YllxWGh6bkg3ZEh3K1ZQa1VNZHl6Y0IvQysK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEZFNTBCNzAzN0E4QjMzNkUKUldSdU00dDZBN2RRL253RFZVQ2hjcDZKSDdmbm5uSFBSdEhXdlJzQ2tTWmFyRUdDaXo5SkxOcFAK",
       "endpoints": ["https://codeberg.org/SYSTEM-WIN-ZDY/Wisp/raw/branch/main/latest.json"],
       "windows": {
         "installMode": "quiet"
