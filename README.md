@@ -1,6 +1,6 @@
 <div align="center">
-  <img src="./apps/app/icons/128x128.png" width="128" height="128" alt="Axolotl Launcher Logo" />
-  <h1>Axolotl Launcher</h1>
+  <img src="./apps/app/icons/128x128.png" width="128" height="128" alt="WispLauncher Logo" />
+  <h1>WispLauncher</h1>
   <p><strong>次世代 Minecraft 桌面客户端，全能、美观、全平台覆盖。</strong></p>
 
   <p>
@@ -26,30 +26,9 @@
   </p>
 </div>
 
-<details open>
-<summary><strong>赞助与合作</strong></summary>
-
-感谢以下赞助商与合作伙伴对 Axolotl Launcher 的支持。
-
-<table>
-  <tr>
-    <td><img src="./.github/assets/codeflow-logo.png" width="72" alt="CodeFlow Logo" /></td>
-    <td><strong>CodeFlow</strong><br>更稳、更省地调用顶级 AI 模型<br>原生协议转发 · 无需海外网络 · 支付宝即充即用</td>
-    <td><a href="https://codeflow.sh/register?invite=4UHP2KYH">访问 CodeFlow</a></td>
-  </tr>
-</table>
-
-<a href="https://www.netlify.com">
-  <img src="https://www.netlify.com/assets/badges/netlify-badge-color-accent.svg" alt="Deploys by Netlify" />
-</a>
-
-- [在爱发电支持 Axolotl Launcher](https://ifdian.net/a/Mystic-Stars) — 你的支持将帮助项目持续维护与改进
-
-</details>
-
 ---
 
-**Axolotl Launcher（美西螈启动器）** 是一款免费、开源、跨平台的 Minecraft Java 版第三方启动器，支持在一个客户端中搜索、安装和更新来自 Modrinth 与 CurseForge 的模组、整合包、资源包和光影，并提供实例管理、多种账户认证、个性化外观与 Axolotl 实验室工具。
+**WispLauncher** 是一款免费、开源、跨平台的 Minecraft Java 版第三方启动器，支持在一个客户端中搜索、安装和更新来自 Modrinth 与 CurseForge 的模组、整合包、资源包和光影，并提供实例管理、多种账户认证、个性化外观与实验室工具。
 
 本项目基于 [Modrinth App](https://github.com/modrinth/code) 构建，移除了不适用于本项目的商业化模块，专注于提供纯净、无广告的桌面启动体验。
 
@@ -99,7 +78,7 @@ sudo apt install axolotl-launcher
 **使用 Nix(启用Flake功能) 的任意发行版**：
 
 > 小提示：
-> 由于 Axolotl Launcher 的主分支代码更新较快，可以在下面用到的网址后面加上`/?`和参数来锁定，以免过于频繁地更新。多个参数用`&`连接。
+> 由于 WispLauncher 的主分支代码更新较快，可以在下面用到的网址后面加上`/?`和参数来锁定，以免过于频繁地更新。多个参数用`&`连接。
 >
 > - 使用`shallow=1`避免克隆历史代码 \
 >   `git+https://github.com/Mystic-Stars/Axolotl/?shallow=1`
@@ -122,7 +101,7 @@ nix profile add 'git+https://github.com/Mystic-Stars/Axolotl'
 # flake.nix
 {
   nixConfig = {
-    # 使用 Axolotl Launcher 的 Cachix 缓存。对安全性有疑问可以审查：
+    # 使用 WispLauncher 的 Cachix 缓存。对安全性有疑问可以审查：
     # axlmc.cachix.org 以及 github.com/Axolotl-Launcher/Axolotl-Cachix
     extra-substituters = [
       "https://axlmc.cachix.org"
@@ -167,16 +146,16 @@ nix profile add 'git+https://github.com/Mystic-Stars/Axolotl'
 
 可选属性
 
-| 键        | 类型    | 默认值  | 说明                                                                                                                                       |
-| --------- | ------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| enable    | `bool`  | `false` | 设置为`true`以启用 Axolotl Launcher。                                                                                                      |
-| launchEnv | `attrs` | `{ }`   | Axolotl Launcher 启动时额外的环境变量。例如`{ HELLO = 1; world = "two"; }`能为 Axolotl Launcher 设置额外的环境变量`HELLO=1`和`world=two`。 |
+| 键        | 类型    | 默认值  | 说明                                                                                                                               |
+| --------- | ------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| enable    | `bool`  | `false` | 设置为`true`以启用 WispLauncher。                                                                                                  |
+| launchEnv | `attrs` | `{ }`   | WispLauncher 启动时额外的环境变量。例如`{ HELLO = 1; world = "two"; }`能为 WispLauncher 设置额外的环境变量`HELLO=1`和`world=two`。 |
 
 </details>
 
 ## 参与项目开发
 
-Axolotl Launcher 的进步离不开社区的反馈与贡献。
+WispLauncher 的进步离不开社区的反馈与贡献。
 如果遇到 Bug 或有新的功能点子，欢迎提交 Issue。如需搭建本地开发环境或查阅打包发布规范，请阅读详细的 [贡献指南 (CONTRIBUTING.md)](CONTRIBUTING.md)。
 参与社区和贡献代码前，也请先阅读[行为准则 (CODE_OF_CONDUCT.md)](CODE_OF_CONDUCT.md)。
 
