@@ -35,6 +35,42 @@ git push origin v0.0.1-beta1
 | `tauri_signing_password` | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` |
 | `curseforge_api_key` | `CURSEFORGE_API_KEY`，构建期使用（可选） |
 
+## 更新签名（Tauri updater）
+
+Tauri 自动更新要用 minisign 密钥对给更新归档签名，客户端用固化在 `apps/app/tauri-release.conf.json:15` 的公钥验证。
+
+### 密钥对
+
+当前 beta 使用的密钥对（私钥妥善保管，丢失后无法为后续更新签名）：
+
+- **私钥**（`TAURI_SIGNING_PRIVATE_KEY` / secret `tauri_signing_key`）：
+  ```
+  dW50cnVzdGVkIGNvbW1lbnQ6IHJzaWduIGVuY3J5cHRlZCBzZWNyZXQga2V5ClJXUlRZMEl5WERaZ0xkSU95M0hablp6aVNqcVpBSzNPYm8xMk5zenBURTBCSmdDUGpSd0FBQkFBQUFBQUFBQUFBQUlBQUFBQURCbnFib1drYWpWR1JYQnk3eHRKOTVsNmpWblRHWGNpK3g4OWF6QnFKOHVSTmQ5WDVIOHJwaE80V0NzRExVY2xtQXp6K3RaUlVXa2RzWUR6REhsMWN0SStBdm1lVi9naGtvRGVLQm1MWit4Y2l4azNIVTBTVkFGWFl4eEtFNlV6MEZxbjljUVNFUWM9Cg==
+  ```
+- **密码**（`TAURI_SIGNING_PRIVATE_KEY_PASSWORD` / secret `tauri_signing_password`）：`WispBeta2026`
+- **公钥**（已固化在客户端，key ID `FE50B7037A8B336E`）：
+  ```
+  dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEZFNTBCNzAzN0E4QjMzNkUKUldSdU00dDZBN2RRL253RFZVQ2hjcDZKSDdmbm5uSFBSdEhXdlJzQ2tTWmFyRUdDaXo5SkxOcFAK
+  ```
+
+### 重新生成密钥对
+
+```sh
+cd apps/app
+tauri signer generate --ci --password '<密码>' -w <输出路径>/tauri
+# 生成 <输出路径>/tauri（私钥）和 tauri.pub（公钥）
+```
+
+### 轮换公钥的代价
+
+公钥是编译时嵌入二进制的。**更换公钥后必须重新编译所有平台的二进制**，且任何固化了旧公钥的历史版本都无法再自动更新到新版本（验证会失败）。因此除非必要，不要轮换公钥。
+
+### 签名在什么阶段发生
+
+- 打包 Windows NSIS 时，Tauri 读取 `TAURI_SIGNING_PRIVATE_KEY`（**私钥内容字符串，不是文件路径**）为 `*-setup.nsis.zip` 签出 `.zip.sig`；Linux `.AppImage.tar.gz`、macOS `.app.tar.gz` 同理。
+- `codeberg-release.mjs` 从 Release 资产里找 `.sig`，写进 `latest.json` 的 `platforms.<target>.signature`。
+- 交叉编译时若只设了 `TAURI_SIGNING_PRIVATE_KEY_PATH` 而没设 `TAURI_SIGNING_PRIVATE_KEY`，Tauri 会报 "A public key has been found, but no private key"。
+
 ## 启用其他平台
 
 默认禁用的平台通过仓库变量（Woodpecker → 仓库 → Settings → Variables）控制，设为字符串 `"true"` 即启用：
