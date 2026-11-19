@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1-beta1",
+  "notes": "WispLauncher v0.0.1-beta1",
+  "pub_date": "2026-11-19T06:09:06.382Z",
+  "platforms": {
+    "windows-x86_64": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSdU00dDZBN2RRL25GWlJyN1NEendqVUhxS1NIUWp5YXRXcS8wTUoyUktIaU10eG1UM3psMUd0ODdBbWY1VzM4ZFZoYk1DZCt0Z2Qycjk0TG9pN3phaWlSWkVGUlU5MUEwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1MDY3NTc5CWZpbGU6V2lzcExhdW5jaGVyXzAuMC4xLWJldGExX3g2NC1zZXR1cC5uc2lzLnppcApVbG1LSk82M29QTC9IUU1YSXZZUEU0WmJxLzA3RUZFaFYrWE41Y1o3ZHlaS1hTdkZveHpTN0ZLc0l3aVBLMStKTlUwWVlCYnN1TzlldFNVb0lieHpDZz09Cg==",
+      "url": "https://codeberg.org/SYSTEM-WIN-ZDY/Wisp/releases/download/v0.0.1-beta1/WispLauncher_0.0.1-beta1_x64-setup.nsis.zip"
+    }
+  }
+}
