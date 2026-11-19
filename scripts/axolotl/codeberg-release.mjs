@@ -6,18 +6,18 @@
  * Usage:
  *   node scripts/axolotl/codeberg-release.mjs publish <tag> <assets-dir> [--dry-run]
  *
- * The command is idempotent and incremental: it reuses an existing release with
- * the same tag, skips assets that are already attached, and regenerates
- * `latest.json` from the release's current asset list. Multiple platform jobs
- * can therefore publish to the same release; each call refreshes the manifest.
- * Only updater archives with a matching `.sig` are referenced, so a partial
- * (e.g. Linux-only) release still produces a valid manifest.
+ * HTTP is performed via `curl` (spawned) rather than global fetch: some minimal
+ * proot Node builds have a broken undici network stack while curl works fine.
+ * The command is idempotent and incremental: it reuses an existing release,
+ * skips assets already attached (409), and regenerates latest.json from the
+ * release's current asset list so multiple platform jobs can publish safely.
  *
  * Environment:
  *   CODEBERG_TOKEN        PAT with repo write access (required unless --dry-run)
  *   CODEBERG_REPO         owner/repo (default SYSTEM-WIN-ZDY/Wisp)
  *   CODEBERG_API_ENDPOINT API base (default https://codeberg.org/api/v1)
  */
+import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 
@@ -65,60 +65,78 @@ const localAssets = fs
     .map((entry) => entry.name)
     .sort()
 
-async function apiFetch(url, options = {}, allowed = []) {
-    const response = await fetch(url, {
-        ...options,
-        headers: {
-            Authorization: `token ${token}`,
-            Accept: 'application/json',
-            ...(options.headers || {}),
-        },
-    })
-    if (!response.ok && !allowed.includes(response.status)) {
-        fail(
-            `${options.method || 'GET'} ${url} failed (${response.status}): ${await response.text()}`,
-        )
+/** Run curl and return { status, body }; never throws on HTTP errors. */
+function http(method, url, { headers = [], data, dataBinary, attempts = 4 } = {}) {
+    const args = ['-sS', '-X', method, '-o', '-', '-w', '\n%{http_code}', '--max-time', '300']
+    for (const header of headers) args.push('-H', header)
+    args.push('-H', `Authorization: token ${token}`)
+    if (dataBinary) args.push('--data-binary', `@${dataBinary}`)
+    else if (data !== undefined) args.push('--data', data)
+    args.push(url)
+
+    let last
+    for (let i = 0; i < attempts; i++) {
+        const result = spawnSync('curl', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+        if (result.error) {
+            last = result.error.message
+        } else {
+            const output = result.stdout ?? ''
+            const split = output.lastIndexOf('\n')
+            const body = split >= 0 ? output.slice(0, split) : output
+            const status = Number(split >= 0 ? output.slice(split + 1).trim() : 0)
+            if (status >= 200 && status < 300) return { status, body }
+            last = `HTTP ${status}: ${body.slice(0, 300)}`
+            if (status >= 400 && status < 500) return { status, body }
+        }
+        if (i < attempts - 1) {
+            const delay = 2000 * (i + 1)
+            console.log(`==> request failed (${last}); retrying in ${delay}ms`)
+            spawnSync('sleep', [String(delay / 1000)])
+        }
     }
-    return response
+    fail(`request to ${url} failed after ${attempts} attempts: ${last}`)
 }
 
-async function findRelease() {
-    const response = await apiFetch(
-        `${apiEndpoint}/repos/${repo}/releases/tags/${encodeURIComponent(tag)}`,
-        {},
-        [404],
-    )
-    return response.status === 404 ? null : await response.json()
+function asJson({ status, body }) {
+    try {
+        return JSON.parse(body)
+    } catch {
+        fail(`Invalid JSON response (status ${status}): ${body.slice(0, 300)}`)
+    }
 }
 
-async function createRelease() {
-    const body = {
+function findRelease() {
+    const { status, body } = http('GET', `${apiEndpoint}/repos/${repo}/releases/tags/${encodeURIComponent(tag)}`)
+    return status === 404 ? null : asJson({ status, body })
+}
+
+function createRelease() {
+    const payload = JSON.stringify({
         tag_name: tag,
         name: `WispLauncher ${tag}`,
         body: `WispLauncher ${tag}`,
         prerelease,
         draft: false,
         target_commitish: 'main',
-    }
-    const response = await apiFetch(`${apiEndpoint}/repos/${repo}/releases`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
     })
-    return await response.json()
+    return asJson(
+        http('POST', `${apiEndpoint}/repos/${repo}/releases`, {
+            headers: ['Content-Type: application/json'],
+            data: payload,
+        }),
+    )
 }
 
-async function uploadAsset(releaseId, filename, bytes) {
-    const response = await apiFetch(
+function uploadAsset(releaseId, filename) {
+    const { status } = http(
+        'POST',
         `${apiEndpoint}/repos/${repo}/releases/${releaseId}/assets?name=${encodeURIComponent(filename)}`,
         {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/octet-stream' },
-            body: bytes,
+            headers: ['Content-Type: application/octet-stream'],
+            dataBinary: path.join(assetsDir, filename),
         },
-        [409],
     )
-    return response.status === 409 ? null : await response.json()
+    return status !== 409
 }
 
 // Tauri updater v1 target suffixes -> platform keys (mirrors create-update-manifest.mjs).
@@ -133,14 +151,26 @@ function downloadUrl(filename) {
     return `${siteBase}/${repo}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(filename)}`
 }
 
-/** Build the updater manifest from a set of release asset names + a sig resolver. */
-async function buildManifest(assetNames, readSignature) {
+function readSignature(archive, assetNames) {
+    if (!assetNames.includes(`${archive}.sig`)) return null
+    const local = path.join(assetsDir, `${archive}.sig`)
+    let sig = fs.existsSync(local) ? fs.readFileSync(local, 'utf8') : null
+    if (!sig) {
+        const result = spawnSync('curl', ['-sS', '--max-time', '60', downloadUrl(`${archive}.sig`)], {
+            encoding: 'utf8',
+        })
+        sig = result.status === 0 ? result.stdout : null
+    }
+    return sig
+}
+
+function buildManifest(assetNames) {
     const platforms = {}
     for (const target of UPDATER_TARGETS) {
         const matches = assetNames.filter((name) => name.endsWith(target.suffix))
         if (matches.length !== 1) continue
         const archive = matches[0]
-        const sig = await readSignature(archive)
+        const sig = readSignature(archive, assetNames)
         if (!sig || sig.trim().length < 32) continue
         for (const platform of target.platforms) {
             platforms[platform] = { signature: sig.trim(), url: downloadUrl(archive) }
@@ -154,61 +184,58 @@ async function buildManifest(assetNames, readSignature) {
     }
 }
 
-async function main() {
+function main() {
     console.log(`==> Publishing ${tag} (${prerelease ? 'prerelease' : 'release'}) to ${repo}`)
     console.log(`==> Local assets: ${localAssets.join(', ') || '(none)'}`)
     if (dryRun) {
-        const manifest = await buildManifest(localAssets, async (archive) => {
-            const p = path.join(assetsDir, `${archive}.sig`)
-            return fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : null
-        })
         console.log('==> Dry run; manifest:')
-        console.log(JSON.stringify(manifest, null, 2))
+        console.log(JSON.stringify(buildManifest(localAssets), null, 2))
         return
     }
 
-    let release = await findRelease()
+    let release = findRelease()
     if (release) {
         console.log(`==> Reusing release #${release.id}`)
     } else {
-        release = await createRelease()
+        release = createRelease()
         console.log(`==> Created release #${release.id}`)
     }
 
+    // Forgejo accepts duplicate asset names (returns 201), so skip assets that
+    // are already attached to avoid duplicates on incremental/retried runs.
+    const existing = new Set((release.assets ?? []).map((a) => a.name))
     for (const filename of localAssets) {
-        await uploadAsset(release.id, filename, fs.readFileSync(path.join(assetsDir, filename)))
-        console.log(`==> Uploaded ${filename}`)
+        if (existing.has(filename)) {
+            console.log(`==> Already present ${filename}`)
+            continue
+        }
+        const uploaded = uploadAsset(release.id, filename)
+        existing.add(filename)
+        console.log(`==> ${uploaded ? 'Uploaded' : 'Already present'} ${filename}`)
     }
 
-    // Regenerate the manifest from the release's full, current asset list so
-    // incremental uploads from other platform jobs are reflected.
-    const refreshed = await findRelease()
-    const releaseAssets = (refreshed?.assets ?? []).map((asset) => asset.name)
-    const sigCache = new Map()
-    const manifest = await buildManifest(releaseAssets, async (archive) => {
-        if (sigCache.has(archive)) return sigCache.get(archive)
-        // Prefer the freshly built local signature when available.
-        const local = path.join(assetsDir, `${archive}.sig`)
-        let sig = fs.existsSync(local) ? fs.readFileSync(local, 'utf8') : null
-        if (!sig) {
-            // Otherwise download the signature attached to the release.
-            const response = await fetch(downloadUrl(`${archive}.sig`))
-            sig = response.ok ? await response.text() : null
-        }
-        sigCache.set(archive, sig)
-        return sig
-    })
-
+    const refreshed = findRelease()
+    const assetNames = (refreshed?.assets ?? []).map((a) => a.name)
+    const manifest = buildManifest(assetNames)
     const manifestPath = path.join(assetsDir, 'latest.json')
     fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`)
-    await uploadAsset(release.id, 'latest.json', fs.readFileSync(manifestPath))
+    // Replace any existing latest.json attachment so it always reflects the
+    // newest manifest instead of accumulating duplicates.
+    for (const asset of refreshed?.assets ?? []) {
+        if (asset.name === 'latest.json') {
+            http('DELETE', `${apiEndpoint}/repos/${repo}/releases/${release.id}/assets/${asset.id}`)
+        }
+    }
+    uploadAsset(release.id, 'latest.json')
     console.log(
         `==> Refreshed latest.json (${Object.keys(manifest.platforms).length} updater platforms)`,
     )
     console.log(`==> Release: ${siteBase}/${repo}/releases/tag/${encodeURIComponent(tag)}`)
 }
 
-main().catch((error) => {
+try {
+    main()
+} catch (error) {
     console.error(error.message)
     process.exit(1)
-})
+}
