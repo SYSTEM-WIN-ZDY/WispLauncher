@@ -11,3 +11,7 @@ The desktop launcher's Chinese content search includes an unmodified `WikiEntrie
 The UI package's log viewer is adapted from [LogShare-Web-UI](https://github.com/NingZeStudio/LogShare-Web-UI), Copyright (c) 2024 LogShare.CN Team, distributed under the MIT License; see `packages/ui/COPYING.md` and [third-party/licenses/MIT.txt](third-party/licenses/MIT.txt) for details.
 
 The desktop launcher's LogAgent is adapted with authorization from [LogShare](https://github.com/anylyralabs/LogShare); see [apps/app-frontend/COPYING.md](apps/app-frontend/COPYING.md#local-logagent-attribution) for details.
+
+## MCTier protocol compatibility
+
+The multiplayer room transport under `packages/app-lib/src/api/mctier/` implements the publicly documented MCTier signaling protocol v3 (message inventory at `shared/signaling-protocol.json`, P-256 challenge-response identity) independently, for the purpose of interoperability between Wisp rooms and MCTier lobbies. No MCTier source code is copied. MCTier is developed by 青云制作_彭明航 (MCTier Team) at [github.com/pmh1314520/MCTier](https://github.com/pmh1314520/MCTier); its own code is distributed under a custom source-available, non-commercial license, while its bundled third-party components (including EasyTier, LGPL-3.0) carry their own licenses. Wisp's implementation covers only protocol-compatible signaling and contains none of MCTier's proprietary or third-party code.

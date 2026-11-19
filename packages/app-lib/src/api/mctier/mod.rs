@@ -1,0 +1,15 @@
+//! MCTier-compatible room transport.
+//!
+//! This module implements the public MCTier signaling wire protocol (v3)
+//! independently. No source code is copied from MCTier; only the documented
+//! message types and the generic P-256 challenge-response scheme are used so
+//! that Wisp rooms and MCTier lobbies can interoperate. See `COPYING.md` for
+//! attribution.
+
+mod identity;
+mod protocol;
+mod session;
+
+pub use identity::{IdentityProof, RoomIdentity};
+pub use protocol::{PlayerInfo, RoomMessage, SignalingEnvelope};
+pub use session::{ConnectionPhase, RoomConfig, RoomSession, RoomSessionState};

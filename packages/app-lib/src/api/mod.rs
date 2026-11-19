@@ -15,6 +15,7 @@ pub mod jre;
 pub(crate) mod loader_metadata;
 pub mod logs;
 pub mod mcarchive;
+pub mod mctier;
 pub mod memory;
 pub mod metadata;
 pub mod minecraft_auth;
