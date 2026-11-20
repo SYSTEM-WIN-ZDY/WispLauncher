@@ -1,5 +1,13 @@
 <script setup lang="ts">
-import { SendIcon } from '@modrinth/assets'
+import {
+    DownloadIcon,
+    FileIcon,
+    MicrophoneIcon,
+    MonitorIcon,
+    SendIcon,
+    StopCircleIcon,
+    UploadIcon,
+} from '@modrinth/assets'
 import {
     Admonition,
     Button,
@@ -13,9 +21,12 @@ import {
 import { computed, onUnmounted, ref } from 'vue'
 
 import MctierConsentModal from '@/components/ui/modal/MctierConsentModal.vue'
+import { useMctierFiles } from '@/composables/useMctierFiles'
+import { useMctierMedia } from '@/composables/useMctierMedia'
 import {
     connectMctier,
     disconnectMctier,
+    downloadEasytier,
     getMctierState,
     type MctierRoomConfig,
     type MctierSnapshot,
@@ -61,10 +72,6 @@ const messages = defineMessages({
     virtualIp: {
         id: 'app.mctier.virtual-ip',
         defaultMessage: 'Virtual IP',
-    },
-    entryMode: {
-        id: 'app.mctier.entry-mode',
-        defaultMessage: 'Entry mode',
     },
     connect: {
         id: 'app.mctier.connect',
@@ -119,10 +126,67 @@ const messages = defineMessages({
         id: 'app.mctier.virtual-ip-label',
         defaultMessage: 'Virtual IP',
     },
+    downloadEasytier: {
+        id: 'app.mctier.download-easytier',
+        defaultMessage: 'Download EasyTier',
+    },
+    easytierVersion: {
+        id: 'app.mctier.easytier-version',
+        defaultMessage: 'Version',
+    },
+    voiceTitle: {
+        id: 'app.mctier.voice-title',
+        defaultMessage: 'Voice channel',
+    },
+    enableVoice: {
+        id: 'app.mctier.enable-voice',
+        defaultMessage: 'Join voice',
+    },
+    disableVoice: {
+        id: 'app.mctier.disable-voice',
+        defaultMessage: 'Leave voice',
+    },
+    enableScreen: {
+        id: 'app.mctier.enable-screen',
+        defaultMessage: 'Share screen',
+    },
+    disableScreen: {
+        id: 'app.mctier.disable-screen',
+        defaultMessage: 'Stop sharing',
+    },
+    filesTitle: {
+        id: 'app.mctier.files-title',
+        defaultMessage: 'File sharing',
+    },
+    sendFile: {
+        id: 'app.mctier.send-file',
+        defaultMessage: 'Send a file',
+    },
+    noFiles: {
+        id: 'app.mctier.no-files',
+        defaultMessage: 'No incoming files.',
+    },
+    accept: {
+        id: 'app.mctier.accept',
+        defaultMessage: 'Accept',
+    },
+    decline: {
+        id: 'app.mctier.decline',
+        defaultMessage: 'Decline',
+    },
+    save: {
+        id: 'app.mctier.save',
+        defaultMessage: 'Save',
+    },
+    mediaError: {
+        id: 'app.mctier.media-error',
+        defaultMessage: 'Media error',
+    },
 })
 
 const CONSENT_KEY = 'wisp-mctier-consent-version'
 const CONSENT_VERSION = '1'
+const EASYTIER_VERSION = '2.6.4'
 
 const consentModal = ref<InstanceType<typeof MctierConsentModal>>()
 const consentAccepted = ref(
@@ -133,15 +197,19 @@ const consentAccepted = ref(
 const snapshot = ref<MctierSnapshot | null>(null)
 const busy = ref(false)
 const chatDraft = ref('')
+const downloadBusy = ref(false)
+const fileInput = ref<HTMLInputElement | null>(null)
 
 const serverUrl = ref('wss://mctier.pmhs.top/signaling')
 const playerName = ref('')
 const lobbyName = ref('')
 const lobbyPassword = ref('')
 const virtualIp = ref('10.114.0.2')
-const entryMode = ref('join')
 const useEasytier = ref(true)
 const easytierNodes = ref('tcp://public.easytier.cn:11010')
+
+const media = useMctierMedia()
+const files = useMctierFiles(() => '')
 
 const connected = computed(() => snapshot.value?.phase === 'connected')
 const statusLabel = computed(() => {
@@ -162,6 +230,7 @@ const transportLabel = computed(() => {
     const base = transport === 'p2p' ? 'P2P' : 'Central'
     return snapshot.value?.p2pPeers ? `${base} · ${snapshot.value.p2pPeers} peer(s)` : base
 })
+const combinedError = computed(() => media.error.value || files.error.value)
 
 let pollTimer: ReturnType<typeof setInterval> | undefined
 
@@ -205,7 +274,7 @@ async function connect() {
             lobbyName: lobbyName.value.trim(),
             lobbyPassword: lobbyPassword.value ? lobbyPassword.value : null,
             virtualIp: virtualIp.value.trim(),
-            entryMode: entryMode.value,
+            entryMode: 'join',
             useEasytier: useEasytier.value,
             easytierNodes: easytierNodes.value
                 .split('\n')
@@ -214,6 +283,9 @@ async function connect() {
         }
         await connectMctier(config)
         startPolling()
+        const id = snapshot.value?.localIdentity?.clientId
+        if (id) media.startPolling(id)
+        files.startPolling()
     } catch (error) {
         handleError(error)
     } finally {
@@ -225,6 +297,8 @@ async function disconnect() {
     if (busy.value) return
     busy.value = true
     try {
+        media.teardown()
+        files.stopPolling()
         await disconnectMctier()
         stopPolling()
         await refresh()
@@ -247,7 +321,31 @@ async function sendChat() {
     }
 }
 
-onUnmounted(() => stopPolling())
+async function download() {
+    downloadBusy.value = true
+    try {
+        await downloadEasytier(EASYTIER_VERSION)
+    } catch (error) {
+        handleError(error)
+    } finally {
+        downloadBusy.value = false
+    }
+}
+
+function onFileSelected(event: Event) {
+    const input = event.target as HTMLInputElement
+    const file = input.files?.[0]
+    if (file) {
+        void file.arrayBuffer().then((buffer) => files.send(file.name, new Uint8Array(buffer)))
+    }
+    input.value = ''
+}
+
+onUnmounted(() => {
+    stopPolling()
+    media.teardown()
+    files.stopPolling()
+})
 </script>
 
 <template>
@@ -333,9 +431,119 @@ onUnmounted(() => stopPolling())
                     {{ formatMessage(messages.virtualIpLabel) }}:
                     {{ snapshot.easytierIp }}
                 </p>
-                <div class="flex justify-end">
+                <div class="flex justify-end gap-2">
+                    <Button type="outlined" :disabled="downloadBusy" @click="download">
+                        <DownloadIcon />
+                        {{ formatMessage(messages.downloadEasytier) }}
+                    </Button>
                     <Button type="colored" color="brand" :disabled="busy" @click="connect">
                         {{ formatMessage(messages.connect) }}
+                    </Button>
+                </div>
+            </div>
+        </Card>
+
+        <Admonition v-if="combinedError" type="error">
+            {{ formatMessage(messages.mediaError) }}: {{ combinedError }}
+        </Admonition>
+
+        <Card v-if="connected" class="!m-0">
+            <div class="flex flex-col gap-3">
+                <h3 class="m-0 text-base font-semibold text-[var(--color-text-primary)]">
+                    {{ formatMessage(messages.voiceTitle) }}
+                </h3>
+                <div class="flex flex-wrap gap-2">
+                    <Button
+                        v-if="!media.voiceEnabled.value"
+                        type="outlined"
+                        @click="media.enableVoice()"
+                    >
+                        <MicrophoneIcon />
+                        {{ formatMessage(messages.enableVoice) }}
+                    </Button>
+                    <Button v-else type="outlined" @click="media.disableVoice()">
+                        <StopCircleIcon />
+                        {{ formatMessage(messages.disableVoice) }}
+                    </Button>
+                    <Button
+                        v-if="!media.screenEnabled.value"
+                        type="outlined"
+                        @click="media.enableScreen()"
+                    >
+                        <MonitorIcon />
+                        {{ formatMessage(messages.enableScreen) }}
+                    </Button>
+                    <Button v-else type="outlined" @click="media.disableScreen()">
+                        <StopCircleIcon />
+                        {{ formatMessage(messages.disableScreen) }}
+                    </Button>
+                </div>
+                <div v-if="media.mediaPeers.value.length" class="flex flex-col gap-1">
+                    <div
+                        v-for="peer in media.mediaPeers.value"
+                        :key="peer.playerId"
+                        class="flex items-center gap-2 text-sm text-[var(--color-text-tertiary)]"
+                    >
+                        <span>{{ peer.playerId }}</span>
+                        <span v-if="peer.voice">🎤</span>
+                        <span v-if="peer.screen">🖥️</span>
+                    </div>
+                </div>
+            </div>
+        </Card>
+
+        <Card v-if="connected" class="!m-0">
+            <div class="flex flex-col gap-3">
+                <h3 class="m-0 text-base font-semibold text-[var(--color-text-primary)]">
+                    {{ formatMessage(messages.filesTitle) }}
+                </h3>
+                <div class="flex items-center gap-2">
+                    <Button
+                        type="outlined"
+                        :disabled="files.sending.value"
+                        @click="fileInput?.click()"
+                    >
+                        <UploadIcon />
+                        {{ formatMessage(messages.sendFile) }}
+                    </Button>
+                    <input ref="fileInput" type="file" class="hidden" @change="onFileSelected" />
+                </div>
+                <p
+                    v-if="!files.incoming.value.length"
+                    class="m-0 text-sm text-[var(--color-text-tertiary)]"
+                >
+                    {{ formatMessage(messages.noFiles) }}
+                </p>
+                <div
+                    v-for="file in files.incoming.value"
+                    :key="file.id"
+                    class="flex items-center gap-2 text-sm text-[var(--color-text-primary)]"
+                >
+                    <FileIcon class="h-4 w-4" />
+                    <span class="flex-1">{{ file.name }}</span>
+                    <span class="text-[var(--color-text-tertiary)]">
+                        {{ file.received }}/{{ file.chunks }}
+                    </span>
+                    <Button
+                        v-if="file.status === 'offered'"
+                        type="quiet"
+                        @click="files.accept(file.id)"
+                    >
+                        {{ formatMessage(messages.accept) }}
+                    </Button>
+                    <Button
+                        v-if="file.status === 'offered'"
+                        type="quiet"
+                        @click="files.decline(file.id)"
+                    >
+                        {{ formatMessage(messages.decline) }}
+                    </Button>
+                    <Button
+                        v-if="file.status === 'complete'"
+                        type="quiet"
+                        @click="files.save(file.id, file.name)"
+                    >
+                        {{ formatMessage(messages.save) }}
                     </Button>
                 </div>
             </div>

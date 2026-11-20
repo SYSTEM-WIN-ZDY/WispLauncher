@@ -1139,6 +1139,14 @@ fn main() {
                         "mctier_start_easytier",
                         "mctier_stop_easytier",
                         "mctier_download_easytier",
+                        "mctier_drain_signals",
+                        "mctier_send_signal",
+                        "mctier_send_media_state",
+                        "mctier_media_peers",
+                        "mctier_send_file",
+                        "mctier_incoming_files",
+                        "mctier_accept_file",
+                        "mctier_take_file",
                     ])
                     .default_permission(
                         DefaultPermissionRule::AllowAllCommands,

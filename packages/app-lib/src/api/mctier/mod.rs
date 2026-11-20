@@ -8,9 +8,15 @@
 
 mod identity;
 mod manager;
+mod media;
 mod p2p;
 mod protocol;
 mod session;
+
+pub use media::{
+    FileStatus, IncomingFile, MediaPeer, SignalFrame, drain_signals,
+    incoming_files, media_peers, take_completed_file,
+};
 
 pub use identity::{IdentityProof, RoomIdentity};
 pub use manager::RoomSnapshot;
@@ -21,5 +27,6 @@ pub use session::{
 };
 
 pub use manager::{
-    connect, disconnect, is_connected, request_players, send_chat, snapshot,
+    accept_file, connect, disconnect, is_connected, request_players, send_chat,
+    send_file, send_media_state, send_rtc_signal, snapshot,
 };

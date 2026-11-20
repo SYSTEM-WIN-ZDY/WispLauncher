@@ -46,6 +46,32 @@ export interface MctierRoomConfig {
     easytierNodes: string[]
 }
 
+export interface SignalFrame {
+    from: string
+    kind: string
+    session: string
+    payload: string
+}
+
+export interface MediaPeer {
+    playerId: string
+    voice: boolean
+    screen: boolean
+}
+
+export type FileStatus = 'offered' | 'receiving' | 'complete' | 'failed'
+
+export interface IncomingFile {
+    id: string
+    from: string
+    name: string
+    size: number
+    chunks: number
+    received: number
+    hash: string
+    status: FileStatus
+}
+
 export async function getMctierState(): Promise<MctierSnapshot> {
     return await invoke<MctierSnapshot>('plugin:mctier|get_state')
 }
@@ -88,4 +114,43 @@ export async function stopEasytier(): Promise<void> {
 
 export async function downloadEasytier(version: string): Promise<void> {
     await invoke('plugin:mctier|download_easytier', { version })
+}
+
+// WebRTC signaling relay
+export async function drainSignals(): Promise<SignalFrame[]> {
+    return await invoke<SignalFrame[]>('plugin:mctier|drain_signals')
+}
+
+export async function sendSignal(
+    to: string,
+    kind: string,
+    session: string,
+    payload: string,
+): Promise<void> {
+    await invoke('plugin:mctier|send_signal', { to, kind, session, payload })
+}
+
+export async function sendMediaState(kind: string, enabled: boolean): Promise<void> {
+    await invoke('plugin:mctier|send_media_state', { kind, enabled })
+}
+
+export async function getMediaPeers(): Promise<MediaPeer[]> {
+    return await invoke<MediaPeer[]>('plugin:mctier|media_peers')
+}
+
+// File sharing
+export async function sendFile(name: string, bytes: number[]): Promise<string> {
+    return await invoke<string>('plugin:mctier|send_file', { name, bytes })
+}
+
+export async function getIncomingFiles(): Promise<IncomingFile[]> {
+    return await invoke<IncomingFile[]>('plugin:mctier|incoming_files')
+}
+
+export async function acceptFile(id: string, accepted: boolean): Promise<void> {
+    await invoke('plugin:mctier|accept_file', { id, accepted })
+}
+
+export async function takeFile(id: string): Promise<number[]> {
+    return await invoke<number[]>('plugin:mctier|take_file', { id })
 }

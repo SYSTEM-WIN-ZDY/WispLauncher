@@ -50,6 +50,68 @@ pub enum PeerMessage {
         player_id: String,
         timestamp: i64,
     },
+    /// Opaque WebRTC signaling relay (offer/answer/ICE + media kind + session).
+    /// The payload is a JSON string produced by the browser WebRTC layer.
+    #[serde(rename = "rtc-signal")]
+    RtcSignal {
+        #[serde(rename = "playerId", default)]
+        player_id: String,
+        /// "voice" | "screen"
+        kind: String,
+        /// Peer connection session id (one per remote peer + media kind).
+        session: String,
+        /// Base64 or JSON SDP/ICE payload.
+        payload: String,
+        #[serde(default)]
+        timestamp: i64,
+    },
+    /// Announces a media state change (mic on/off, sharing on/off).
+    #[serde(rename = "media-state")]
+    MediaState {
+        #[serde(rename = "playerId", default)]
+        player_id: String,
+        #[serde(rename = "playerName", default)]
+        player_name: String,
+        /// "voice" | "screen"
+        kind: String,
+        enabled: bool,
+    },
+    /// Start of a chunked file transfer.
+    #[serde(rename = "file-offer")]
+    FileOffer {
+        #[serde(rename = "playerId", default)]
+        player_id: String,
+        id: String,
+        name: String,
+        size: u64,
+        chunks: u32,
+        /// hex SHA-256 of the whole file.
+        hash: String,
+    },
+    /// Receiver answer to a file offer.
+    #[serde(rename = "file-accept")]
+    FileAccept {
+        #[serde(rename = "playerId", default)]
+        player_id: String,
+        id: String,
+        accepted: bool,
+    },
+    /// One base64-encoded file chunk.
+    #[serde(rename = "file-chunk")]
+    FileChunk {
+        #[serde(rename = "playerId", default)]
+        player_id: String,
+        id: String,
+        index: u32,
+        data: String,
+    },
+    /// All chunks sent; receiver verifies and writes.
+    #[serde(rename = "file-end")]
+    FileEnd {
+        #[serde(rename = "playerId", default)]
+        player_id: String,
+        id: String,
+    },
 }
 
 /// A discovered peer with all addresses learned from its datagrams.
@@ -142,6 +204,8 @@ pub struct P2pTransport {
     running: Arc<std::sync::atomic::AtomicBool>,
     /// Called for every chat datagram received from a peer.
     on_chat: Option<Arc<dyn Fn(String, String, String, i64) + Send + Sync>>,
+    /// Called for every non-chat message received from a peer.
+    on_message: Option<Arc<dyn Fn(PeerMessage) + Send + Sync>>,
 }
 
 impl P2pTransport {
@@ -154,6 +218,7 @@ impl P2pTransport {
         local_id: String,
         local_name: String,
         on_chat: Option<Arc<dyn Fn(String, String, String, i64) + Send + Sync>>,
+        on_message: Option<Arc<dyn Fn(PeerMessage) + Send + Sync>>,
     ) -> eyre::Result<Self> {
         let bind_v4 =
             SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port));
@@ -179,6 +244,7 @@ impl P2pTransport {
             peers: Arc::new(RwLock::new(HashMap::new())),
             running: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             on_chat,
+            on_message,
         };
         transport.spawn_receiver();
         transport.spawn_discovery();
@@ -193,6 +259,7 @@ impl P2pTransport {
         let port = self.port;
         let running = self.running.clone();
         let on_chat = self.on_chat.clone();
+        let on_message = self.on_message.clone();
 
         tokio::spawn(async move {
             let mut buf = [0u8; 65535];
@@ -286,6 +353,29 @@ impl P2pTransport {
                             peer.ipv4 = Some(src);
                         }
                     }
+                    other => {
+                        // Update the sender's address from any message so we
+                        // can reply directly, then hand off to the handler.
+                        let sender = match &other {
+                            PeerMessage::RtcSignal { player_id, .. }
+                            | PeerMessage::MediaState { player_id, .. }
+                            | PeerMessage::FileOffer { player_id, .. }
+                            | PeerMessage::FileAccept { player_id, .. }
+                            | PeerMessage::FileChunk { player_id, .. }
+                            | PeerMessage::FileEnd { player_id, .. } => {
+                                Some(player_id.clone())
+                            }
+                            _ => None,
+                        };
+                        if let Some(id) = sender
+                            && let Some(peer) = peers.write().await.get_mut(&id)
+                        {
+                            peer.ipv4 = Some(src);
+                        }
+                        if let Some(callback) = &on_message {
+                            callback(other);
+                        }
+                    }
                 }
             }
         });
@@ -358,6 +448,59 @@ impl P2pTransport {
         self.peers.read().await.values().cloned().collect()
     }
 
+    async fn send_datagram(
+        &self,
+        addr: SocketAddr,
+        json: &[u8],
+    ) -> eyre::Result<()> {
+        if addr.is_ipv6() {
+            if let Some(sock) = &self.socket_v6 {
+                sock.send_to(json, addr).await?;
+            } else {
+                self.socket_v4.send_to(json, addr).await?;
+            }
+        } else {
+            self.socket_v4.send_to(json, addr).await?;
+        }
+        Ok(())
+    }
+
+    /// Broadcasts a message to all discovered peers. Returns delivery count.
+    pub async fn broadcast(
+        &self,
+        message: &PeerMessage,
+    ) -> eyre::Result<usize> {
+        let json = serde_json::to_string(message)?;
+        let peers: Vec<Peer> =
+            self.peers.read().await.values().cloned().collect();
+        let mut sent = 0;
+        for peer in peers {
+            if let Some(addr) = peer.preferred_address()
+                && self.send_datagram(addr, json.as_bytes()).await.is_ok()
+            {
+                sent += 1;
+            }
+        }
+        Ok(sent)
+    }
+
+    /// Sends a message to a single peer by player id.
+    pub async fn send_to_peer(
+        &self,
+        player_id: &str,
+        message: &PeerMessage,
+    ) -> eyre::Result<()> {
+        let addr = self
+            .peers
+            .read()
+            .await
+            .get(player_id)
+            .and_then(|peer| peer.preferred_address())
+            .ok_or_else(|| eyre::eyre!("peer {player_id} not found"))?;
+        let json = serde_json::to_string(message)?;
+        self.send_datagram(addr, json.as_bytes()).await
+    }
+
     /// Sends a chat message to every discovered peer using its preferred
     /// address. Returns the number of peers it was sent to.
     pub async fn broadcast_chat(&self, content: &str) -> eyre::Result<usize> {
@@ -365,33 +508,13 @@ impl P2pTransport {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as i64;
-        let message = PeerMessage::ChatMessage {
+        self.broadcast(&PeerMessage::ChatMessage {
             player_id: self.local_id.clone(),
             player_name: self.local_name.clone(),
             content: content.to_string(),
             timestamp: now,
-        };
-        let json = serde_json::to_string(&message)?;
-        let peers: Vec<Peer> =
-            self.peers.read().await.values().cloned().collect();
-        let mut sent = 0;
-        for peer in peers {
-            if let Some(addr) = peer.preferred_address() {
-                let result = if addr.is_ipv6() {
-                    if let Some(sock) = &self.socket_v6 {
-                        sock.send_to(json.as_bytes(), addr).await
-                    } else {
-                        self.socket_v4.send_to(json.as_bytes(), addr).await
-                    }
-                } else {
-                    self.socket_v4.send_to(json.as_bytes(), addr).await
-                };
-                if result.is_ok() {
-                    sent += 1;
-                }
-            }
-        }
-        Ok(sent)
+        })
+        .await
     }
 
     pub fn stop(&self) {
@@ -469,12 +592,19 @@ mod tests {
 
     #[tokio::test]
     async fn two_transports_discover_each_other_and_exchange_chat() {
-        let a = P2pTransport::start(0, "player-a".into(), "Alice".into(), None)
-            .await
-            .unwrap();
-        let b = P2pTransport::start(0, "player-b".into(), "Bob".into(), None)
-            .await
-            .unwrap();
+        let a = P2pTransport::start(
+            0,
+            "player-a".into(),
+            "Alice".into(),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let b =
+            P2pTransport::start(0, "player-b".into(), "Bob".into(), None, None)
+                .await
+                .unwrap();
 
         // A discovers B directly over loopback unicast (broadcast may be
         // filtered on `lo`, so drive the handshake with a direct datagram).

@@ -129,6 +129,11 @@ pub async fn connect(
                 });
             },
         )),
+        Some(Arc::new(|message| {
+            tokio::spawn(async move {
+                super::media::on_peer_message(message).await;
+            });
+        })),
     )
     .await?;
 
@@ -187,6 +192,7 @@ pub async fn disconnect() {
         transport.stop();
     }
     crate::easytier::stop_network().await;
+    super::media::clear().await;
     *SESSION.lock().await = None;
     *SELECTION.lock().await = None;
     let mut state = STATE.lock().await;
@@ -237,4 +243,95 @@ pub async fn send_chat(text: &str) -> eyre::Result<()> {
             session.send_chat(trimmed).await
         }
     }
+}
+
+/// Requires an active P2P transport (media/file features need P2P).
+async fn require_p2p() -> eyre::Result<()> {
+    if P2P.lock().await.is_none() {
+        eyre::bail!("media features require an active P2P room connection");
+    }
+    Ok(())
+}
+
+pub async fn send_rtc_signal(
+    to: String,
+    kind: String,
+    session: String,
+    payload: String,
+) -> eyre::Result<()> {
+    require_p2p().await?;
+    let guard = P2P.lock().await;
+    let transport = guard.as_ref().unwrap();
+    super::media::send_signal(transport, &to, &kind, &session, &payload).await
+}
+
+pub async fn send_media_state(kind: String, enabled: bool) -> eyre::Result<()> {
+    require_p2p().await?;
+    let guard = P2P.lock().await;
+    let transport = guard.as_ref().unwrap();
+    super::media::send_media_state(transport, &kind, enabled).await
+}
+
+/// Sends a file to all peers, chunked over P2P datagrams. `bytes` is the raw
+/// file content; the frontend reads files into memory before calling.
+pub async fn send_file(name: String, bytes: Vec<u8>) -> eyre::Result<String> {
+    require_p2p().await?;
+    const CHUNK_SIZE: usize = 32 * 1024;
+    let id = uuid::Uuid::new_v4().to_string();
+    let size = bytes.len() as u64;
+    let chunks = super::media::chunk_count(size, CHUNK_SIZE as u64);
+    let hash = super::media::sha256_hex(&bytes);
+    let guard = P2P.lock().await;
+    let transport = guard.as_ref().unwrap();
+    use super::p2p::PeerMessage;
+    transport
+        .broadcast(&PeerMessage::FileOffer {
+            player_id: String::new(),
+            id: id.clone(),
+            name: name.clone(),
+            size,
+            chunks,
+            hash: hash.clone(),
+        })
+        .await?;
+    use base64::Engine;
+    for (index, piece) in bytes.chunks(CHUNK_SIZE).enumerate() {
+        let data = base64::engine::general_purpose::STANDARD.encode(piece);
+        transport
+            .broadcast(&PeerMessage::FileChunk {
+                player_id: String::new(),
+                id: id.clone(),
+                index: index as u32,
+                data,
+            })
+            .await?;
+    }
+    transport
+        .broadcast(&PeerMessage::FileEnd {
+            player_id: String::new(),
+            id: id.clone(),
+        })
+        .await?;
+    Ok(id)
+}
+
+pub async fn accept_file(id: String, accepted: bool) -> eyre::Result<()> {
+    require_p2p().await?;
+    let guard = P2P.lock().await;
+    let transport = guard.as_ref().unwrap();
+    transport
+        .send_to_peer(
+            &super::media::incoming_files()
+                .await
+                .into_iter()
+                .find(|file| file.id == id)
+                .map(|file| file.from)
+                .unwrap_or_default(),
+            &super::p2p::PeerMessage::FileAccept {
+                player_id: String::new(),
+                id,
+                accepted,
+            },
+        )
+        .await
 }
