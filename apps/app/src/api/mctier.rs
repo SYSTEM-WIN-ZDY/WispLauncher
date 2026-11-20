@@ -8,6 +8,10 @@ pub fn init<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
             mctier_disconnect,
             mctier_request_players,
             mctier_send_chat,
+            mctier_get_easytier_state,
+            mctier_start_easytier,
+            mctier_stop_easytier,
+            mctier_download_easytier,
         ])
         .build()
 }
@@ -43,4 +47,37 @@ pub async fn mctier_send_chat(content: String) -> Result<()> {
     Ok(theseus::mctier::send_chat(&content)
         .await
         .map_err(theseus::Error::from)?)
+}
+
+#[tauri::command]
+pub async fn mctier_get_easytier_state()
+-> Result<theseus::easytier::EasyTierState> {
+    Ok(theseus::easytier::get_state().await)
+}
+
+#[tauri::command]
+pub async fn mctier_start_easytier(
+    network_name: String,
+    network_secret: String,
+    nodes: Vec<String>,
+) -> Result<()> {
+    Ok(
+        theseus::easytier::start_network(network_name, network_secret, nodes)
+            .await
+            .map_err(theseus::Error::from)?,
+    )
+}
+
+#[tauri::command]
+pub async fn mctier_stop_easytier() -> Result<()> {
+    theseus::easytier::stop_network().await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn mctier_download_easytier(version: String) -> Result<()> {
+    theseus::easytier::download_binary(&version)
+        .await
+        .map_err(theseus::Error::from)?;
+    Ok(())
 }

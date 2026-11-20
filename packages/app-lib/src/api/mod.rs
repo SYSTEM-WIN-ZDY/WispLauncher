@@ -6,6 +6,7 @@ pub mod content_favorites;
 pub mod content_search;
 pub mod curseforge;
 pub mod drop_classifier;
+pub mod easytier;
 pub mod friends;
 pub mod google_ip;
 pub mod handler;

@@ -39,6 +39,8 @@ pub struct RoomSnapshot {
     pub transport: Option<TransportKind>,
     pub transport_reason: Option<String>,
     pub p2p_peers: usize,
+    /// Virtual IP assigned by EasyTier, when the virtual LAN is active.
+    pub easytier_ip: Option<String>,
 }
 
 pub async fn snapshot() -> RoomSnapshot {
@@ -57,6 +59,7 @@ pub async fn snapshot() -> RoomSnapshot {
         transport: selection.as_ref().map(|selection| selection.kind),
         transport_reason: selection.map(|selection| selection.reason),
         p2p_peers,
+        easytier_ip: crate::easytier::get_state().await.virtual_ip,
     }
 }
 
@@ -79,6 +82,28 @@ pub async fn connect(
         let mut state = STATE.lock().await;
         state.local_identity = Some(identity.clone());
         state.phase = ConnectionPhase::Connecting;
+    }
+
+    // When requested, form the EasyTier virtual LAN first so P2P discovery
+    // and chat travel over the 10.126.126.x overlay instead of the LAN.
+    if config.use_easytier {
+        let secret = config
+            .lobby_password
+            .clone()
+            .unwrap_or_else(|| config.lobby_name.clone());
+        crate::easytier::start_network(
+            config.lobby_name.clone(),
+            secret,
+            config.easytier_nodes.clone(),
+        )
+        .await?;
+        // Wait briefly for the virtual IP to be assigned.
+        for _ in 0..40 {
+            if crate::easytier::get_state().await.virtual_ip.is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
     }
 
     // Start P2P transport and give discovery a short window to find peers.
@@ -161,6 +186,7 @@ pub async fn disconnect() {
     if let Some(transport) = P2P.lock().await.take() {
         transport.stop();
     }
+    crate::easytier::stop_network().await;
     *SESSION.lock().await = None;
     *SELECTION.lock().await = None;
     let mut state = STATE.lock().await;

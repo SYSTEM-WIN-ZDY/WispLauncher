@@ -33,6 +33,12 @@ pub struct RoomConfig {
     pub lobby_password: Option<String>,
     pub virtual_ip: String,
     pub entry_mode: String,
+    /// Whether to form an EasyTier virtual LAN before P2P discovery.
+    #[serde(default)]
+    pub use_easytier: bool,
+    /// EasyTier peer nodes (used when `use_easytier` is true).
+    #[serde(default)]
+    pub easytier_nodes: Vec<String>,
 }
 
 /// Decides whether an inbound challenge frame can be answered, and produces
@@ -348,6 +354,8 @@ mod tests {
             lobby_password: None,
             virtual_ip: "10.114.0.2".to_string(),
             entry_mode: "create".to_string(),
+            use_easytier: false,
+            easytier_nodes: Vec::new(),
         }
     }
 

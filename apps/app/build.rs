@@ -1135,6 +1135,10 @@ fn main() {
                         "mctier_disconnect",
                         "mctier_request_players",
                         "mctier_send_chat",
+                        "mctier_get_easytier_state",
+                        "mctier_start_easytier",
+                        "mctier_stop_easytier",
+                        "mctier_download_easytier",
                     ])
                     .default_permission(
                         DefaultPermissionRule::AllowAllCommands,

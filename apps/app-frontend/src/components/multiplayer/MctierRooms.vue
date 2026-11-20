@@ -7,6 +7,7 @@ import {
     defineMessages,
     injectNotificationManager,
     StyledInput,
+    Toggle,
     useVIntl,
 } from '@modrinth/ui'
 import { computed, onUnmounted, ref } from 'vue'
@@ -101,6 +102,23 @@ const messages = defineMessages({
         id: 'app.mctier.empty-chat',
         defaultMessage: 'No messages yet.',
     },
+    useEasytier: {
+        id: 'app.mctier.use-easytier',
+        defaultMessage: 'Use EasyTier virtual network',
+    },
+    useEasytierDesc: {
+        id: 'app.mctier.use-easytier-desc',
+        defaultMessage:
+            'Form a virtual LAN first, so players can connect across networks without the central server.',
+    },
+    easytierNodes: {
+        id: 'app.mctier.easytier-nodes',
+        defaultMessage: 'EasyTier nodes (one per line)',
+    },
+    virtualIpLabel: {
+        id: 'app.mctier.virtual-ip-label',
+        defaultMessage: 'Virtual IP',
+    },
 })
 
 const CONSENT_KEY = 'wisp-mctier-consent-version'
@@ -116,12 +134,14 @@ const snapshot = ref<MctierSnapshot | null>(null)
 const busy = ref(false)
 const chatDraft = ref('')
 
-const serverUrl = ref('wss://mctiers.pmhs.top:11011')
+const serverUrl = ref('wss://mctier.pmhs.top/signaling')
 const playerName = ref('')
 const lobbyName = ref('')
 const lobbyPassword = ref('')
 const virtualIp = ref('10.114.0.2')
 const entryMode = ref('join')
+const useEasytier = ref(true)
+const easytierNodes = ref('tcp://public.easytier.cn:11010')
 
 const connected = computed(() => snapshot.value?.phase === 'connected')
 const statusLabel = computed(() => {
@@ -186,6 +206,11 @@ async function connect() {
             lobbyPassword: lobbyPassword.value ? lobbyPassword.value : null,
             virtualIp: virtualIp.value.trim(),
             entryMode: entryMode.value,
+            useEasytier: useEasytier.value,
+            easytierNodes: easytierNodes.value
+                .split('\n')
+                .map((line) => line.trim())
+                .filter(Boolean),
         }
         await connectMctier(config)
         startPolling()
@@ -287,6 +312,27 @@ onUnmounted(() => stopPolling())
                         <StyledInput v-model="virtualIp" />
                     </label>
                 </div>
+                <div class="flex flex-col gap-1">
+                    <label class="flex items-center gap-2">
+                        <Toggle id="mctier-use-easytier" v-model="useEasytier" />
+                        <span class="text-sm text-[var(--color-text-primary)]">
+                            {{ formatMessage(messages.useEasytier) }}
+                        </span>
+                    </label>
+                    <p class="m-0 text-xs text-[var(--color-text-tertiary)]">
+                        {{ formatMessage(messages.useEasytierDesc) }}
+                    </p>
+                </div>
+                <label v-if="useEasytier" class="flex flex-col gap-1">
+                    <span class="text-sm text-[var(--color-text-primary)]">
+                        {{ formatMessage(messages.easytierNodes) }}
+                    </span>
+                    <StyledInput v-model="easytierNodes" multiline :rows="3" />
+                </label>
+                <p v-if="snapshot?.easytierIp" class="m-0 text-sm text-[var(--color-text-primary)]">
+                    {{ formatMessage(messages.virtualIpLabel) }}:
+                    {{ snapshot.easytierIp }}
+                </p>
                 <div class="flex justify-end">
                     <Button type="colored" color="brand" :disabled="busy" @click="connect">
                         {{ formatMessage(messages.connect) }}

@@ -24,6 +24,15 @@ export interface MctierSnapshot {
     transport: 'p2p' | 'central' | null
     transportReason: string | null
     p2pPeers: number
+    easytierIp: string | null
+}
+
+export interface EasytierState {
+    status: 'idle' | 'starting' | 'running' | 'error'
+    virtualIp: string | null
+    networkName: string | null
+    error: string | null
+    recentOutput: string[]
 }
 
 export interface MctierRoomConfig {
@@ -33,6 +42,8 @@ export interface MctierRoomConfig {
     lobbyPassword: string | null
     virtualIp: string
     entryMode: string
+    useEasytier: boolean
+    easytierNodes: string[]
 }
 
 export async function getMctierState(): Promise<MctierSnapshot> {
@@ -53,4 +64,28 @@ export async function requestMctierPlayers(): Promise<void> {
 
 export async function sendMctierChat(content: string): Promise<void> {
     await invoke('plugin:mctier|send_chat', { content })
+}
+
+export async function getEasytierState(): Promise<EasytierState> {
+    return await invoke<EasytierState>('plugin:mctier|get_easytier_state')
+}
+
+export async function startEasytier(
+    networkName: string,
+    networkSecret: string,
+    nodes: string[],
+): Promise<void> {
+    await invoke('plugin:mctier|start_easytier', {
+        networkName,
+        networkSecret,
+        nodes,
+    })
+}
+
+export async function stopEasytier(): Promise<void> {
+    await invoke('plugin:mctier|stop_easytier')
+}
+
+export async function downloadEasytier(version: string): Promise<void> {
+    await invoke('plugin:mctier|download_easytier', { version })
 }
