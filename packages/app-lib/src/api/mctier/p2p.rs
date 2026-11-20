@@ -25,6 +25,9 @@ pub enum PeerMessage {
         #[serde(rename = "playerName")]
         player_name: String,
         port: u16,
+        /// Locally reachable IPv6 endpoints, encoded as `address%scope:port`.
+        #[serde(default)]
+        ipv6: Vec<String>,
     },
     #[serde(rename = "player-discovery-response")]
     PlayerDiscoveryResponse {
@@ -33,6 +36,8 @@ pub enum PeerMessage {
         #[serde(rename = "playerName")]
         player_name: String,
         port: u16,
+        #[serde(default)]
+        ipv6: Vec<String>,
     },
     #[serde(rename = "chat-message")]
     ChatMessage {
@@ -168,6 +173,24 @@ pub fn preferred_address(
     }
 }
 
+/// Decodes a peer's advertised IPv6 endpoints into the single best usable
+/// address. Link-local endpoints have their scope patched to a local scope.
+fn decode_peer_ipv6(
+    advertised: &[String],
+    port: u16,
+    local_scope: u32,
+) -> Option<SocketAddr> {
+    let candidates: Vec<SocketAddrV6> = advertised
+        .iter()
+        .filter_map(|value| super::ipv6::decode(value, port))
+        .map(|endpoint| super::ipv6::with_local_scope(endpoint, local_scope))
+        .filter(|endpoint| {
+            super::ipv6::best(std::iter::once(endpoint)).is_some()
+        })
+        .collect();
+    super::ipv6::best(candidates.iter()).map(SocketAddr::V6)
+}
+
 /// Decides transport automatically: prefer P2P when peers were discovered on
 /// the LAN, otherwise fall back to central signaling.
 pub fn auto_select(
@@ -200,6 +223,10 @@ pub struct P2pTransport {
     local_name: String,
     socket_v4: Arc<UdpSocket>,
     socket_v6: Option<Arc<UdpSocket>>,
+    /// Encoded local IPv6 endpoints advertised in discovery frames.
+    local_ipv6: Vec<String>,
+    /// A local interface scope id used to make link-local peer addresses usable.
+    local_scope: u32,
     peers: Arc<RwLock<HashMap<String, Peer>>>,
     running: Arc<std::sync::atomic::AtomicBool>,
     /// Called for every chat datagram received from a peer.
@@ -235,18 +262,34 @@ impl P2pTransport {
             Err(_) => None,
         };
 
+        // Discover local IPv6 endpoints once and advertise them to peers so
+        // the IPv4 discovery handshake can bootstrap IPv6-direct connections.
+        let ipv6_endpoints = super::ipv6::local_ipv6_endpoints(actual_port);
+        let local_ipv6: Vec<String> =
+            ipv6_endpoints.iter().map(super::ipv6::encode).collect();
+        let local_scope = ipv6_endpoints
+            .iter()
+            .find(|endpoint| endpoint.scope_id() != 0)
+            .map(|endpoint| endpoint.scope_id())
+            .unwrap_or(0);
+
         let transport = Self {
             port: actual_port,
             local_id,
             local_name,
             socket_v4: Arc::new(socket_v4),
             socket_v6,
+            local_ipv6,
+            local_scope,
             peers: Arc::new(RwLock::new(HashMap::new())),
             running: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             on_chat,
             on_message,
         };
         transport.spawn_receiver();
+        if transport.socket_v6.is_some() {
+            transport.spawn_receiver_v6();
+        }
         transport.spawn_discovery();
         Ok(transport)
     }
@@ -256,6 +299,8 @@ impl P2pTransport {
         let peers = self.peers.clone();
         let local_id = self.local_id.clone();
         let local_name = self.local_name.clone();
+        let local_ipv6 = self.local_ipv6.clone();
+        let local_scope = self.local_scope;
         let port = self.port;
         let running = self.running.clone();
         let on_chat = self.on_chat.clone();
@@ -279,6 +324,7 @@ impl P2pTransport {
                         player_id,
                         player_name,
                         port: peer_port,
+                        ipv6: peer_ipv6,
                     } => {
                         if player_id == local_id {
                             continue;
@@ -289,6 +335,7 @@ impl P2pTransport {
                             player_id: local_id.clone(),
                             player_name: local_name.clone(),
                             port,
+                            ipv6: local_ipv6.clone(),
                         };
                         if let Ok(json) = serde_json::to_string(&response) {
                             let _ = socket_v4
@@ -297,6 +344,11 @@ impl P2pTransport {
                         }
                         let mut peer_peer = src;
                         peer_peer.set_port(peer_port);
+                        let ipv6_addr = decode_peer_ipv6(
+                            &peer_ipv6,
+                            peer_port,
+                            local_scope,
+                        );
                         let mut map = peers.write().await;
                         let entry = map
                             .entry(player_id.clone())
@@ -307,14 +359,23 @@ impl P2pTransport {
                                 ipv6: None,
                             });
                         entry.ipv4 = Some(peer_peer);
+                        if ipv6_addr.is_some() {
+                            entry.ipv6 = ipv6_addr;
+                        }
                     }
                     PeerMessage::PlayerDiscoveryResponse {
                         player_id,
                         player_name,
                         port: peer_port,
+                        ipv6: peer_ipv6,
                     } => {
                         let mut peer_addr = src;
                         peer_addr.set_port(peer_port);
+                        let ipv6_addr = decode_peer_ipv6(
+                            &peer_ipv6,
+                            peer_port,
+                            local_scope,
+                        );
                         let mut map = peers.write().await;
                         let entry = map
                             .entry(player_id.clone())
@@ -325,6 +386,9 @@ impl P2pTransport {
                                 ipv6: None,
                             });
                         entry.ipv4 = Some(peer_addr);
+                        if ipv6_addr.is_some() {
+                            entry.ipv6 = ipv6_addr;
+                        }
                     }
                     PeerMessage::ChatMessage {
                         player_id,
@@ -381,10 +445,82 @@ impl P2pTransport {
         });
     }
 
+    /// Listens on the IPv6 socket so peers that discovered our IPv6 address
+    /// can reach us directly. Records the sender's IPv6 and forwards messages.
+    fn spawn_receiver_v6(&self) {
+        let socket_v6 = match &self.socket_v6 {
+            Some(socket) => socket.clone(),
+            None => return,
+        };
+        let peers = self.peers.clone();
+        let local_id = self.local_id.clone();
+        let running = self.running.clone();
+        let on_chat = self.on_chat.clone();
+        let on_message = self.on_message.clone();
+
+        tokio::spawn(async move {
+            let mut buf = [0u8; 65535];
+            while running.load(std::sync::atomic::Ordering::Relaxed) {
+                let Ok((len, src)) = socket_v6.recv_from(&mut buf).await else {
+                    break;
+                };
+                let Ok(text) = std::str::from_utf8(&buf[..len]) else {
+                    continue;
+                };
+                let Ok(message) = serde_json::from_str::<PeerMessage>(text)
+                else {
+                    continue;
+                };
+                let sender = match &message {
+                    PeerMessage::ChatMessage { player_id, .. }
+                    | PeerMessage::Heartbeat { player_id, .. }
+                    | PeerMessage::RtcSignal { player_id, .. }
+                    | PeerMessage::MediaState { player_id, .. }
+                    | PeerMessage::FileOffer { player_id, .. }
+                    | PeerMessage::FileAccept { player_id, .. }
+                    | PeerMessage::FileChunk { player_id, .. }
+                    | PeerMessage::FileEnd { player_id, .. } => {
+                        Some(player_id.clone())
+                    }
+                    _ => None,
+                };
+                if let Some(id) = sender
+                    && id != *local_id
+                    && let Some(peer) = peers.write().await.get_mut(&id)
+                {
+                    peer.ipv6 = Some(src);
+                }
+                match message {
+                    PeerMessage::ChatMessage {
+                        player_id,
+                        player_name,
+                        content,
+                        timestamp,
+                    } => {
+                        if let Some(callback) = &on_chat {
+                            callback(
+                                player_id,
+                                player_name,
+                                content,
+                                timestamp,
+                            );
+                        }
+                    }
+                    other => {
+                        if let Some(callback) = &on_message {
+                            callback(other);
+                        }
+                    }
+                }
+            }
+        });
+    }
+
     fn spawn_discovery(&self) {
         let socket = self.socket_v4.clone();
         let local_id = self.local_id.clone();
         let local_name = self.local_name.clone();
+        let local_ipv6 = self.local_ipv6.clone();
         let port = self.port;
         let running = self.running.clone();
 
@@ -402,6 +538,7 @@ impl P2pTransport {
                     player_id: local_id.clone(),
                     player_name: local_name.clone(),
                     port,
+                    ipv6: local_ipv6.clone(),
                 };
                 if let Ok(json) = serde_json::to_string(&discovery) {
                     let broadcast = SocketAddr::V4(SocketAddrV4::new(
@@ -436,6 +573,7 @@ impl P2pTransport {
             player_id: self.local_id.clone(),
             player_name: self.local_name.clone(),
             port: self.port,
+            ipv6: self.local_ipv6.clone(),
         };
         let json = serde_json::to_string(&discovery)?;
         self.socket_v4.send_to(json.as_bytes(), target).await?;
@@ -584,10 +722,12 @@ mod tests {
             player_id: "id".into(),
             player_name: "name".into(),
             port: 11011,
+            ipv6: vec!["[2001:db8::1]:11011".to_string()],
         };
         let value = serde_json::to_value(&msg).unwrap();
         assert_eq!(value["type"], "player-discovery");
         assert_eq!(value["playerId"], "id");
+        assert_eq!(value["ipv6"][0], "[2001:db8::1]:11011");
     }
 
     #[tokio::test]
@@ -641,5 +781,41 @@ mod tests {
 
         a.stop();
         b.stop();
+    }
+
+    #[test]
+    fn decode_peer_ipv6_picks_best_advertised_address() {
+        let advertised = vec![
+            "[fe80::1%3]:11011".to_string(),
+            "[2001:db8::5]:11011".to_string(),
+        ];
+        let decoded = decode_peer_ipv6(&advertised, 11011, 7).unwrap();
+        // Global address is preferred over link-local.
+        assert_eq!(decoded, v6());
+    }
+
+    #[test]
+    fn decode_peer_ipv6_patches_link_local_scope() {
+        let advertised = vec!["[fe80::1]:11011".to_string()];
+        let decoded = decode_peer_ipv6(&advertised, 11011, 9).unwrap();
+        match decoded {
+            SocketAddr::V6(endpoint) => {
+                assert_eq!(endpoint.scope_id(), 9);
+            }
+            _ => panic!("expected IPv6 address"),
+        }
+    }
+
+    #[test]
+    fn decode_peer_ipv6_ignores_invalid_entries() {
+        assert_eq!(decode_peer_ipv6(&[], 11011, 0), None);
+        assert_eq!(
+            decode_peer_ipv6(
+                &["::1:11011".to_string(), "garbage".to_string()],
+                11011,
+                0
+            ),
+            None
+        );
     }
 }

@@ -7,6 +7,7 @@
 //! attribution.
 
 mod identity;
+mod ipv6;
 mod manager;
 mod media;
 mod p2p;

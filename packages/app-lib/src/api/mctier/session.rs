@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use futures::{SinkExt, StreamExt};
+use futures::StreamExt;
 use p256::ecdsa::SigningKey;
 use serde_json::json;
 use tokio::sync::Mutex;
@@ -238,7 +238,6 @@ impl RoomSession {
 
     /// Sends a JSON frame to the signaling server.
     pub async fn send(&self, value: serde_json::Value) -> eyre::Result<()> {
-        use futures::SinkExt;
         let mut writer = self.writer.lock().await;
         writer
             .send(async_tungstenite::tungstenite::Message::Text(
