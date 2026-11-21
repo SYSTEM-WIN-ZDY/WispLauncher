@@ -133,6 +133,7 @@ pub async fn get_initialized_options() -> crate::Result<GlobalSyncedOptions> {
     Ok(options)
 }
 
+#[allow(dead_code)]
 pub async fn get_synced_options_folder() -> crate::Result<PathBuf> {
     let state = State::get().await?;
     create_synced_directories(&state).await?;
@@ -966,6 +967,7 @@ async fn apply_pending_changes(state: &State) -> crate::Result<()> {
     Ok(())
 }
 
+#[allow(dead_code)]
 pub async fn reconcile_all() -> crate::Result<()> {
     let state = State::get().await?;
     let _guard = state.lock_synced_options().await;
@@ -985,6 +987,7 @@ pub async fn reconcile_all() -> crate::Result<()> {
     Ok(())
 }
 
+#[allow(dead_code)]
 pub(crate) async fn monitor_persisted_processes() -> crate::Result<()> {
     let state = State::get().await?;
     let instance_ids =
@@ -1059,6 +1062,7 @@ pub(crate) async fn reconcile_instance_after_pack_update_with_state(
     reconcile_instance_with_state(&metadata, state, true).await
 }
 
+#[allow(dead_code)]
 pub(crate) async fn prepare_instance_update(
     instance_id: &str,
 ) -> crate::Result<()> {

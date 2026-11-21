@@ -16923,5 +16923,134 @@
   },
   "unknown-pack-warning-modal.warning.title": {
     "message": "未知文件警告"
+  },
+  "app.mctier-consent.agree": {
+    "message": "同意并继续"
+  },
+  "app.mctier-consent.decline": {
+    "message": "暂不"
+  },
+  "app.mctier-consent.intro": {
+    "message": "此功能使用公开的信令协议连接 MCTier 房间。请先在下方查看相关说明。"
+  },
+  "app.mctier-consent.permissions": {
+    "message": "房间会与其他成员交换你的昵称、连接标识和消息。请遵守房间规则，只加入你信任的大厅。"
+  },
+  "app.mctier-consent.source": {
+    "message": "基于青云制作_彭明航（MCTier Team）的 MCTier 项目。Wisp 独立实现该协议，不包含 MCTier 源代码。"
+  },
+  "app.mctier-consent.source-link": {
+    "message": "查看 MCTier 项目"
+  },
+  "app.mctier-consent.title": {
+    "message": "MCTier 兼容房间"
+  },
+  "app.mctier.accept": {
+    "message": "接受"
+  },
+  "app.mctier.chat-placeholder": {
+    "message": "发送消息"
+  },
+  "app.mctier.chat-title": {
+    "message": "房间聊天"
+  },
+  "app.mctier.connect": {
+    "message": "连接"
+  },
+  "app.mctier.consent-notice": {
+    "message": "连接房间前请查看并接受 MCTier 声明。"
+  },
+  "app.mctier.decline": {
+    "message": "拒绝"
+  },
+  "app.mctier.disable-screen": {
+    "message": "停止共享"
+  },
+  "app.mctier.disable-voice": {
+    "message": "离开语音"
+  },
+  "app.mctier.disconnect": {
+    "message": "断开连接"
+  },
+  "app.mctier.download-easytier": {
+    "message": "下载 EasyTier"
+  },
+  "app.mctier.easytier-nodes": {
+    "message": "EasyTier 节点（每行一个）"
+  },
+  "app.mctier.easytier-version": {
+    "message": "版本"
+  },
+  "app.mctier.empty-chat": {
+    "message": "暂无消息。"
+  },
+  "app.mctier.enable-screen": {
+    "message": "共享屏幕"
+  },
+  "app.mctier.enable-voice": {
+    "message": "加入语音"
+  },
+  "app.mctier.files-title": {
+    "message": "文件共享"
+  },
+  "app.mctier.join-title": {
+    "message": "加入或创建房间"
+  },
+  "app.mctier.lobby-name": {
+    "message": "大厅名称"
+  },
+  "app.mctier.lobby-password": {
+    "message": "大厅密码（可选）"
+  },
+  "app.mctier.media-error": {
+    "message": "媒体错误"
+  },
+  "app.mctier.no-files": {
+    "message": "暂无接收的文件。"
+  },
+  "app.mctier.player-name": {
+    "message": "玩家名称"
+  },
+  "app.mctier.review-notice": {
+    "message": "查看声明"
+  },
+  "app.mctier.save": {
+    "message": "保存"
+  },
+  "app.mctier.send": {
+    "message": "发送"
+  },
+  "app.mctier.send-file": {
+    "message": "发送文件"
+  },
+  "app.mctier.server-url": {
+    "message": "信令服务器"
+  },
+  "app.mctier.status-connected": {
+    "message": "已连接"
+  },
+  "app.mctier.status-connecting": {
+    "message": "连接中"
+  },
+  "app.mctier.status-disconnected": {
+    "message": "未连接"
+  },
+  "app.mctier.title": {
+    "message": "MCTier 兼容房间"
+  },
+  "app.mctier.use-easytier": {
+    "message": "使用 EasyTier 虚拟网络"
+  },
+  "app.mctier.use-easytier-desc": {
+    "message": "先组建虚拟局域网，让玩家无需中心服务器即可跨网络互联。"
+  },
+  "app.mctier.virtual-ip": {
+    "message": "虚拟 IP"
+  },
+  "app.mctier.virtual-ip-label": {
+    "message": "虚拟 IP"
+  },
+  "app.mctier.voice-title": {
+    "message": "语音频道"
   }
 }

@@ -5,20 +5,24 @@ use crate::util::io;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+#[allow(dead_code)]
 type ArchiveKeys = BTreeMap<String, Arc<str>>;
 
+#[allow(dead_code)]
 struct SnapshotIndex {
     snapshot: Snapshot,
     keys: BTreeMap<String, (usize, Arc<str>)>,
 }
 
 #[derive(Default)]
+#[allow(dead_code)]
 pub(super) struct OriginResolver {
     archives: HashMap<String, Arc<ArchiveKeys>>,
     snapshots: HashMap<String, SnapshotIndex>,
 }
 
 impl OriginResolver {
+    #[allow(dead_code)]
     pub(super) async fn index_snapshot(
         &mut self,
         state: &State,
@@ -97,6 +101,7 @@ impl OriginResolver {
 }
 
 /// A complete key index also caches misses until the archive hash changes.
+#[allow(dead_code)]
 async fn load_archive_keys(
     state: &State,
     source: &ArchiveSource,

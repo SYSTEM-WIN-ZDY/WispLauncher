@@ -72,6 +72,7 @@ pub struct GameSettingSourceProject {
     pub icon_url: Option<String>,
 }
 
+#[allow(dead_code)]
 struct Candidate {
     snapshot_id: String,
     snapshot: Snapshot,
@@ -92,6 +93,7 @@ pub(crate) fn queue_game_locale_index() {
     }
 }
 
+#[allow(dead_code)]
 pub(crate) fn start_game_locale_indexer(state: Arc<State>) {
     if state
         .game_locale_indexer
@@ -208,6 +210,7 @@ async fn cached_archive(
 }
 
 #[tracing::instrument(skip_all, err)]
+#[allow(dead_code)]
 async fn index_installed_sources(state: &State) -> crate::Result<()> {
     let mut instances = crate::state::list_instances(&state.pool).await?;
     tracing::info!(

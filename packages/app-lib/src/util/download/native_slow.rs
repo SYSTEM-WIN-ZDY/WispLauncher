@@ -22,8 +22,13 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SlowDecision {
     Continue,
-    Probe { bytes_per_second: u64 },
-    Idle { elapsed: Duration },
+    Probe {
+        bytes_per_second: u64,
+    },
+    Idle {
+        elapsed: Duration,
+    },
+    #[allow(dead_code)]
     Commit,
 }
 

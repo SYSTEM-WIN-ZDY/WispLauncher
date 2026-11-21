@@ -7855,6 +7855,7 @@ fn manual_download_target_folder(
     .into())
 }
 
+#[allow(dead_code)]
 pub(crate) async fn select_latest_compatible_file(
     project_id: u32,
     game_version: Option<String>,

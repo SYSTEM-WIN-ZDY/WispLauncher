@@ -146,6 +146,7 @@ pub(super) async fn snapshot_instance(
 }
 
 #[tracing::instrument(skip_all, fields(snapshot_id = id), err)]
+#[allow(dead_code)]
 pub(super) async fn load_snapshot(
     state: &State,
     id: &str,

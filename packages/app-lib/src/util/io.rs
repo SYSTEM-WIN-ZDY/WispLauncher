@@ -577,6 +577,7 @@ pub(crate) fn win32_from_hresult(code: i32) -> i32 {
 }
 
 #[cfg(not(target_os = "windows"))]
+#[allow(dead_code)]
 pub(crate) fn win32_from_hresult(code: i32) -> i32 {
     code
 }

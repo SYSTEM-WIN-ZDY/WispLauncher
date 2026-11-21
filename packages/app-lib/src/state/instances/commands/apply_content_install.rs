@@ -2432,6 +2432,7 @@ pub(crate) async fn add_project_bytes(
     .await
 }
 
+#[allow(dead_code)]
 pub(crate) async fn add_project_bytes_from_provider(
     instance_id: &str,
     file_name: &str,
@@ -2840,6 +2841,7 @@ pub(crate) async fn record_verified_curseforge_project_file_atomic(
     .await
 }
 
+#[allow(dead_code)]
 pub(crate) async fn record_project_files_with_verified_curseforge_atomic(
     instance_id: &str,
     records: &[ProjectFileRecord],

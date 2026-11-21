@@ -16556,5 +16556,134 @@
   },
   "unknown-pack-warning-modal.warning.title": {
     "message": "Unknown file warning"
+  },
+  "app.mctier-consent.agree": {
+    "message": "Agree and continue"
+  },
+  "app.mctier-consent.decline": {
+    "message": "Not now"
+  },
+  "app.mctier-consent.intro": {
+    "message": "This feature connects to MCTier lobbies using the publicly documented signaling protocol. Please review the following before continuing."
+  },
+  "app.mctier-consent.permissions": {
+    "message": "Rooms exchange your nickname, connection identifiers and messages with other members. Follow the room rules and only join lobbies you trust."
+  },
+  "app.mctier-consent.source": {
+    "message": "Based on the MCTier project by 青云制作_彭明航 (MCTier Team). Wisp implements the protocol independently and contains no MCTier source code."
+  },
+  "app.mctier-consent.source-link": {
+    "message": "View MCTier project"
+  },
+  "app.mctier-consent.title": {
+    "message": "MCTier-compatible rooms"
+  },
+  "app.mctier.accept": {
+    "message": "Accept"
+  },
+  "app.mctier.chat-placeholder": {
+    "message": "Send a message"
+  },
+  "app.mctier.chat-title": {
+    "message": "Room chat"
+  },
+  "app.mctier.connect": {
+    "message": "Connect"
+  },
+  "app.mctier.consent-notice": {
+    "message": "Review and accept the MCTier notice before connecting to a room."
+  },
+  "app.mctier.decline": {
+    "message": "Decline"
+  },
+  "app.mctier.disable-screen": {
+    "message": "Stop sharing"
+  },
+  "app.mctier.disable-voice": {
+    "message": "Leave voice"
+  },
+  "app.mctier.disconnect": {
+    "message": "Disconnect"
+  },
+  "app.mctier.download-easytier": {
+    "message": "Download EasyTier"
+  },
+  "app.mctier.easytier-nodes": {
+    "message": "EasyTier nodes (one per line)"
+  },
+  "app.mctier.easytier-version": {
+    "message": "Version"
+  },
+  "app.mctier.empty-chat": {
+    "message": "No messages yet."
+  },
+  "app.mctier.enable-screen": {
+    "message": "Share screen"
+  },
+  "app.mctier.enable-voice": {
+    "message": "Join voice"
+  },
+  "app.mctier.files-title": {
+    "message": "File sharing"
+  },
+  "app.mctier.join-title": {
+    "message": "Join or create a room"
+  },
+  "app.mctier.lobby-name": {
+    "message": "Lobby name"
+  },
+  "app.mctier.lobby-password": {
+    "message": "Lobby password (optional)"
+  },
+  "app.mctier.media-error": {
+    "message": "Media error"
+  },
+  "app.mctier.no-files": {
+    "message": "No incoming files."
+  },
+  "app.mctier.player-name": {
+    "message": "Player name"
+  },
+  "app.mctier.review-notice": {
+    "message": "Review notice"
+  },
+  "app.mctier.save": {
+    "message": "Save"
+  },
+  "app.mctier.send": {
+    "message": "Send"
+  },
+  "app.mctier.send-file": {
+    "message": "Send a file"
+  },
+  "app.mctier.server-url": {
+    "message": "Signaling server"
+  },
+  "app.mctier.status-connected": {
+    "message": "Connected"
+  },
+  "app.mctier.status-connecting": {
+    "message": "Connecting"
+  },
+  "app.mctier.status-disconnected": {
+    "message": "Disconnected"
+  },
+  "app.mctier.title": {
+    "message": "MCTier-compatible rooms"
+  },
+  "app.mctier.use-easytier": {
+    "message": "Use EasyTier virtual network"
+  },
+  "app.mctier.use-easytier-desc": {
+    "message": "Form a virtual LAN first, so players can connect across networks without the central server."
+  },
+  "app.mctier.virtual-ip": {
+    "message": "Virtual IP"
+  },
+  "app.mctier.virtual-ip-label": {
+    "message": "Virtual IP"
+  },
+  "app.mctier.voice-title": {
+    "message": "Voice channel"
   }
 }

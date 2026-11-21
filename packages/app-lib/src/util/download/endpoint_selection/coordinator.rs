@@ -134,6 +134,7 @@ struct ActiveRound {
     epoch: u64,
     generation: u64,
     cancellation: CancellationToken,
+    #[allow(dead_code)]
     status: watch::Sender<RoundStatus>,
 }
 
@@ -734,6 +735,7 @@ impl EndpointSelector {
         })
     }
 
+    #[allow(dead_code)]
     pub(crate) fn on_slow(
         self: &Arc<Self>,
         request: &DownloadRequest,

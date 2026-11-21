@@ -286,6 +286,7 @@ pub fn respond_to_java_download_confirmation(
 }
 
 #[allow(unused_variables)]
+#[allow(dead_code)]
 pub async fn emit_instance_bulk_update_progress(
     payload: InstanceBulkUpdateProgressPayload,
 ) -> crate::Result<()> {

@@ -12,6 +12,7 @@ use quartz_nbt::NbtCompound;
 use std::io::Cursor;
 use uuid::Uuid;
 
+#[allow(dead_code)]
 pub async fn capture_modpack_servers(instance_id: &str) -> crate::Result<()> {
     let state = State::get().await?;
     let _guard = state.lock_synced_options().await;
@@ -27,6 +28,7 @@ pub async fn capture_modpack_servers(instance_id: &str) -> crate::Result<()> {
     Ok(())
 }
 
+#[allow(dead_code)]
 pub async fn clear_modpack_servers(instance_id: &str) -> crate::Result<()> {
     let state = State::get().await?;
     let _guard = state.lock_synced_options().await;

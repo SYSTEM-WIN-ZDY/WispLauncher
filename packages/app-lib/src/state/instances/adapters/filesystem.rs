@@ -22,6 +22,7 @@ pub(crate) struct ScannedBackupFile {
     pub modified: i64,
 }
 
+#[allow(dead_code)]
 pub(crate) fn scan_content_files(
     instances_dir: &Path,
     instance_path: &str,

@@ -261,6 +261,7 @@ pub(super) fn valid_hash(hash: &str) -> bool {
     hash.len() == 40 && hash.bytes().all(|c| c.is_ascii_hexdigit())
 }
 
+#[allow(dead_code)]
 pub(super) fn checked_bytes(
     bytes: Vec<u8>,
     hash: &str,

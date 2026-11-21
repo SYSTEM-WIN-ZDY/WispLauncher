@@ -355,6 +355,7 @@ pub(crate) async fn list_content(
     .await
 }
 
+#[allow(dead_code)]
 pub(crate) async fn list_all_content(
     instance_id: &str,
     cache_behaviour: Option<CacheBehaviour>,

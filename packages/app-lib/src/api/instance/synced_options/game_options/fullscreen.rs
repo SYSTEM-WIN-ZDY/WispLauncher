@@ -8,8 +8,10 @@ use crate::state::{
 use chrono::Utc;
 use sqlx::{Sqlite, Transaction};
 
+#[allow(dead_code)]
 const FULLSCREEN_OPTION_ID: &str = "fullscreen";
 
+#[allow(dead_code)]
 pub(crate) async fn shared_fullscreen_value(
     state: &State,
 ) -> crate::Result<Option<bool>> {
@@ -32,6 +34,7 @@ pub(crate) async fn shared_fullscreen_value(
     }))
 }
 
+#[allow(dead_code)]
 pub(crate) async fn update_shared_fullscreen_from_app(
     state: &State,
     value: bool,

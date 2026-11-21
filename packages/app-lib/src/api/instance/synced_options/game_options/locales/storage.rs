@@ -4,6 +4,7 @@ use sqlx::{Sqlite, SqlitePool, Transaction};
 pub(super) struct OriginRow {
     pub scope: String,
     pub option_id: String,
+    #[allow(dead_code)]
     pub source_instance_id: Option<String>,
     pub source_game_version: Option<String>,
     pub backfilled: bool,
@@ -79,6 +80,7 @@ pub(super) async fn observe(
 }
 
 #[tracing::instrument(skip_all, fields(scope = row.scope, option_id = row.option_id), err)]
+#[allow(dead_code)]
 pub(super) async fn pin(
     pool: &SqlitePool,
     row: &OriginRow,

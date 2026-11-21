@@ -3673,7 +3673,7 @@ async fn verify_object(
 async fn create_recorded_symlink(
     target: PathBuf,
     link: PathBuf,
-    is_directory: bool,
+    #[cfg_attr(not(windows), allow(unused_variables))] is_directory: bool,
 ) -> crate::Result<()> {
     tokio::task::spawn_blocking(move || {
         #[cfg(unix)]

@@ -767,6 +767,7 @@ pub(crate) async fn detach(
     Ok(())
 }
 
+#[allow(dead_code)]
 pub(crate) async fn prepare_instance_update(
     metadata: &crate::state::InstanceMetadata,
     state: &State,

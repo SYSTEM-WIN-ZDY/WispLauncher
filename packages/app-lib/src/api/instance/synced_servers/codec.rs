@@ -37,6 +37,7 @@ fn servers_from_root(root: NbtCompound) -> crate::Result<Vec<NbtCompound>> {
         .collect()
 }
 
+#[allow(dead_code)]
 pub(crate) async fn write_servers(
     path: &Path,
     servers: &[NbtCompound],
@@ -60,6 +61,7 @@ pub(super) fn servers_to_bytes(
     nbt_to_bytes(&root)
 }
 
+#[allow(dead_code)]
 pub(crate) fn server_data(
     name: String,
     address: String,
@@ -91,6 +93,7 @@ pub(super) fn update_server_data(
     }
 }
 
+#[allow(dead_code)]
 pub(super) fn server_hidden(server: &NbtCompound) -> bool {
     server.get::<_, i8>("hidden").unwrap_or(0) != 0
 }

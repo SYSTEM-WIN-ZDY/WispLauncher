@@ -48,6 +48,7 @@ pub(crate) async fn acquire_download<'a>(
     })
 }
 
+#[allow(dead_code)]
 fn budget(route: &DownloadRoute) -> Option<Arc<Semaphore>> {
     budget_for(route, false)
 }
@@ -77,6 +78,7 @@ fn budget_for(route: &DownloadRoute, asset: bool) -> Option<Arc<Semaphore>> {
     )
 }
 
+#[allow(dead_code)]
 pub(crate) async fn acquire(
     route: &DownloadRoute,
 ) -> Result<H2StreamPermit, AcquireError> {

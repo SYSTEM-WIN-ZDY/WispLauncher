@@ -127,6 +127,7 @@ pub struct Settings {
     #[serde(default)]
     pub mojang_auth_source: DownloadSourceMode,
     #[serde(default, rename = "use_minecraft_mirror", skip_serializing)]
+    #[allow(dead_code)]
     legacy_use_minecraft_mirror: Option<bool>,
     #[serde(default, rename = "use_modrinth_mirror", skip_serializing)]
     legacy_use_modrinth_mirror: Option<bool>,
@@ -909,6 +910,7 @@ impl Settings {
         }
     }
 
+    #[allow(dead_code)]
     pub(crate) fn apply_legacy_download_source_settings(&mut self) {
         let has_legacy_settings = self.legacy_use_minecraft_mirror.is_some()
             || self.legacy_use_modrinth_mirror.is_some()
@@ -1052,6 +1054,7 @@ fn locale_prefers_mirror(value: &str) -> bool {
         || normalized.contains("asia/urumqi")
 }
 
+#[allow(dead_code)]
 fn legacy_download_source(enabled: bool) -> DownloadSourceMode {
     if enabled {
         DownloadSourceMode::MirrorPreferred

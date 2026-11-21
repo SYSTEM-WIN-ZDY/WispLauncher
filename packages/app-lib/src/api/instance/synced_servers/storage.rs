@@ -58,6 +58,7 @@ async fn read_canonical_with<'e>(
 }
 
 /// Reads canonical servers and instance overrides from the same committed revision.
+#[allow(dead_code)]
 pub(super) async fn read_server_snapshot(
     instance_id: &str,
     state: &State,
@@ -235,6 +236,7 @@ async fn load_local_with<'e>(
         .collect()
 }
 
+#[allow(dead_code)]
 pub(super) async fn write_local(
     instance_id: &str,
     servers: &[LocalServer],

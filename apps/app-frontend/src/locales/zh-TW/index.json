@@ -10105,5 +10105,134 @@
   },
   "app.settings.feature-flags.auto-install-dependencies": {
     "message": "自動安裝相依項"
+  },
+  "app.mctier-consent.agree": {
+    "message": "同意並繼續"
+  },
+  "app.mctier-consent.decline": {
+    "message": "暫不"
+  },
+  "app.mctier-consent.intro": {
+    "message": "此功能使用公開的信令協定連線 MCTier 房間。請先在下方檢視相關說明。"
+  },
+  "app.mctier-consent.permissions": {
+    "message": "房間會與其他成員交換你的暱稱、連線識別碼和訊息。請遵守房間規則，只加入你信任的大廳。"
+  },
+  "app.mctier-consent.source": {
+    "message": "基於青雲製作_彭明航（MCTier Team）的 MCTier 專案。Wisp 獨立實作該協定，不包含 MCTier 原始碼。"
+  },
+  "app.mctier-consent.source-link": {
+    "message": "檢視 MCTier 專案"
+  },
+  "app.mctier-consent.title": {
+    "message": "MCTier 相容房間"
+  },
+  "app.mctier.accept": {
+    "message": "接受"
+  },
+  "app.mctier.chat-placeholder": {
+    "message": "傳送訊息"
+  },
+  "app.mctier.chat-title": {
+    "message": "房間聊天"
+  },
+  "app.mctier.connect": {
+    "message": "連線"
+  },
+  "app.mctier.consent-notice": {
+    "message": "連線房間前請檢視並接受 MCTier 聲明。"
+  },
+  "app.mctier.decline": {
+    "message": "拒絕"
+  },
+  "app.mctier.disable-screen": {
+    "message": "停止共用"
+  },
+  "app.mctier.disable-voice": {
+    "message": "離開語音"
+  },
+  "app.mctier.disconnect": {
+    "message": "中斷連線"
+  },
+  "app.mctier.download-easytier": {
+    "message": "下載 EasyTier"
+  },
+  "app.mctier.easytier-nodes": {
+    "message": "EasyTier 節點（每行一個）"
+  },
+  "app.mctier.easytier-version": {
+    "message": "版本"
+  },
+  "app.mctier.empty-chat": {
+    "message": "尚無訊息。"
+  },
+  "app.mctier.enable-screen": {
+    "message": "共用螢幕"
+  },
+  "app.mctier.enable-voice": {
+    "message": "加入語音"
+  },
+  "app.mctier.files-title": {
+    "message": "檔案共用"
+  },
+  "app.mctier.join-title": {
+    "message": "加入或建立房間"
+  },
+  "app.mctier.lobby-name": {
+    "message": "大廳名稱"
+  },
+  "app.mctier.lobby-password": {
+    "message": "大廳密碼（選填）"
+  },
+  "app.mctier.media-error": {
+    "message": "媒體錯誤"
+  },
+  "app.mctier.no-files": {
+    "message": "尚無接收的檔案。"
+  },
+  "app.mctier.player-name": {
+    "message": "玩家名稱"
+  },
+  "app.mctier.review-notice": {
+    "message": "檢視聲明"
+  },
+  "app.mctier.save": {
+    "message": "儲存"
+  },
+  "app.mctier.send": {
+    "message": "傳送"
+  },
+  "app.mctier.send-file": {
+    "message": "傳送檔案"
+  },
+  "app.mctier.server-url": {
+    "message": "信令伺服器"
+  },
+  "app.mctier.status-connected": {
+    "message": "已連線"
+  },
+  "app.mctier.status-connecting": {
+    "message": "連線中"
+  },
+  "app.mctier.status-disconnected": {
+    "message": "未連線"
+  },
+  "app.mctier.title": {
+    "message": "MCTier 相容房間"
+  },
+  "app.mctier.use-easytier": {
+    "message": "使用 EasyTier 虛擬網路"
+  },
+  "app.mctier.use-easytier-desc": {
+    "message": "先組建虛擬區域網路，讓玩家無需中央伺服器即可跨網路連線。"
+  },
+  "app.mctier.virtual-ip": {
+    "message": "虛擬 IP"
+  },
+  "app.mctier.virtual-ip-label": {
+    "message": "虛擬 IP"
+  },
+  "app.mctier.voice-title": {
+    "message": "語音頻道"
   }
 }

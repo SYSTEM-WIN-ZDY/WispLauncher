@@ -15,6 +15,7 @@ use std::path::Path;
 const YOSBR_OPTIONS_PATH: &str = "config/yosbr/options.txt";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[allow(dead_code)]
 pub enum GameOptionsPackSource {
     ClientOverrides,
     Overrides,
@@ -23,6 +24,7 @@ pub enum GameOptionsPackSource {
 }
 
 impl GameOptionsPackSource {
+    #[allow(dead_code)]
     fn as_str(self) -> &'static str {
         match self {
             Self::ClientOverrides | Self::ClientOverridesYosbr => {
@@ -52,6 +54,7 @@ fn detected_encoding_name(bytes: &[u8]) -> String {
     detector.guess(None, true).name().to_string()
 }
 
+#[allow(dead_code)]
 fn pack_version_id(metadata: &InstanceMetadata) -> Option<&str> {
     match &metadata.link {
         InstanceLink::ModrinthModpack { version_id, .. } => Some(version_id),
@@ -145,6 +148,7 @@ pub(in crate::api::instance) async fn detach_instance(
 
 /// Before replacing modpack files, saves `options.txt` and shares any settings the
 /// player changed in Minecraft.
+#[allow(dead_code)]
 pub(in crate::api::instance) async fn prepare_instance_update_with_state(
     metadata: &InstanceMetadata,
     state: &State,
@@ -199,6 +203,7 @@ pub(in crate::api::instance) async fn prepare_instance_update_with_state(
 
 /// Keeps the new modpack's `options.txt` as its default, then reapplies the user's
 /// shared settings.
+#[allow(dead_code)]
 pub async fn capture_pack_base(
     instance_id: &str,
     source: Option<GameOptionsPackSource>,

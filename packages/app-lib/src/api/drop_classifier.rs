@@ -1201,6 +1201,7 @@ fn validate_zip_extraction_budget<R: std::io::Read + std::io::Seek>(
     Ok(total_bytes)
 }
 
+#[allow(dead_code)]
 fn extract_all(
     archive: &mut zip::ZipArchive<std::fs::File>,
     base_dir: &Path,
@@ -1602,6 +1603,7 @@ fn classify_file(path: &Path) -> DroppedItemType {
 
 // ─── Step 7: Content-type detection for folders/extracted ZIPs ─────────────
 
+#[allow(dead_code)]
 pub(crate) fn classify_folder_content(
     path: &Path,
     allow_nested_unpack: bool,

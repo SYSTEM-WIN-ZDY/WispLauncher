@@ -712,6 +712,7 @@ fn unmanaged_pack_error(instance_id: &str) -> crate::ErrorKind {
     ))
 }
 
+#[allow(dead_code)]
 async fn get_instance_display_info(
     instance_id: &str,
     state: &State,

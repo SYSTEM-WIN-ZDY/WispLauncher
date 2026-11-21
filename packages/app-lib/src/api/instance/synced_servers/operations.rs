@@ -391,6 +391,7 @@ fn match_projection_entries<'a>(
 }
 
 #[tracing::instrument(name = "server_records", skip_all, fields(instance_id = %metadata.instance.id))]
+#[allow(dead_code)]
 pub(crate) async fn list_server_records(
     metadata: &InstanceMetadata,
     state: &State,
@@ -403,6 +404,7 @@ pub(crate) async fn list_server_records(
     list_local_server_records(metadata, state).await
 }
 
+#[allow(dead_code)]
 async fn list_server_records_locked(
     metadata: &InstanceMetadata,
     state: &State,
@@ -413,6 +415,7 @@ async fn list_server_records_locked(
     list_local_server_records(metadata, state).await
 }
 
+#[allow(dead_code)]
 async fn list_local_server_records(
     metadata: &InstanceMetadata,
     state: &State,
@@ -431,6 +434,7 @@ async fn list_local_server_records(
 }
 
 /// Keeps an automatically added server local, even before server sync is enabled.
+#[allow(dead_code)]
 pub(crate) async fn ensure_managed_server(
     metadata: &InstanceMetadata,
     data: NbtCompound,
@@ -523,6 +527,7 @@ pub(crate) async fn ensure_managed_server(
     Ok(())
 }
 
+#[allow(dead_code)]
 pub(crate) async fn add_user_server(
     metadata: &InstanceMetadata,
     mut data: NbtCompound,
@@ -551,6 +556,7 @@ pub(crate) async fn add_user_server(
     Ok(id)
 }
 
+#[allow(dead_code)]
 async fn update_server_locked(
     metadata: &InstanceMetadata,
     server_id: &str,
@@ -597,6 +603,7 @@ async fn update_server_locked(
     .into())
 }
 
+#[allow(dead_code)]
 pub(crate) async fn update_server_by_index(
     metadata: &InstanceMetadata,
     index: usize,
@@ -634,6 +641,7 @@ pub(crate) async fn update_server_by_index(
     write_servers(&path, &servers).await
 }
 
+#[allow(dead_code)]
 async fn remove_server_locked(
     metadata: &InstanceMetadata,
     server_id: &str,
@@ -664,6 +672,7 @@ async fn remove_server_locked(
     }
 }
 
+#[allow(dead_code)]
 pub(crate) async fn remove_server_by_index(
     metadata: &InstanceMetadata,
     index: usize,

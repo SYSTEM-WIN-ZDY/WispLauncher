@@ -1255,6 +1255,7 @@ static H2_FALLBACK_AUTHORITIES: LazyLock<Mutex<HashMap<String, Instant>>> =
 static HTTP1_PREFERENCE_AUTHORITIES: LazyLock<Mutex<HashMap<String, Instant>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+#[allow(dead_code)]
 pub(crate) fn authority_uses_http1_fallback(authority: &str) -> bool {
     authority_uses_http1_fallback_for(authority, ProxyPolicy::System)
 }
@@ -1283,6 +1284,7 @@ pub(crate) fn authority_uses_http1_fallback_for(
     }
 }
 
+#[allow(dead_code)]
 pub(crate) fn record_authority_h2_failure(authority: &str) {
     record_authority_h2_failure_for(authority, ProxyPolicy::System);
 }

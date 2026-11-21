@@ -404,6 +404,7 @@ const MINECRAFT_RESOURCES_BASE: &str =
 
 /// Ensures the assets index exists under the linked `assets/indexes` and then
 /// backfills missing or corrupt asset objects under `assets/objects`.
+#[allow(dead_code)]
 pub(crate) async fn ensure_linked_assets(
     st: &State,
     direct: &DirectLinkedLaunch,
@@ -421,6 +422,7 @@ pub(crate) async fn ensure_linked_assets(
     .await
 }
 
+#[allow(dead_code)]
 pub(crate) async fn ensure_linked_assets_from(
     st: &State,
     direct: &DirectLinkedLaunch,

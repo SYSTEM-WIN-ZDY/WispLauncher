@@ -884,6 +884,7 @@ impl DownloadDnsResolver {
         }
     }
 
+    #[allow(dead_code)]
     fn score(&self, address: IpAddr) -> f64 {
         self.reliability
             .lock()

@@ -219,6 +219,7 @@ pub struct JavaDownloadConfirmationPayload {
 
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
+#[allow(dead_code)]
 pub struct InstanceBulkUpdateProgressPayload {
     pub instance_id: String,
     pub stage: InstanceBulkUpdateProgressStage,
@@ -228,6 +229,7 @@ pub struct InstanceBulkUpdateProgressPayload {
 
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "snake_case")]
+#[allow(dead_code)]
 pub enum InstanceBulkUpdateProgressStage {
     ResolvingVersions,
     Downloading,
@@ -278,6 +280,7 @@ pub enum InstanceBackupProgressStage {
     Saving,
     Validating,
     Copying,
+    #[allow(dead_code)]
     Restoring,
     Deleting,
     Completed,
@@ -437,6 +440,7 @@ pub enum InstancePayloadType {
         #[serde(default)]
         dependency_project_ids: Vec<String>,
     },
+    #[allow(dead_code)]
     ContentInstallFailed {
         project_ids: Vec<String>,
         message: String,
@@ -445,6 +449,7 @@ pub enum InstancePayloadType {
 }
 
 #[derive(Serialize, Clone)]
+#[allow(dead_code)]
 pub struct InstanceGroupsChangedPayload {
     pub instance_ids: Vec<String>,
 }

@@ -9,6 +9,7 @@ use std::time::Instant;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum CandidateSource {
     Dns(DnsSource),
+    #[allow(dead_code)]
     Verified,
     History,
     FastlyRule(u32),
@@ -58,7 +59,9 @@ pub(crate) struct PoolKey {
 #[derive(Clone, Debug)]
 pub(crate) struct EndpointLease {
     pub(crate) pool: PoolKey,
+    #[allow(dead_code)]
     pub(super) source: CandidateSource,
+    #[allow(dead_code)]
     pub(crate) expires_at: Instant,
 }
 
