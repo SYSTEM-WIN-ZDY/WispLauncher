@@ -14,6 +14,9 @@ use serde::{Deserialize, Serialize};
 use tokio::net::UdpSocket;
 use tokio::sync::RwLock;
 
+/// Default UDP port used for MCTier P2P discovery and direct messaging.
+pub const P2P_PORT: u16 = 11011;
+
 /// MCTier P2P wire messages (kebab-case `type` tag).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "kebab-case")]
@@ -149,6 +152,8 @@ pub enum TransportKind {
 pub struct TransportSelection {
     pub kind: TransportKind,
     pub reason: String,
+    /// The high-level connection strategy that produced this selection.
+    pub strategy: super::strategy::ConnectionStrategy,
 }
 
 /// Pure address-selection logic, tested without a live socket.
@@ -201,18 +206,32 @@ pub fn auto_select(
         TransportSelection {
             kind: TransportKind::P2p,
             reason: format!("discovered {p2p_peers} LAN peer(s)"),
+            strategy: super::strategy::ConnectionStrategy::EasytierLan,
         }
     } else if central_reachable {
         TransportSelection {
             kind: TransportKind::Central,
             reason: "no LAN peers; central signaling reachable".to_string(),
+            strategy: super::strategy::ConnectionStrategy::Central,
         }
     } else {
         TransportSelection {
             kind: TransportKind::P2p,
             reason: "no LAN peers and central unreachable; trying P2P anyway"
                 .to_string(),
+            strategy: super::strategy::ConnectionStrategy::EasytierLan,
         }
+    }
+}
+
+impl TransportSelection {
+    /// Overrides the high-level strategy while keeping the transport decision.
+    pub fn with_strategy(
+        mut self,
+        strategy: super::strategy::ConnectionStrategy,
+    ) -> Self {
+        self.strategy = strategy;
+        self
     }
 }
 
@@ -578,6 +597,40 @@ impl P2pTransport {
         let json = serde_json::to_string(&discovery)?;
         self.socket_v4.send_to(json.as_bytes(), target).await?;
         Ok(())
+    }
+
+    /// Sends a discovery datagram directly to a peer IPv6 endpoint (production
+    /// counterpart of the test-only `send_discovery_to`).
+    pub async fn dial_peer(&self, target: SocketAddr) -> eyre::Result<()> {
+        let discovery = PeerMessage::PlayerDiscovery {
+            player_id: self.local_id.clone(),
+            player_name: self.local_name.clone(),
+            port: self.port,
+            ipv6: self.local_ipv6.clone(),
+        };
+        let json = serde_json::to_string(&discovery)?;
+        self.send_datagram(target, json.as_bytes()).await
+    }
+
+    /// Records a peer at an explicit address (used for direct-code dialing).
+    pub async fn remember_peer(
+        &self,
+        player_id: &str,
+        player_name: &str,
+        address: SocketAddr,
+    ) {
+        let mut map = self.peers.write().await;
+        let entry = map.entry(player_id.to_string()).or_insert_with(|| Peer {
+            player_id: player_id.to_string(),
+            player_name: player_name.to_string(),
+            ipv4: None,
+            ipv6: None,
+        });
+        if address.is_ipv6() {
+            entry.ipv6 = Some(address);
+        } else {
+            entry.ipv4 = Some(address);
+        }
     }
 
     /// Snapshot of discovered peers.

@@ -27,6 +27,10 @@ static STATE: std::sync::LazyLock<Arc<Mutex<RoomSessionState>>> =
     });
 static SELECTION: std::sync::LazyLock<Mutex<Option<TransportSelection>>> =
     std::sync::LazyLock::new(|| Mutex::new(None));
+/// Peer IPv6 endpoint from an invite code, for direct dialing.
+static DIRECT_TARGET: std::sync::LazyLock<
+    Mutex<Option<std::net::SocketAddrV6>>,
+> = std::sync::LazyLock::new(|| Mutex::new(None));
 
 /// Public snapshot of the room session for the frontend.
 #[derive(Clone, Debug, serde::Serialize)]
@@ -41,6 +45,12 @@ pub struct RoomSnapshot {
     pub p2p_peers: usize,
     /// Virtual IP assigned by EasyTier, when the virtual LAN is active.
     pub easytier_ip: Option<String>,
+    /// The selected connection strategy.
+    pub strategy: Option<super::strategy::ConnectionStrategy>,
+    /// This host's public IPv6 endpoint, when available.
+    pub public_ipv6: Option<String>,
+    /// Invite code representing our public IPv6 (share with the other party).
+    pub invite_code: Option<String>,
 }
 
 pub async fn snapshot() -> RoomSnapshot {
@@ -60,6 +70,15 @@ pub async fn snapshot() -> RoomSnapshot {
         transport_reason: selection.map(|selection| selection.reason),
         p2p_peers,
         easytier_ip: crate::easytier::get_state().await.virtual_ip,
+        strategy: SELECTION
+            .lock()
+            .await
+            .as_ref()
+            .map(|selection| selection.strategy),
+        public_ipv6: super::ipv6::public_ipv6_endpoint(super::p2p::P2P_PORT)
+            .map(|endpoint| endpoint.to_string()),
+        invite_code: super::ipv6::public_ipv6_endpoint(super::p2p::P2P_PORT)
+            .map(|endpoint| super::ipv6::create_invite_code(&endpoint)),
     }
 }
 
@@ -84,32 +103,69 @@ pub async fn connect(
         state.phase = ConnectionPhase::Connecting;
     }
 
-    // When requested, form the EasyTier virtual LAN first so P2P discovery
-    // and chat travel over the 10.126.126.x overlay instead of the LAN.
-    if config.use_easytier {
+    // 1. If a peer supplied a direct-connect code, decode it up front. An
+    //    invalid code is a hard error so the user can correct it.
+    let direct_target = match &config.direct_code {
+        Some(code) if !code.trim().is_empty() => Some(
+            super::ipv6::parse_invite_code(code)
+                .ok_or_else(|| eyre::eyre!("invalid IPv6 invite code"))?,
+        ),
+        _ => None,
+    };
+    *DIRECT_TARGET.lock().await = direct_target;
+
+    // 2. Detect a local public IPv6 (2000::/3) on our P2P port.
+    let public_ipv6 =
+        super::ipv6::public_ipv6_endpoint(super::p2p::P2P_PORT).is_some();
+
+    // 3. Try to form the EasyTier overlay. Failure is not fatal — the strategy
+    //    falls back to IPv6 codes or central signaling.
+    let mut easytier_ok = false;
+    if config.use_easytier && direct_target.is_none() {
         let secret = config
             .lobby_password
             .clone()
             .unwrap_or_else(|| config.lobby_name.clone());
-        crate::easytier::start_network(
+        match crate::easytier::start_network(
             config.lobby_name.clone(),
             secret,
             config.easytier_nodes.clone(),
         )
-        .await?;
-        // Wait briefly for the virtual IP to be assigned.
-        for _ in 0..40 {
-            if crate::easytier::get_state().await.virtual_ip.is_some() {
-                break;
+        .await
+        {
+            Ok(()) => {
+                for _ in 0..40 {
+                    if crate::easytier::get_state().await.virtual_ip.is_some() {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(250))
+                        .await;
+                }
+                easytier_ok =
+                    crate::easytier::get_state().await.virtual_ip.is_some();
             }
-            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            Err(error) => {
+                tracing::warn!(?error, "EasyTier network failed to start");
+            }
         }
     }
 
-    // Start P2P transport and give discovery a short window to find peers.
+    // 4. Probe central reachability (cheap TCP connect).
+    let central_reachable = probe_central(&config.server_url).await;
+
+    // 5. Choose the high-level strategy.
+    let strategy_input = super::strategy::StrategyInput {
+        easytier_ok,
+        public_ipv6,
+        has_direct_code: direct_target.is_some(),
+        central_reachable,
+    };
+    let strategy = super::strategy::choose(&strategy_input);
+
+    // 6. Start the P2P transport (used by all strategies except Central).
     let chat_state = STATE.clone();
     let p2p = P2pTransport::start(
-        11011,
+        super::p2p::P2P_PORT,
         identity.client_id.clone(),
         config.player_name.clone(),
         Some(Arc::new(
@@ -137,12 +193,25 @@ pub async fn connect(
     )
     .await?;
 
+    // When a direct code was supplied, dial that peer immediately so it appears
+    // in the discovered peer set (and direct chat/media can follow).
+    if let Some(target) = direct_target {
+        let target_addr = std::net::SocketAddr::V6(target);
+        p2p.dial_peer(target_addr).await.ok();
+        p2p.remember_peer("direct-peer", "Direct peer", target_addr)
+            .await;
+    }
+
     tokio::time::sleep(P2P_DISCOVERY_WINDOW).await;
     let p2p_peers = p2p.peer_count().await;
 
-    // Probe central reachability with a short timeout.
-    let central_reachable = probe_central(&config.server_url).await;
-    let selection = auto_select(p2p_peers, central_reachable);
+    // 7. Map the strategy to a transport. Direct/code and EasyTier strategies
+    //    all ride the P2P transport; only Central uses the WebSocket session.
+    let mut selection = match strategy {
+        super::strategy::ConnectionStrategy::Central => auto_select(0, true),
+        _ => auto_select(p2p_peers.max(1), central_reachable),
+    };
+    selection = selection.with_strategy(strategy);
 
     match selection.kind {
         TransportKind::P2p => {
@@ -151,8 +220,8 @@ pub async fn connect(
             *P2P.lock().await = Some(p2p);
         }
         TransportKind::Central => {
-            // Drop P2P to avoid duplicate chat delivery; keep central only.
             drop(p2p);
+            crate::easytier::stop_network().await;
             let session =
                 RoomSession::connect(config, client_version, STATE.clone())
                     .await?;

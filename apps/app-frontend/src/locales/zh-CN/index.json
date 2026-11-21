@@ -17052,5 +17052,23 @@
   },
   "app.mctier.voice-title": {
     "message": "语音频道"
+  },
+  "app.mctier.direct-connect-title": {
+    "message": "IPv6 直连"
+  },
+  "app.mctier.my-invite-code": {
+    "message": "你的邀请码（发送给对方）"
+  },
+  "app.mctier.no-public-ipv6": {
+    "message": "未检测到公网 IPv6 —— 当前网络无法使用邀请码。"
+  },
+  "app.mctier.peer-invite-code": {
+    "message": "对方的邀请码（可选）"
+  },
+  "app.mctier.strategy-label": {
+    "message": "连接方式"
+  },
+  "app.multiplayer.provider.mctier": {
+    "message": "MCTier 房间"
   }
 }

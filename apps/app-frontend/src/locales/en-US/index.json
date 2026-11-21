@@ -16685,5 +16685,23 @@
   },
   "app.mctier.voice-title": {
     "message": "Voice channel"
+  },
+  "app.mctier.direct-connect-title": {
+    "message": "IPv6 direct connect"
+  },
+  "app.mctier.my-invite-code": {
+    "message": "Your invite code (send to the other player)"
+  },
+  "app.mctier.no-public-ipv6": {
+    "message": "No public IPv6 detected — invite codes are unavailable on this network."
+  },
+  "app.mctier.peer-invite-code": {
+    "message": "Other player's invite code (optional)"
+  },
+  "app.mctier.strategy-label": {
+    "message": "Connection mode"
+  },
+  "app.multiplayer.provider.mctier": {
+    "message": "MCTier rooms"
   }
 }

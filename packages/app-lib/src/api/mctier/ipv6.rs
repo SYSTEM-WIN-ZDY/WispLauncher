@@ -123,6 +123,137 @@ pub fn with_local_scope(
     }
 }
 
+/// Crockford-style Base32 alphabet: digits and uppercase letters, omitting
+/// visually ambiguous I, L, O and U. Decoding is case-insensitive.
+const BASE32_ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+/// Checks whether an IPv6 address is globally routable (global unicast,
+/// 2000::/3). Excludes loopback, unspecified, link-local (fe80::/10),
+/// unique-local (fc00::/7) and multicast.
+pub fn is_public(ip: &Ipv6Addr) -> bool {
+    if ip.is_unspecified() || ip.is_loopback() || ip.is_multicast() {
+        return false;
+    }
+    let first = ip.segments()[0];
+    // Global unicast 2000::/3.
+    if first & 0xe000 == 0x2000 {
+        return true;
+    }
+    // Exclude link-local fe80::/10 and unique-local fc00::/7.
+    !(first & 0xffc0 == 0xfe80 || first & 0xfe00 == 0xfc00)
+}
+
+/// Returns the first globally routable IPv6 endpoint of this host, if any.
+pub fn public_ipv6_endpoint(port: u16) -> Option<SocketAddrV6> {
+    local_ipv6_endpoints(port)
+        .into_iter()
+        .find(|endpoint| is_public(endpoint.ip()))
+}
+
+/// CRC-16/CCITT-FALSE over the given bytes, used to detect mistyped codes.
+fn crc16(bytes: &[u8]) -> u16 {
+    let mut crc: u16 = 0xffff;
+    for &byte in bytes {
+        crc ^= (byte as u16) << 8;
+        for _ in 0..8 {
+            crc = if crc & 0x8000 != 0 {
+                (crc << 1) ^ 0x1021
+            } else {
+                crc << 1
+            };
+        }
+    }
+    crc
+}
+
+/// Encodes a 20-byte payload into a 32-character Crockford Base32 string.
+fn base32_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity((bytes.len() * 8 + 4) / 5);
+    let mut buffer: u32 = 0;
+    let mut bits: u32 = 0;
+    for &byte in bytes {
+        buffer = (buffer << 8) | byte as u32;
+        bits += 8;
+        while bits >= 5 {
+            bits -= 5;
+            out.push(
+                BASE32_ALPHABET[((buffer >> bits) & 0x1f) as usize] as char,
+            );
+        }
+    }
+    if bits > 0 {
+        out.push(
+            BASE32_ALPHABET[((buffer << (5 - bits)) & 0x1f) as usize] as char,
+        );
+    }
+    out
+}
+
+/// Decodes a Crockford Base32 string into bytes, tolerating case, hyphens,
+/// spaces and the ambiguous-letter substitutions (I/L→1, O→0).
+fn base32_decode(text: &str) -> Option<Vec<u8>> {
+    let mut buffer: u32 = 0;
+    let mut bits: u32 = 0;
+    let mut out = Vec::new();
+    for raw in text.chars() {
+        let ch = raw.to_ascii_uppercase();
+        if ch == '-' || ch == ' ' {
+            continue;
+        }
+        let normalized = match ch {
+            'I' | 'L' => '1',
+            'O' => '0',
+            'U' => 'V',
+            other => other,
+        };
+        let value = BASE32_ALPHABET
+            .iter()
+            .position(|&candidate| candidate == normalized as u8)?
+            as u32;
+        buffer = (buffer << 5) | value;
+        bits += 5;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buffer >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// Creates a shareable IPv6 direct-connect invite code. The code embeds the
+/// address, port and a checksum, formatted in 8 groups of 4 characters.
+pub fn create_invite_code(endpoint: &SocketAddrV6) -> String {
+    let mut payload = Vec::with_capacity(20);
+    payload.extend_from_slice(&endpoint.ip().octets());
+    payload.extend_from_slice(&endpoint.port().to_be_bytes());
+    let checksum = crc16(&payload);
+    payload.extend_from_slice(&checksum.to_be_bytes());
+    let encoded = base32_encode(&payload);
+    encoded
+        .as_bytes()
+        .chunks(4)
+        .map(|chunk| std::str::from_utf8(chunk).unwrap())
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+/// Parses and validates an invite code produced by `create_invite_code`.
+pub fn parse_invite_code(text: &str) -> Option<SocketAddrV6> {
+    let compact: String =
+        text.chars().filter(|ch| *ch != '-' && *ch != ' ').collect();
+    let payload = base32_decode(&compact)?;
+    if payload.len() < 20 {
+        return None;
+    }
+    let ip = Ipv6Addr::from(<[u8; 16]>::try_from(&payload[..16]).ok()?);
+    let port = u16::from_be_bytes([payload[16], payload[17]]);
+    let expected = u16::from_be_bytes([payload[18], payload[19]]);
+    if crc16(&payload[..18]) != expected || !is_public(&ip) || port == 0 {
+        return None;
+    }
+    Some(SocketAddrV6::new(ip, port, 0, 0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -172,5 +303,58 @@ mod tests {
         assert_eq!(with_local_scope(unscoped, 7).scope_id(), 7);
         // Global addresses are left untouched.
         assert_eq!(with_local_scope(global(), 7), global());
+    }
+
+    #[test]
+    fn detects_public_ipv6() {
+        assert!(is_public(&"2001:db8::1".parse().unwrap()));
+        assert!(!is_public(&"fe80::1".parse().unwrap()));
+        assert!(!is_public(&"fc00::1".parse().unwrap()));
+        assert!(!is_public(&"fd00::1".parse().unwrap()));
+        assert!(!is_public(&"::1".parse().unwrap()));
+        assert!(!is_public(&"ff02::1".parse().unwrap()));
+    }
+
+    #[test]
+    fn invite_code_round_trip() {
+        let endpoint = SocketAddrV6::new(
+            "2001:4860:4860::8888".parse().unwrap(),
+            11011,
+            0,
+            0,
+        );
+        let code = create_invite_code(&endpoint);
+        assert_eq!(code.len(), 4 * 8 + 7); // 32 chars + 7 hyphens
+        assert_eq!(parse_invite_code(&code), Some(endpoint));
+    }
+
+    #[test]
+    fn invite_code_is_case_and_noise_insensitive() {
+        let endpoint = global();
+        let code = create_invite_code(&endpoint);
+        let noisy = code.to_lowercase().replace('-', " ");
+        assert_eq!(parse_invite_code(&noisy), Some(endpoint));
+    }
+
+    #[test]
+    fn invite_code_rejects_corruption() {
+        let endpoint = global();
+        let mut code = create_invite_code(&endpoint);
+        code.replace_range(0..1, if &code[0..1] == "A" { "B" } else { "A" });
+        assert_eq!(parse_invite_code(&code), None);
+    }
+
+    #[test]
+    fn invite_code_rejects_non_public_addresses() {
+        // Manually encode a link-local address and ensure parsing rejects it.
+        let mut payload = Vec::new();
+        payload.extend_from_slice(
+            &"fe80::1".parse::<Ipv6Addr>().unwrap().octets(),
+        );
+        payload.extend_from_slice(&11011u16.to_be_bytes());
+        let checksum = crc16(&payload);
+        payload.extend_from_slice(&checksum.to_be_bytes());
+        let code = base32_encode(&payload);
+        assert_eq!(parse_invite_code(&code), None);
     }
 }

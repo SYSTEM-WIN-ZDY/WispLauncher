@@ -34,6 +34,7 @@ import { useRoute } from 'vue-router'
 
 import hongshiIcon from '@/assets/multiplayer/hongshi.png'
 import terracottaIcon from '@/assets/multiplayer/terracotta.png'
+import MctierRooms from '@/components/multiplayer/MctierRooms.vue'
 import { useMultiplayerSession } from '@/composables/useMultiplayerSession'
 import { hongshiErrorMessage } from '@/helpers/hongshi-messages'
 import {
@@ -48,6 +49,13 @@ import {
     type TerracottaPlayer,
     type TerracottaStatus,
 } from '@/helpers/terracotta'
+
+// Inline icon for the MCTier provider (no bundled asset).
+const mctierIcon =
+    'data:image/svg+xml,' +
+    encodeURIComponent(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#43b581" stroke-width="2"><path d="M12 2 3 7v10l9 5 9-5V7z"/><circle cx="12" cy="12" r="3"/><path d="M12 2v7M3 7l7 3M21 7l-7 3"/></svg>',
+    )
 
 const { formatMessage } = useVIntl()
 const messages = defineMessages({
@@ -287,6 +295,10 @@ const messages = defineMessages({
         id: 'app.multiplayer.provider.hongshi',
         defaultMessage: 'RedStone Online 2',
     },
+    mctierProvider: {
+        id: 'app.multiplayer.provider.mctier',
+        defaultMessage: 'MCTier rooms',
+    },
     hongshiUnsupported: {
         id: 'app.multiplayer.hongshi.unsupported',
         defaultMessage:
@@ -451,6 +463,12 @@ const providerOptions = computed(() => [
         label: messages.hongshiProvider,
         image: hongshiIcon,
         disabled: !hongshiSupported.value,
+    },
+    {
+        id: 'mctier' as const,
+        label: messages.mctierProvider,
+        image: mctierIcon,
+        disabled: false,
     },
 ])
 const selectedProviderOption = computed(
@@ -1121,7 +1139,7 @@ function submitJoin() {
             </div>
         </template>
 
-        <template v-else>
+        <template v-else-if="selectedProvider === 'hongshi'">
             <Card v-if="!hongshiState" class="!m-0">
                 <div class="flex items-center gap-3">
                     <SpinnerIcon class="size-8 animate-spin text-brand" />
@@ -1375,6 +1393,10 @@ function submitJoin() {
             <div class="mt-auto pt-6 text-center text-xs text-[var(--color-text-tertiary)]">
                 {{ formatMessage(messages.hongshiProvider) }}
             </div>
+        </template>
+
+        <template v-else-if="selectedProvider === 'mctier'">
+            <MctierRooms />
         </template>
     </div>
 </template>

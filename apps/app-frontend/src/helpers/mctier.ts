@@ -15,6 +15,9 @@ export interface MctierChatEntry {
     timestamp: number
 }
 
+export type MctierStrategy =
+    'direct_ipv6_code' | 'easytier_with_ipv6' | 'easytier_lan' | 'ipv6_code_exchange' | 'central'
+
 export interface MctierSnapshot {
     phase: MctierPhase
     players: MctierPlayer[]
@@ -25,6 +28,9 @@ export interface MctierSnapshot {
     transportReason: string | null
     p2pPeers: number
     easytierIp: string | null
+    strategy: MctierStrategy | null
+    publicIpv6: string | null
+    inviteCode: string | null
 }
 
 export interface EasytierState {
@@ -44,6 +50,7 @@ export interface MctierRoomConfig {
     entryMode: string
     useEasytier: boolean
     easytierNodes: string[]
+    directCode: string | null
 }
 
 export interface SignalFrame {

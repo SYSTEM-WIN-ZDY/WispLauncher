@@ -12,6 +12,7 @@ import {
     Admonition,
     Button,
     Card,
+    CopyCode,
     defineMessages,
     injectNotificationManager,
     StyledInput,
@@ -182,6 +183,26 @@ const messages = defineMessages({
         id: 'app.mctier.media-error',
         defaultMessage: 'Media error',
     },
+    directConnectTitle: {
+        id: 'app.mctier.direct-connect-title',
+        defaultMessage: 'IPv6 direct connect',
+    },
+    myInviteCode: {
+        id: 'app.mctier.my-invite-code',
+        defaultMessage: 'Your invite code (send to the other player)',
+    },
+    peerInviteCode: {
+        id: 'app.mctier.peer-invite-code',
+        defaultMessage: "Other player's invite code (optional)",
+    },
+    noPublicIpv6: {
+        id: 'app.mctier.no-public-ipv6',
+        defaultMessage: 'No public IPv6 detected — invite codes are unavailable on this network.',
+    },
+    strategyLabel: {
+        id: 'app.mctier.strategy-label',
+        defaultMessage: 'Connection mode',
+    },
 })
 
 const CONSENT_KEY = 'wisp-mctier-consent-version'
@@ -207,6 +228,7 @@ const lobbyPassword = ref('')
 const virtualIp = ref('10.114.0.2')
 const useEasytier = ref(true)
 const easytierNodes = ref('tcp://public.easytier.cn:11010')
+const peerCode = ref('')
 
 const media = useMctierMedia()
 const files = useMctierFiles(() => '')
@@ -231,6 +253,18 @@ const transportLabel = computed(() => {
     return snapshot.value?.p2pPeers ? `${base} · ${snapshot.value.p2pPeers} peer(s)` : base
 })
 const combinedError = computed(() => media.error.value || files.error.value)
+const strategyText = computed(() => {
+    const labels: Record<string, string> = {
+        direct_ipv6_code: 'IPv6 直连（邀请码）',
+        easytier_with_ipv6: 'EasyTier + IPv6 直连',
+        easytier_lan: 'EasyTier 虚拟局域网',
+        ipv6_code_exchange: 'IPv6 邀请码互联',
+        central: '中心服务器',
+    }
+    return snapshot.value?.strategy
+        ? (labels[snapshot.value.strategy] ?? snapshot.value.strategy)
+        : ''
+})
 
 let pollTimer: ReturnType<typeof setInterval> | undefined
 
@@ -280,6 +314,7 @@ async function connect() {
                 .split('\n')
                 .map((line) => line.trim())
                 .filter(Boolean),
+            directCode: peerCode.value.trim() || null,
         }
         await connectMctier(config)
         startPolling()
@@ -431,6 +466,33 @@ onUnmounted(() => {
                     {{ formatMessage(messages.virtualIpLabel) }}:
                     {{ snapshot.easytierIp }}
                 </p>
+
+                <div class="flex flex-col gap-2 rounded-lg border border-divider p-3">
+                    <h4 class="m-0 text-sm font-semibold text-[var(--color-text-primary)]">
+                        {{ formatMessage(messages.directConnectTitle) }}
+                    </h4>
+                    <p v-if="strategyText" class="m-0 text-xs text-[var(--color-text-tertiary)]">
+                        {{ formatMessage(messages.strategyLabel) }}: {{ strategyText }}
+                    </p>
+                    <template v-if="snapshot?.publicIpv6 && snapshot?.inviteCode">
+                        <label class="flex flex-col gap-1">
+                            <span class="text-xs text-[var(--color-text-tertiary)]">
+                                {{ formatMessage(messages.myInviteCode) }}
+                            </span>
+                            <CopyCode :text="snapshot.inviteCode" />
+                        </label>
+                    </template>
+                    <p v-else class="m-0 text-xs text-[var(--color-text-tertiary)]">
+                        {{ formatMessage(messages.noPublicIpv6) }}
+                    </p>
+                    <label class="flex flex-col gap-1">
+                        <span class="text-xs text-[var(--color-text-tertiary)]">
+                            {{ formatMessage(messages.peerInviteCode) }}
+                        </span>
+                        <StyledInput v-model="peerCode" placeholder="WISP-XXXX-..." />
+                    </label>
+                </div>
+
                 <div class="flex justify-end gap-2">
                     <Button type="outlined" :disabled="downloadBusy" @click="download">
                         <DownloadIcon />

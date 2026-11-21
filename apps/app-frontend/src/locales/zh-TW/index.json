@@ -10234,5 +10234,23 @@
   },
   "app.mctier.voice-title": {
     "message": "語音頻道"
+  },
+  "app.mctier.direct-connect-title": {
+    "message": "IPv6 直連"
+  },
+  "app.mctier.my-invite-code": {
+    "message": "你的邀請碼（傳送給對方）"
+  },
+  "app.mctier.no-public-ipv6": {
+    "message": "未偵測到公网 IPv6 —— 目前網路無法使用邀請碼。"
+  },
+  "app.mctier.peer-invite-code": {
+    "message": "對方的邀請碼（選填）"
+  },
+  "app.mctier.strategy-label": {
+    "message": "連線方式"
+  },
+  "app.multiplayer.provider.mctier": {
+    "message": "MCTier 房間"
   }
 }

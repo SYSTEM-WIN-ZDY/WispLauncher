@@ -39,6 +39,9 @@ pub struct RoomConfig {
     /// EasyTier peer nodes (used when `use_easytier` is true).
     #[serde(default)]
     pub easytier_nodes: Vec<String>,
+    /// Optional peer invite code for direct IPv6 connection.
+    #[serde(default)]
+    pub direct_code: Option<String>,
 }
 
 /// Decides whether an inbound challenge frame can be answered, and produces
@@ -355,6 +358,7 @@ mod tests {
             entry_mode: "create".to_string(),
             use_easytier: false,
             easytier_nodes: Vec::new(),
+            direct_code: None,
         }
     }
 

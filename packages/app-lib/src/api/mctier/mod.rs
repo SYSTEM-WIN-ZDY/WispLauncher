@@ -13,6 +13,9 @@ mod media;
 mod p2p;
 mod protocol;
 mod session;
+mod strategy;
+
+pub use strategy::{ConnectionStrategy, StrategyInput};
 
 pub use media::{
     FileStatus, IncomingFile, MediaPeer, SignalFrame, drain_signals,
