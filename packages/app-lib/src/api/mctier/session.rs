@@ -71,7 +71,7 @@ fn registration_for_challenge(
         player_name: config.player_name.clone(),
         virtual_ip: config.virtual_ip.clone(),
         lobby_name: config.lobby_name.clone(),
-        lobby_password: config.lobby_password.clone(),
+        lobby_password: config.lobby_password.clone().unwrap_or_default(),
         entry_mode: config.entry_mode.clone(),
         client_version: client_version.to_string(),
         use_domain: false,

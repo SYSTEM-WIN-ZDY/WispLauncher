@@ -31,9 +31,16 @@ pub struct IdentityProof {
 }
 
 /// Generates a fresh P-256 signing key and derives the public identity.
+/// MCTier expects the SPKI DER public key (`to_public_key_der`), not the
+/// compressed SEC1 point, so that the server can parse it with
+/// `VerifyingKey::from_public_key_der`.
 pub(crate) fn generate_identity(signing_key: &SigningKey) -> RoomIdentity {
+    use p256::pkcs8::EncodePublicKey;
     let public = signing_key.verifying_key();
-    let der = public.to_encoded_point(true).as_bytes().to_vec();
+    let der = public
+        .to_public_key_der()
+        .map(|der| der.as_bytes().to_vec())
+        .unwrap_or_else(|_| public.to_encoded_point(false).as_bytes().to_vec());
     RoomIdentity {
         client_id: hex_sha256(&der),
         public_key: base64::engine::general_purpose::STANDARD.encode(der),
@@ -88,10 +95,11 @@ pub(crate) fn sign_registration(
     let identity = generate_identity(signing_key);
     let message = canonical_registration(challenge, lobby_name, virtual_ip);
     let signature: Signature = signing_key.sign(&message);
+    // MCTier verifies with DER-encoded ECDSA signatures.
     Ok(IdentityProof {
         identity,
         challenge_signature: base64::engine::general_purpose::STANDARD
-            .encode(signature.to_bytes()),
+            .encode(signature.to_der().as_bytes()),
     })
 }
 
@@ -122,15 +130,16 @@ mod tests {
         let challenge = &"a".repeat(64);
         let proof =
             sign_registration(&key, challenge, "Lobby", "10.114.0.2").unwrap();
+        use p256::pkcs8::DecodePublicKey;
         let der = base64::engine::general_purpose::STANDARD
             .decode(&proof.identity.public_key)
             .unwrap();
         let verifying =
-            p256::ecdsa::VerifyingKey::from_sec1_bytes(&der).unwrap();
+            p256::ecdsa::VerifyingKey::from_public_key_der(&der).unwrap();
         let signature_bytes = base64::engine::general_purpose::STANDARD
             .decode(&proof.challenge_signature)
             .unwrap();
-        let signature = Signature::from_slice(&signature_bytes).unwrap();
+        let signature = Signature::from_der(&signature_bytes).unwrap();
         let message = canonical_registration(challenge, "Lobby", "10.114.0.2");
         verifying.verify(&message, &signature).unwrap();
     }

@@ -23,11 +23,10 @@ pub enum SignalingEnvelope {
         virtual_ip: String,
         #[serde(rename = "lobbyName")]
         lobby_name: String,
-        #[serde(
-            rename = "lobbyPassword",
-            skip_serializing_if = "Option::is_none"
-        )]
-        lobby_password: Option<String>,
+        /// The server requires a string (empty string for no password); a
+        /// JSON `null` or omitted field is rejected as an invalid registration.
+        #[serde(rename = "lobbyPassword")]
+        lobby_password: String,
         #[serde(rename = "entryMode")]
         entry_mode: String,
         #[serde(rename = "clientVersion")]
@@ -130,7 +129,7 @@ mod tests {
             player_name: "Wisp".to_string(),
             virtual_ip: "10.114.0.2".to_string(),
             lobby_name: "Lobby".to_string(),
-            lobby_password: None,
+            lobby_password: String::new(),
             entry_mode: "create".to_string(),
             client_version: "0.0.1-beta1".to_string(),
             use_domain: false,
