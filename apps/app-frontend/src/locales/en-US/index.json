@@ -16719,9 +16719,6 @@
   "app.ipv6.peer-code": {
     "message": "Other player's invite code"
   },
-  "app.ipv6.player-name": {
-    "message": "Player name"
-  },
   "app.ipv6.status": {
     "message": "Status"
   },

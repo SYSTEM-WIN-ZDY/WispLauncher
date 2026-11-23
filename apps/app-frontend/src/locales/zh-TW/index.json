@@ -10268,9 +10268,6 @@
   "app.ipv6.peer-code": {
     "message": "對方的邀請碼"
   },
-  "app.ipv6.player-name": {
-    "message": "玩家名稱"
-  },
   "app.ipv6.status": {
     "message": "狀態"
   },

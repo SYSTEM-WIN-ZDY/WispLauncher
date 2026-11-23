@@ -44,10 +44,6 @@ const messages = defineMessages({
         id: 'app.ipv6.no-public',
         defaultMessage: 'No public IPv6 detected on this network — invite codes are unavailable.',
     },
-    playerName: {
-        id: 'app.ipv6.player-name',
-        defaultMessage: 'Player name',
-    },
     connect: {
         id: 'app.ipv6.connect',
         defaultMessage: 'Connect with code',
@@ -76,7 +72,6 @@ const messages = defineMessages({
 
 const snapshot = ref<MctierSnapshot | null>(null)
 const busy = ref(false)
-const playerName = ref('')
 const peerCode = ref('')
 
 const connected = computed(() => snapshot.value?.phase === 'connected')
@@ -122,7 +117,7 @@ async function connect() {
     try {
         const config: MctierRoomConfig = {
             serverUrl: '',
-            playerName: playerName.value.trim(),
+            playerName: 'WispPlayer',
             lobbyName: 'ipv6-direct',
             lobbyPassword: null,
             virtualIp: '10.114.0.2',
@@ -174,13 +169,6 @@ onUnmounted(() => stopPolling())
 
         <Card class="!m-0">
             <div class="flex flex-col gap-4">
-                <label class="flex flex-col gap-1">
-                    <span class="text-sm text-[var(--color-text-primary)]">
-                        {{ formatMessage(messages.playerName) }}
-                    </span>
-                    <StyledInput v-model="playerName" />
-                </label>
-
                 <template v-if="snapshot?.publicIpv6 && snapshot?.inviteCode">
                     <label class="flex flex-col gap-1">
                         <span class="text-sm text-[var(--color-text-primary)]">
