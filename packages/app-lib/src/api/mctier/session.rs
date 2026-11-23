@@ -15,6 +15,7 @@ use super::protocol::{PlayerInfo, RoomMessage, SignalingEnvelope};
 
 /// Current phase of a room connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ConnectionPhase {
     Disconnected,
     Connecting,
@@ -44,6 +45,26 @@ pub struct RoomConfig {
     pub direct_code: Option<String>,
 }
 
+/// MCTier's signaling server only accepts virtual IPs in 10.126.126.1-254.
+/// Coerce an out-of-range value into that subnet, deriving the host octet
+/// deterministically from the client id so it stays stable across reconnects.
+fn normalize_virtual_ip(requested: &str, client_id: &str) -> String {
+    let valid = requested
+        .strip_prefix("10.126.126.")
+        .and_then(|host| host.parse::<u8>().ok())
+        .is_some_and(|host| (1..=254).contains(&host));
+    if valid {
+        return requested.to_string();
+    }
+    let seed = client_id
+        .chars()
+        .filter(|ch| ch.is_ascii_hexdigit())
+        .take(2)
+        .collect::<String>();
+    let host = u8::from_str_radix(&seed, 16).unwrap_or(5).clamp(1, 254);
+    format!("10.126.126.{host}")
+}
+
 /// Decides whether an inbound challenge frame can be answered, and produces
 /// the registration frame on success. Pure: no I/O, no global state.
 fn registration_for_challenge(
@@ -64,12 +85,18 @@ fn registration_for_challenge(
         &config.lobby_name,
         &config.virtual_ip,
     )?;
+    let virtual_ip =
+        normalize_virtual_ip(&config.virtual_ip, &proof.identity.client_id);
+    // If normalization changed the IP, re-sign with the normalized value so
+    // the canonical signature matches the frame the server receives.
+    let proof =
+        sign_registration(key, challenge, &config.lobby_name, &virtual_ip)?;
     let frame = SignalingEnvelope::RegisterV3 {
         protocol_version: 3,
         identity_public_key: proof.identity.public_key.clone(),
         challenge_signature: proof.challenge_signature,
         player_name: config.player_name.clone(),
-        virtual_ip: config.virtual_ip.clone(),
+        virtual_ip,
         lobby_name: config.lobby_name.clone(),
         lobby_password: config.lobby_password.clone().unwrap_or_default(),
         entry_mode: config.entry_mode.clone(),
@@ -117,15 +144,30 @@ const MAX_CHAT_ENTRIES: usize = 500;
 /// updates shared state as frames arrive.
 pub struct RoomSession {
     pub(crate) state: Arc<Mutex<RoomSessionState>>,
-    writer: Mutex<
-        async_tungstenite::WebSocketSender<
-            async_tungstenite::tokio::ConnectStream,
+    writer: Arc<
+        Mutex<
+            async_tungstenite::WebSocketSender<
+                async_tungstenite::tokio::ConnectStream,
+            >,
         >,
     >,
     key: SigningKey,
     config: RoomConfig,
     client_version: String,
+    /// Set to true when the session is dropping, to stop the heartbeat task.
+    stop: Arc<std::sync::atomic::AtomicBool>,
 }
+
+impl Drop for RoomSession {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// MCTier's signaling server expects a WebSocket ping every ~15s and drops
+/// idle connections. Send one at half that interval to stay alive.
+const HEARTBEAT_INTERVAL: std::time::Duration =
+    std::time::Duration::from_secs(7);
 
 impl RoomSession {
     /// Connects, performs the v3 challenge handshake, and spawns a reader
@@ -186,14 +228,19 @@ impl RoomSession {
                     guard.phase = ConnectionPhase::Registering;
                     guard.local_identity = Some(identity);
                     drop(guard);
+                    let writer = Arc::new(Mutex::new(writer));
                     let session = Self {
                         state,
-                        writer: Mutex::new(writer),
+                        writer: writer.clone(),
                         key,
                         config,
                         client_version,
+                        stop: Arc::new(std::sync::atomic::AtomicBool::new(
+                            false,
+                        )),
                     };
                     session.spawn_reader(reader);
+                    session.spawn_heartbeat(writer);
                     return Ok(session);
                 }
                 RoomMessage::RegisterError { message } => {
@@ -235,6 +282,40 @@ impl RoomSession {
             let mut guard = state.lock().await;
             if guard.phase != ConnectionPhase::Disconnected {
                 guard.phase = ConnectionPhase::Disconnected;
+            }
+        });
+    }
+
+    /// Keeps the signaling connection alive with periodic pings.
+    fn spawn_heartbeat(
+        &self,
+        writer: Arc<
+            Mutex<
+                async_tungstenite::WebSocketSender<
+                    async_tungstenite::tokio::ConnectStream,
+                >,
+            >,
+        >,
+    ) {
+        let stop = self.stop.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(HEARTBEAT_INTERVAL);
+            interval.tick().await; // first tick is immediate; skip it
+            loop {
+                interval.tick().await;
+                if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
+                let mut guard = writer.lock().await;
+                if guard
+                    .send(async_tungstenite::tungstenite::Message::Text(
+                        "{\"type\":\"ping\"}".into(),
+                    ))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
             }
         });
     }
@@ -353,6 +434,22 @@ async fn apply_server_message(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normalizes_out_of_range_virtual_ip() {
+        let normalized = normalize_virtual_ip("10.114.0.2", "a1b2c3");
+        assert!(normalized.starts_with("10.126.126."));
+        let host: u8 = normalized.rsplit('.').next().unwrap().parse().unwrap();
+        assert!((1..=254).contains(&host));
+    }
+
+    #[test]
+    fn keeps_valid_virtual_ip() {
+        assert_eq!(
+            normalize_virtual_ip("10.126.126.42", "a1b2c3"),
+            "10.126.126.42"
+        );
+    }
 
     fn config() -> RoomConfig {
         RoomConfig {

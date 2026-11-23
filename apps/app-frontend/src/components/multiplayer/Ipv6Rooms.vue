@@ -112,11 +112,6 @@ function stopPolling() {
 }
 
 async function connect() {
-    console.log('[IPv6] connect clicked', {
-        busy: busy.value,
-        connected: connected.value,
-        code: peerCode.value.trim().slice(0, 12),
-    })
     if (busy.value || connected.value || !peerCode.value.trim()) return
     busy.value = true
     try {
@@ -125,7 +120,7 @@ async function connect() {
             playerName: 'WispPlayer',
             lobbyName: 'ipv6-direct',
             lobbyPassword: null,
-            virtualIp: '10.114.0.2',
+            virtualIp: '10.126.126.5',
             entryMode: 'join',
             useEasytier: false,
             easytierNodes: [],

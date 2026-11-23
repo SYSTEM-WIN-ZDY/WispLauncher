@@ -208,7 +208,7 @@ const serverUrl = ref('wss://mctier.pmhs.top/signaling')
 const playerName = ref('')
 const lobbyName = ref('')
 const lobbyPassword = ref('')
-const virtualIp = ref('10.114.0.2')
+const virtualIp = ref('10.126.126.5')
 const useEasytier = ref(true)
 const easytierNodes = ref('tcp://public.easytier.cn:11010')
 
@@ -277,11 +277,6 @@ function acceptConsent() {
 }
 
 async function connect() {
-    console.log('[MCTier] connect clicked', {
-        consent: consentAccepted.value,
-        busy: busy.value,
-        connected: connected.value,
-    })
     if (!consentAccepted.value) {
         consentModal.value?.show()
         return
@@ -376,8 +371,12 @@ onUnmounted(() => {
             <h2 class="m-0 text-xl font-semibold text-[var(--color-text-primary)]">
                 {{ formatMessage(messages.title) }}
             </h2>
-            <div class="flex flex-col items-end gap-0.5">
-                <span class="text-sm text-[var(--color-text-tertiary)]">
+            <div class="flex items-center gap-3">
+                <span class="flex items-center gap-1.5 text-sm text-[var(--color-text-tertiary)]">
+                    <span
+                        class="inline-block size-2 rounded-full"
+                        :class="connected ? 'bg-green' : 'bg-[var(--color-text-tertiary)]'"
+                    />
                     {{ statusLabel }}
                 </span>
                 <span v-if="transportLabel" class="text-xs text-[var(--color-text-tertiary)]">
@@ -393,233 +392,246 @@ onUnmounted(() => {
             </Button>
         </Admonition>
 
-        <Card v-if="!connected" class="!m-0">
-            <div class="flex flex-col gap-4">
-                <h3 class="m-0 text-base font-semibold text-[var(--color-text-primary)]">
-                    {{ formatMessage(messages.joinTitle) }}
-                </h3>
-                <label class="flex flex-col gap-1">
-                    <span class="text-sm text-[var(--color-text-primary)]">
-                        {{ formatMessage(messages.serverUrl) }}
-                    </span>
-                    <StyledInput v-model="serverUrl" />
-                </label>
-                <div class="flex gap-4">
-                    <label class="flex flex-1 flex-col gap-1">
-                        <span class="text-sm text-[var(--color-text-primary)]">
-                            {{ formatMessage(messages.playerName) }}
-                        </span>
-                        <StyledInput v-model="playerName" />
-                    </label>
-                    <label class="flex flex-1 flex-col gap-1">
-                        <span class="text-sm text-[var(--color-text-primary)]">
-                            {{ formatMessage(messages.lobbyName) }}
-                        </span>
-                        <StyledInput v-model="lobbyName" />
-                    </label>
-                </div>
-                <div class="flex gap-4">
-                    <label class="flex flex-1 flex-col gap-1">
-                        <span class="text-sm text-[var(--color-text-primary)]">
-                            {{ formatMessage(messages.lobbyPassword) }}
-                        </span>
-                        <StyledInput v-model="lobbyPassword" type="password" />
-                    </label>
-                    <label class="flex flex-1 flex-col gap-1">
-                        <span class="text-sm text-[var(--color-text-primary)]">
-                            {{ formatMessage(messages.virtualIp) }}
-                        </span>
-                        <StyledInput v-model="virtualIp" />
-                    </label>
-                </div>
-                <div class="flex flex-col gap-1">
-                    <label class="flex items-center gap-2">
-                        <Toggle id="mctier-use-easytier" v-model="useEasytier" />
-                        <span class="text-sm text-[var(--color-text-primary)]">
-                            {{ formatMessage(messages.useEasytier) }}
-                        </span>
-                    </label>
-                    <p class="m-0 text-xs text-[var(--color-text-tertiary)]">
-                        {{ formatMessage(messages.useEasytierDesc) }}
-                    </p>
-                </div>
-                <label v-if="useEasytier" class="flex flex-col gap-1">
-                    <span class="text-sm text-[var(--color-text-primary)]">
-                        {{ formatMessage(messages.easytierNodes) }}
-                    </span>
-                    <StyledInput v-model="easytierNodes" multiline :rows="3" />
-                </label>
-                <p v-if="snapshot?.easytierIp" class="m-0 text-sm text-[var(--color-text-primary)]">
-                    {{ formatMessage(messages.virtualIpLabel) }}:
-                    {{ snapshot.easytierIp }}
-                </p>
-
-                <p v-if="strategyText" class="m-0 text-xs text-[var(--color-text-tertiary)]">
-                    {{ formatMessage(messages.strategyLabel) }}: {{ strategyText }}
-                </p>
-
-                <div class="flex justify-end gap-2">
-                    <Button type="outlined" :disabled="downloadBusy" @click="download">
-                        <DownloadIcon />
-                        {{ formatMessage(messages.downloadEasytier) }}
-                    </Button>
-                    <Button type="colored" color="brand" :disabled="busy" @click="connect">
-                        {{ formatMessage(messages.connect) }}
-                    </Button>
-                </div>
-            </div>
-        </Card>
-
         <Admonition v-if="combinedError" type="error">
             {{ formatMessage(messages.mediaError) }}: {{ combinedError }}
         </Admonition>
 
-        <Card v-if="connected" class="!m-0">
-            <div class="flex flex-col gap-3">
-                <h3 class="m-0 text-base font-semibold text-[var(--color-text-primary)]">
-                    {{ formatMessage(messages.voiceTitle) }}
-                </h3>
-                <div class="flex flex-wrap gap-2">
-                    <Button
-                        v-if="!media.voiceEnabled.value"
-                        type="outlined"
-                        @click="media.enableVoice()"
-                    >
-                        <MicrophoneIcon />
-                        {{ formatMessage(messages.enableVoice) }}
-                    </Button>
-                    <Button v-else type="outlined" @click="media.disableVoice()">
-                        <StopCircleIcon />
-                        {{ formatMessage(messages.disableVoice) }}
-                    </Button>
-                    <Button
-                        v-if="!media.screenEnabled.value"
-                        type="outlined"
-                        @click="media.enableScreen()"
-                    >
-                        <MonitorIcon />
-                        {{ formatMessage(messages.enableScreen) }}
-                    </Button>
-                    <Button v-else type="outlined" @click="media.disableScreen()">
-                        <StopCircleIcon />
-                        {{ formatMessage(messages.disableScreen) }}
-                    </Button>
-                </div>
-                <div v-if="media.mediaPeers.value.length" class="flex flex-col gap-1">
-                    <div
-                        v-for="peer in media.mediaPeers.value"
-                        :key="peer.playerId"
-                        class="flex items-center gap-2 text-sm text-[var(--color-text-tertiary)]"
-                    >
-                        <span>{{ peer.playerId }}</span>
-                        <span v-if="peer.voice">🎤</span>
-                        <span v-if="peer.screen">🖥️</span>
+        <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <!-- Left column: connection + media + files -->
+            <div class="flex flex-col gap-4">
+                <Card v-if="!connected" class="!m-0">
+                    <div class="flex flex-col gap-4">
+                        <h3 class="m-0 text-base font-semibold text-[var(--color-text-primary)]">
+                            {{ formatMessage(messages.joinTitle) }}
+                        </h3>
+                        <label class="flex flex-col gap-1">
+                            <span class="text-sm text-[var(--color-text-primary)]">
+                                {{ formatMessage(messages.serverUrl) }}
+                            </span>
+                            <StyledInput v-model="serverUrl" />
+                        </label>
+                        <div class="grid grid-cols-2 gap-3">
+                            <label class="flex flex-col gap-1">
+                                <span class="text-sm text-[var(--color-text-primary)]">
+                                    {{ formatMessage(messages.playerName) }}
+                                </span>
+                                <StyledInput v-model="playerName" />
+                            </label>
+                            <label class="flex flex-col gap-1">
+                                <span class="text-sm text-[var(--color-text-primary)]">
+                                    {{ formatMessage(messages.lobbyName) }}
+                                </span>
+                                <StyledInput v-model="lobbyName" />
+                            </label>
+                        </div>
+                        <div class="grid grid-cols-2 gap-3">
+                            <label class="flex flex-col gap-1">
+                                <span class="text-sm text-[var(--color-text-primary)]">
+                                    {{ formatMessage(messages.lobbyPassword) }}
+                                </span>
+                                <StyledInput v-model="lobbyPassword" type="password" />
+                            </label>
+                            <label class="flex flex-col gap-1">
+                                <span class="text-sm text-[var(--color-text-primary)]">
+                                    {{ formatMessage(messages.virtualIp) }}
+                                </span>
+                                <StyledInput v-model="virtualIp" />
+                            </label>
+                        </div>
+                        <div class="flex flex-col gap-1">
+                            <label class="flex items-center gap-2">
+                                <Toggle id="mctier-use-easytier" v-model="useEasytier" />
+                                <span class="text-sm text-[var(--color-text-primary)]">
+                                    {{ formatMessage(messages.useEasytier) }}
+                                </span>
+                            </label>
+                        </div>
+                        <label v-if="useEasytier" class="flex flex-col gap-1">
+                            <span class="text-sm text-[var(--color-text-primary)]">
+                                {{ formatMessage(messages.easytierNodes) }}
+                            </span>
+                            <StyledInput v-model="easytierNodes" multiline :rows="2" />
+                        </label>
+                        <div v-if="strategyText" class="flex flex-col gap-0.5">
+                            <span class="text-xs text-[var(--color-text-tertiary)]">
+                                {{ formatMessage(messages.strategyLabel) }}: {{ strategyText }}
+                            </span>
+                            <span
+                                v-if="snapshot?.easytierIp"
+                                class="text-xs text-[var(--color-text-tertiary)]"
+                            >
+                                {{ formatMessage(messages.virtualIpLabel) }}:
+                                {{ snapshot.easytierIp }}
+                            </span>
+                        </div>
+                        <div class="flex flex-wrap justify-end gap-2">
+                            <Button type="outlined" :disabled="downloadBusy" @click="download">
+                                <DownloadIcon />
+                                {{ formatMessage(messages.downloadEasytier) }}
+                            </Button>
+                            <Button type="colored" color="brand" :disabled="busy" @click="connect">
+                                {{ formatMessage(messages.connect) }}
+                            </Button>
+                        </div>
+                    </div>
+                </Card>
+
+                <Card v-if="connected" class="!m-0">
+                    <div class="flex flex-col gap-3">
+                        <div class="flex items-center justify-between gap-2">
+                            <h3
+                                class="m-0 text-base font-semibold text-[var(--color-text-primary)]"
+                            >
+                                {{ formatMessage(messages.voiceTitle) }}
+                            </h3>
+                            <Button type="outlined" :disabled="busy" @click="disconnect">
+                                {{ formatMessage(messages.disconnect) }}
+                            </Button>
+                        </div>
+                        <div class="flex flex-wrap gap-2">
+                            <Button
+                                v-if="!media.voiceEnabled.value"
+                                type="outlined"
+                                @click="media.enableVoice()"
+                            >
+                                <MicrophoneIcon />
+                                {{ formatMessage(messages.enableVoice) }}
+                            </Button>
+                            <Button v-else type="outlined" @click="media.disableVoice()">
+                                <StopCircleIcon />
+                                {{ formatMessage(messages.disableVoice) }}
+                            </Button>
+                            <Button
+                                v-if="!media.screenEnabled.value"
+                                type="outlined"
+                                @click="media.enableScreen()"
+                            >
+                                <MonitorIcon />
+                                {{ formatMessage(messages.enableScreen) }}
+                            </Button>
+                            <Button v-else type="outlined" @click="media.disableScreen()">
+                                <StopCircleIcon />
+                                {{ formatMessage(messages.disableScreen) }}
+                            </Button>
+                        </div>
+                        <div v-if="media.mediaPeers.value.length" class="flex flex-col gap-1">
+                            <div
+                                v-for="peer in media.mediaPeers.value"
+                                :key="peer.playerId"
+                                class="flex items-center gap-2 text-sm text-[var(--color-text-tertiary)]"
+                            >
+                                <span>{{ peer.playerId }}</span>
+                                <span v-if="peer.voice">🎤</span>
+                                <span v-if="peer.screen">🖥️</span>
+                            </div>
+                        </div>
+                    </div>
+                </Card>
+
+                <Card v-if="connected" class="!m-0">
+                    <div class="flex flex-col gap-3">
+                        <h3 class="m-0 text-base font-semibold text-[var(--color-text-primary)]">
+                            {{ formatMessage(messages.filesTitle) }}
+                        </h3>
+                        <div class="flex items-center gap-2">
+                            <Button
+                                type="outlined"
+                                :disabled="files.sending.value"
+                                @click="fileInput?.click()"
+                            >
+                                <UploadIcon />
+                                {{ formatMessage(messages.sendFile) }}
+                            </Button>
+                            <input
+                                ref="fileInput"
+                                type="file"
+                                class="hidden"
+                                @change="onFileSelected"
+                            />
+                        </div>
+                        <p
+                            v-if="!files.incoming.value.length"
+                            class="m-0 text-sm text-[var(--color-text-tertiary)]"
+                        >
+                            {{ formatMessage(messages.noFiles) }}
+                        </p>
+                        <div
+                            v-for="file in files.incoming.value"
+                            :key="file.id"
+                            class="flex items-center gap-2 text-sm text-[var(--color-text-primary)]"
+                        >
+                            <FileIcon class="h-4 w-4" />
+                            <span class="flex-1">{{ file.name }}</span>
+                            <span class="text-[var(--color-text-tertiary)]">
+                                {{ file.received }}/{{ file.chunks }}
+                            </span>
+                            <Button
+                                v-if="file.status === 'offered'"
+                                type="quiet"
+                                @click="files.accept(file.id)"
+                            >
+                                {{ formatMessage(messages.accept) }}
+                            </Button>
+                            <Button
+                                v-if="file.status === 'offered'"
+                                type="quiet"
+                                @click="files.decline(file.id)"
+                            >
+                                {{ formatMessage(messages.decline) }}
+                            </Button>
+                            <Button
+                                v-if="file.status === 'complete'"
+                                type="quiet"
+                                @click="files.save(file.id, file.name)"
+                            >
+                                {{ formatMessage(messages.save) }}
+                            </Button>
+                        </div>
+                    </div>
+                </Card>
+            </div>
+
+            <!-- Right column: chat (fills height) -->
+            <Card class="!m-0">
+                <div class="flex h-full flex-col gap-3">
+                    <h3 class="m-0 text-base font-semibold text-[var(--color-text-primary)]">
+                        {{ formatMessage(messages.chatTitle) }}
+                    </h3>
+                    <div class="flex min-h-64 flex-1 flex-col gap-2 overflow-y-auto">
+                        <p
+                            v-if="!snapshot?.chat?.length"
+                            class="m-0 text-sm text-[var(--color-text-tertiary)]"
+                        >
+                            {{ formatMessage(messages.emptyChat) }}
+                        </p>
+                        <div
+                            v-for="(entry, index) in snapshot?.chat ?? []"
+                            :key="`${entry.timestamp}-${index}`"
+                            class="text-sm text-[var(--color-text-primary)]"
+                        >
+                            <strong>{{ entry.playerName || entry.from }}:</strong>
+                            {{ entry.content }}
+                        </div>
+                    </div>
+                    <div class="flex gap-2">
+                        <StyledInput
+                            v-model="chatDraft"
+                            :placeholder="formatMessage(messages.chatPlaceholder)"
+                            @keydown.enter="sendChat"
+                        />
+                        <Button
+                            type="colored"
+                            color="brand"
+                            :disabled="!connected || !chatDraft.trim()"
+                            @click="sendChat"
+                        >
+                            <SendIcon />
+                            {{ formatMessage(messages.send) }}
+                        </Button>
                     </div>
                 </div>
-            </div>
-        </Card>
-
-        <Card v-if="connected" class="!m-0">
-            <div class="flex flex-col gap-3">
-                <h3 class="m-0 text-base font-semibold text-[var(--color-text-primary)]">
-                    {{ formatMessage(messages.filesTitle) }}
-                </h3>
-                <div class="flex items-center gap-2">
-                    <Button
-                        type="outlined"
-                        :disabled="files.sending.value"
-                        @click="fileInput?.click()"
-                    >
-                        <UploadIcon />
-                        {{ formatMessage(messages.sendFile) }}
-                    </Button>
-                    <input ref="fileInput" type="file" class="hidden" @change="onFileSelected" />
-                </div>
-                <p
-                    v-if="!files.incoming.value.length"
-                    class="m-0 text-sm text-[var(--color-text-tertiary)]"
-                >
-                    {{ formatMessage(messages.noFiles) }}
-                </p>
-                <div
-                    v-for="file in files.incoming.value"
-                    :key="file.id"
-                    class="flex items-center gap-2 text-sm text-[var(--color-text-primary)]"
-                >
-                    <FileIcon class="h-4 w-4" />
-                    <span class="flex-1">{{ file.name }}</span>
-                    <span class="text-[var(--color-text-tertiary)]">
-                        {{ file.received }}/{{ file.chunks }}
-                    </span>
-                    <Button
-                        v-if="file.status === 'offered'"
-                        type="quiet"
-                        @click="files.accept(file.id)"
-                    >
-                        {{ formatMessage(messages.accept) }}
-                    </Button>
-                    <Button
-                        v-if="file.status === 'offered'"
-                        type="quiet"
-                        @click="files.decline(file.id)"
-                    >
-                        {{ formatMessage(messages.decline) }}
-                    </Button>
-                    <Button
-                        v-if="file.status === 'complete'"
-                        type="quiet"
-                        @click="files.save(file.id, file.name)"
-                    >
-                        {{ formatMessage(messages.save) }}
-                    </Button>
-                </div>
-            </div>
-        </Card>
-
-        <Card class="!m-0">
-            <div class="flex flex-col gap-3">
-                <h3 class="m-0 text-base font-semibold text-[var(--color-text-primary)]">
-                    {{ formatMessage(messages.chatTitle) }}
-                </h3>
-                <div class="flex h-64 flex-col gap-2 overflow-y-auto">
-                    <p
-                        v-if="!snapshot?.chat?.length"
-                        class="m-0 text-sm text-[var(--color-text-tertiary)]"
-                    >
-                        {{ formatMessage(messages.emptyChat) }}
-                    </p>
-                    <div
-                        v-for="(entry, index) in snapshot?.chat ?? []"
-                        :key="`${entry.timestamp}-${index}`"
-                        class="text-sm text-[var(--color-text-primary)]"
-                    >
-                        <strong>{{ entry.playerName || entry.from }}:</strong>
-                        {{ entry.content }}
-                    </div>
-                </div>
-                <div class="flex gap-2">
-                    <StyledInput
-                        v-model="chatDraft"
-                        :placeholder="formatMessage(messages.chatPlaceholder)"
-                        @keydown.enter="sendChat"
-                    />
-                    <Button
-                        type="colored"
-                        color="brand"
-                        :disabled="!connected || !chatDraft.trim()"
-                        @click="sendChat"
-                    >
-                        <SendIcon />
-                        {{ formatMessage(messages.send) }}
-                    </Button>
-                </div>
-                <div v-if="connected" class="flex justify-end">
-                    <Button type="outlined" :disabled="busy" @click="disconnect">
-                        {{ formatMessage(messages.disconnect) }}
-                    </Button>
-                </div>
-            </div>
-        </Card>
+            </Card>
+        </div>
 
         <MctierConsentModal ref="consentModal" @accepted="acceptConsent" />
     </div>
