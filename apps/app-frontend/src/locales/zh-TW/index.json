@@ -10252,5 +10252,44 @@
   },
   "app.multiplayer.provider.mctier": {
     "message": "MCTier 房間"
+  },
+  "app.ipv6.connect": {
+    "message": "用邀請碼連線"
+  },
+  "app.ipv6.disconnect": {
+    "message": "中斷連線"
+  },
+  "app.ipv6.my-code": {
+    "message": "你的邀請碼（傳送給對方）"
+  },
+  "app.ipv6.no-public": {
+    "message": "目前網路未偵測到公網 IPv6 —— 無法使用邀請碼。"
+  },
+  "app.ipv6.peer-code": {
+    "message": "對方的邀請碼"
+  },
+  "app.ipv6.player-name": {
+    "message": "玩家名稱"
+  },
+  "app.ipv6.status": {
+    "message": "狀態"
+  },
+  "app.ipv6.status-connected": {
+    "message": "已連線"
+  },
+  "app.ipv6.status-connecting": {
+    "message": "連線中"
+  },
+  "app.ipv6.status-disconnected": {
+    "message": "未連線"
+  },
+  "app.ipv6.title": {
+    "message": "IPv6 直連"
+  },
+  "app.ipv6.wisp-only": {
+    "message": "目前僅 WispLauncher 可用 —— 雙方都需使用 WispLauncher 才能以此方式連線。"
+  },
+  "app.multiplayer.provider.ipv6": {
+    "message": "IPv6 直連"
   }
 }

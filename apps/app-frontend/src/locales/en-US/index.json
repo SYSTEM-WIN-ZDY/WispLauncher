@@ -16703,5 +16703,44 @@
   },
   "app.multiplayer.provider.mctier": {
     "message": "MCTier rooms"
+  },
+  "app.ipv6.connect": {
+    "message": "Connect with code"
+  },
+  "app.ipv6.disconnect": {
+    "message": "Disconnect"
+  },
+  "app.ipv6.my-code": {
+    "message": "Your invite code (send to the other player)"
+  },
+  "app.ipv6.no-public": {
+    "message": "No public IPv6 detected on this network — invite codes are unavailable."
+  },
+  "app.ipv6.peer-code": {
+    "message": "Other player's invite code"
+  },
+  "app.ipv6.player-name": {
+    "message": "Player name"
+  },
+  "app.ipv6.status": {
+    "message": "Status"
+  },
+  "app.ipv6.status-connected": {
+    "message": "Connected"
+  },
+  "app.ipv6.status-connecting": {
+    "message": "Connecting"
+  },
+  "app.ipv6.status-disconnected": {
+    "message": "Disconnected"
+  },
+  "app.ipv6.title": {
+    "message": "IPv6 direct connect"
+  },
+  "app.ipv6.wisp-only": {
+    "message": "Currently only available in WispLauncher — both players must use WispLauncher to connect this way."
+  },
+  "app.multiplayer.provider.ipv6": {
+    "message": "IPv6"
   }
 }

@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core'
 
 import type { TerracottaState } from '@/helpers/terracotta'
 
-export type MultiplayerProvider = 'terracotta' | 'hongshi' | 'mctier'
+export type MultiplayerProvider = 'terracotta' | 'hongshi' | 'mctier' | 'ipv6'
 export type HongshiStatus =
     | 'unsupported'
     | 'idle'
@@ -76,6 +76,7 @@ export interface MultiplayerState {
 export function storedMultiplayerProvider(value: string | null): MultiplayerProvider {
     if (value === 'hongshi') return 'hongshi'
     if (value === 'mctier') return 'mctier'
+    if (value === 'ipv6') return 'ipv6'
     return 'terracotta'
 }
 

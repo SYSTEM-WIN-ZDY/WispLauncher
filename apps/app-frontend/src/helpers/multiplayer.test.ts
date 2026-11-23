@@ -32,6 +32,7 @@ test('defaults the provider preference to Terracotta', () => {
     assert.equal(storedMultiplayerProvider('invalid'), 'terracotta')
     assert.equal(storedMultiplayerProvider('hongshi'), 'hongshi')
     assert.equal(storedMultiplayerProvider('mctier'), 'mctier')
+    assert.equal(storedMultiplayerProvider('ipv6'), 'ipv6')
 })
 
 test('accepts only complete ports in the Minecraft port range', () => {

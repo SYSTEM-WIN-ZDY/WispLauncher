@@ -33,7 +33,9 @@ import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 
 import hongshiIcon from '@/assets/multiplayer/hongshi.png'
+import mctierIcon from '@/assets/multiplayer/mctier.png'
 import terracottaIcon from '@/assets/multiplayer/terracotta.png'
+import Ipv6Rooms from '@/components/multiplayer/Ipv6Rooms.vue'
 import MctierRooms from '@/components/multiplayer/MctierRooms.vue'
 import { useMultiplayerSession } from '@/composables/useMultiplayerSession'
 import { hongshiErrorMessage } from '@/helpers/hongshi-messages'
@@ -50,11 +52,11 @@ import {
     type TerracottaStatus,
 } from '@/helpers/terracotta'
 
-// Inline icon for the MCTier provider (no bundled asset).
-const mctierIcon =
+// Inline icon for the IPv6 provider (no bundled asset).
+const ipv6Icon =
     'data:image/svg+xml,' +
     encodeURIComponent(
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#43b581" stroke-width="2"><path d="M12 2 3 7v10l9 5 9-5V7z"/><circle cx="12" cy="12" r="3"/><path d="M12 2v7M3 7l7 3M21 7l-7 3"/></svg>',
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#4aa3df" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/></svg>',
     )
 
 const { formatMessage } = useVIntl()
@@ -299,6 +301,10 @@ const messages = defineMessages({
         id: 'app.multiplayer.provider.mctier',
         defaultMessage: 'MCTier rooms',
     },
+    ipv6Provider: {
+        id: 'app.multiplayer.provider.ipv6',
+        defaultMessage: 'IPv6',
+    },
     hongshiUnsupported: {
         id: 'app.multiplayer.hongshi.unsupported',
         defaultMessage:
@@ -468,6 +474,12 @@ const providerOptions = computed(() => [
         id: 'mctier' as const,
         label: messages.mctierProvider,
         image: mctierIcon,
+        disabled: false,
+    },
+    {
+        id: 'ipv6' as const,
+        label: messages.ipv6Provider,
+        image: ipv6Icon,
         disabled: false,
     },
 ])
@@ -1397,6 +1409,10 @@ function submitJoin() {
 
         <template v-else-if="selectedProvider === 'mctier'">
             <MctierRooms />
+        </template>
+
+        <template v-else-if="selectedProvider === 'ipv6'">
+            <Ipv6Rooms />
         </template>
     </div>
 </template>

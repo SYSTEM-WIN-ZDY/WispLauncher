@@ -17070,5 +17070,44 @@
   },
   "app.multiplayer.provider.mctier": {
     "message": "MCTier 房间"
+  },
+  "app.ipv6.connect": {
+    "message": "用邀请码连接"
+  },
+  "app.ipv6.disconnect": {
+    "message": "断开连接"
+  },
+  "app.ipv6.my-code": {
+    "message": "你的邀请码（发送给对方）"
+  },
+  "app.ipv6.no-public": {
+    "message": "当前网络未检测到公网 IPv6 —— 无法使用邀请码。"
+  },
+  "app.ipv6.peer-code": {
+    "message": "对方的邀请码"
+  },
+  "app.ipv6.player-name": {
+    "message": "玩家名称"
+  },
+  "app.ipv6.status": {
+    "message": "状态"
+  },
+  "app.ipv6.status-connected": {
+    "message": "已连接"
+  },
+  "app.ipv6.status-connecting": {
+    "message": "连接中"
+  },
+  "app.ipv6.status-disconnected": {
+    "message": "未连接"
+  },
+  "app.ipv6.title": {
+    "message": "IPv6 直连"
+  },
+  "app.ipv6.wisp-only": {
+    "message": "目前仅 WispLauncher 可用 —— 双方都需使用 WispLauncher 才能以此方式连接。"
+  },
+  "app.multiplayer.provider.ipv6": {
+    "message": "IPv6 直连"
   }
 }
