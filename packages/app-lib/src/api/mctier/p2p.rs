@@ -260,14 +260,18 @@ impl P2pTransport {
     /// records peer addresses. `on_chat` receives `(player_id, player_name,
     /// content, timestamp)` for inbound chat datagrams.
     pub async fn start(
-        port: u16,
+        _port: u16,
         local_id: String,
         local_name: String,
         on_chat: Option<Arc<dyn Fn(String, String, String, i64) + Send + Sync>>,
         on_message: Option<Arc<dyn Fn(PeerMessage) + Send + Sync>>,
     ) -> eyre::Result<Self> {
+        // Bind an ephemeral port instead of a fixed one: a stale/failed
+        // session may still hold 11011, and a fixed port makes reconnecting
+        // fragile. The real port is carried in every discovery frame and is
+        // what peers actually reply to.
         let bind_v4 =
-            SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port));
+            SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0));
         let socket_v4 = UdpSocket::bind(bind_v4).await?;
         socket_v4.set_broadcast(true)?;
         let actual_port = socket_v4.local_addr()?.port();
@@ -571,7 +575,6 @@ impl P2pTransport {
     }
 
     /// The UDP port actually bound (useful with ephemeral port 0).
-    #[cfg(test)]
     pub fn local_port(&self) -> u16 {
         self.port
     }

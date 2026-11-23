@@ -305,6 +305,12 @@ async fn apply_server_message(
             guard.last_error = message;
             guard.phase = ConnectionPhase::Disconnected;
         }
+        RoomMessage::VersionTooOld { message } => {
+            guard.last_error = message.or_else(|| {
+                Some("signaling server rejected this client version".into())
+            });
+            guard.phase = ConnectionPhase::Disconnected;
+        }
         RoomMessage::PlayersList { players } => {
             guard.players = players;
         }

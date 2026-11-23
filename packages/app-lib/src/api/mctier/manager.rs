@@ -9,6 +9,12 @@ use std::sync::Arc;
 
 use tokio::sync::Mutex;
 
+/// Version string advertised to the MCTier v3 signaling server. The server
+/// enforces a minimum client version (3.8.0); Wisp's own version is unrelated
+/// to MCTier's protocol compatibility, so we declare a supported protocol
+/// version instead of our launcher version.
+const MCTIER_PROTOCOL_CLIENT_VERSION: &str = "3.10.0";
+
 use super::identity::RoomIdentity;
 use super::p2p::{
     P2pTransport, TransportKind, TransportSelection, auto_select,
@@ -56,10 +62,15 @@ pub struct RoomSnapshot {
 pub async fn snapshot() -> RoomSnapshot {
     let state = STATE.lock().await;
     let selection = SELECTION.lock().await.clone();
-    let p2p_peers = match P2P.lock().await.as_ref() {
-        Some(transport) => transport.peer_count().await,
-        None => 0,
+    let p2p_guard = P2P.lock().await;
+    let (p2p_peers, listen_port) = match p2p_guard.as_ref() {
+        Some(transport) => {
+            (transport.peer_count().await, transport.local_port())
+        }
+        None => (0, super::p2p::P2P_PORT),
     };
+    drop(p2p_guard);
+    let public = super::ipv6::public_ipv6_endpoint(listen_port);
     RoomSnapshot {
         phase: state.phase,
         players: state.players.clone(),
@@ -75,10 +86,8 @@ pub async fn snapshot() -> RoomSnapshot {
             .await
             .as_ref()
             .map(|selection| selection.strategy),
-        public_ipv6: super::ipv6::public_ipv6_endpoint(super::p2p::P2P_PORT)
-            .map(|endpoint| endpoint.to_string()),
-        invite_code: super::ipv6::public_ipv6_endpoint(super::p2p::P2P_PORT)
-            .map(|endpoint| super::ipv6::create_invite_code(&endpoint)),
+        public_ipv6: public.as_ref().map(|endpoint| endpoint.to_string()),
+        invite_code: public.as_ref().map(super::ipv6::create_invite_code),
     }
 }
 
@@ -91,8 +100,9 @@ const P2P_DISCOVERY_WINDOW: std::time::Duration =
 /// periodic discovery task keeps finding newly joined peers.
 pub async fn connect(
     config: RoomConfig,
-    client_version: String,
+    _client_version: String,
 ) -> eyre::Result<()> {
+    tracing::info!(?config, "mctier connect: start");
     disconnect().await;
 
     let key = p256::ecdsa::SigningKey::random(&mut rand::rngs::OsRng);
@@ -150,8 +160,15 @@ pub async fn connect(
         }
     }
 
+    tracing::info!(
+        easytier_ok,
+        public_ipv6,
+        "mctier connect:EasyTier/IPv6 probed"
+    );
+
     // 4. Probe central reachability (cheap TCP connect).
     let central_reachable = probe_central(&config.server_url).await;
+    tracing::info!(central_reachable, "mctier connect: central probed");
 
     // 5. Choose the high-level strategy.
     let strategy_input = super::strategy::StrategyInput {
@@ -161,6 +178,7 @@ pub async fn connect(
         central_reachable,
     };
     let strategy = super::strategy::choose(&strategy_input);
+    tracing::info!(?strategy, "mctier connect: strategy chosen");
 
     // 6. Start the P2P transport (used by all strategies except Central).
     let chat_state = STATE.clone();
@@ -192,6 +210,10 @@ pub async fn connect(
         })),
     )
     .await?;
+    tracing::info!(
+        port = p2p.local_port(),
+        "mctier connect: P2P transport started"
+    );
 
     // When a direct code was supplied, dial that peer immediately so it appears
     // in the discovered peer set (and direct chat/media can follow).
@@ -222,13 +244,17 @@ pub async fn connect(
         TransportKind::Central => {
             drop(p2p);
             crate::easytier::stop_network().await;
-            let session =
-                RoomSession::connect(config, client_version, STATE.clone())
-                    .await?;
+            let session = RoomSession::connect(
+                config,
+                MCTIER_PROTOCOL_CLIENT_VERSION.to_string(),
+                STATE.clone(),
+            )
+            .await?;
             *SESSION.lock().await = Some(session);
         }
     }
 
+    tracing::info!(?selection, "mctier connect: finished OK");
     *SELECTION.lock().await = Some(selection);
     Ok(())
 }
