@@ -277,6 +277,11 @@ function acceptConsent() {
 }
 
 async function connect() {
+    console.log('[MCTier] connect clicked', {
+        consent: consentAccepted.value,
+        busy: busy.value,
+        connected: connected.value,
+    })
     if (!consentAccepted.value) {
         consentModal.value?.show()
         return

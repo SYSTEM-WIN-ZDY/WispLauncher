@@ -112,6 +112,11 @@ function stopPolling() {
 }
 
 async function connect() {
+    console.log('[IPv6] connect clicked', {
+        busy: busy.value,
+        connected: connected.value,
+        code: peerCode.value.trim().slice(0, 12),
+    })
     if (busy.value || connected.value || !peerCode.value.trim()) return
     busy.value = true
     try {

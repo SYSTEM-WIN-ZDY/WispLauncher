@@ -80,27 +80,27 @@ export interface IncomingFile {
 }
 
 export async function getMctierState(): Promise<MctierSnapshot> {
-    return await invoke<MctierSnapshot>('plugin:mctier|get_state')
+    return await invoke<MctierSnapshot>('plugin:mctier|mctier_get_state')
 }
 
 export async function connectMctier(config: MctierRoomConfig): Promise<void> {
-    await invoke('plugin:mctier|connect', { config })
+    await invoke('plugin:mctier|mctier_connect', { config })
 }
 
 export async function disconnectMctier(): Promise<void> {
-    await invoke('plugin:mctier|disconnect')
+    await invoke('plugin:mctier|mctier_disconnect')
 }
 
 export async function requestMctierPlayers(): Promise<void> {
-    await invoke('plugin:mctier|request_players')
+    await invoke('plugin:mctier|mctier_request_players')
 }
 
 export async function sendMctierChat(content: string): Promise<void> {
-    await invoke('plugin:mctier|send_chat', { content })
+    await invoke('plugin:mctier|mctier_send_chat', { content })
 }
 
 export async function getEasytierState(): Promise<EasytierState> {
-    return await invoke<EasytierState>('plugin:mctier|get_easytier_state')
+    return await invoke<EasytierState>('plugin:mctier|mctier_get_easytier_state')
 }
 
 export async function startEasytier(
@@ -108,7 +108,7 @@ export async function startEasytier(
     networkSecret: string,
     nodes: string[],
 ): Promise<void> {
-    await invoke('plugin:mctier|start_easytier', {
+    await invoke('plugin:mctier|mctier_start_easytier', {
         networkName,
         networkSecret,
         nodes,
@@ -116,16 +116,16 @@ export async function startEasytier(
 }
 
 export async function stopEasytier(): Promise<void> {
-    await invoke('plugin:mctier|stop_easytier')
+    await invoke('plugin:mctier|mctier_stop_easytier')
 }
 
 export async function downloadEasytier(version: string): Promise<void> {
-    await invoke('plugin:mctier|download_easytier', { version })
+    await invoke('plugin:mctier|mctier_download_easytier', { version })
 }
 
 // WebRTC signaling relay
 export async function drainSignals(): Promise<SignalFrame[]> {
-    return await invoke<SignalFrame[]>('plugin:mctier|drain_signals')
+    return await invoke<SignalFrame[]>('plugin:mctier|mctier_drain_signals')
 }
 
 export async function sendSignal(
@@ -134,30 +134,30 @@ export async function sendSignal(
     session: string,
     payload: string,
 ): Promise<void> {
-    await invoke('plugin:mctier|send_signal', { to, kind, session, payload })
+    await invoke('plugin:mctier|mctier_send_signal', { to, kind, session, payload })
 }
 
 export async function sendMediaState(kind: string, enabled: boolean): Promise<void> {
-    await invoke('plugin:mctier|send_media_state', { kind, enabled })
+    await invoke('plugin:mctier|mctier_send_media_state', { kind, enabled })
 }
 
 export async function getMediaPeers(): Promise<MediaPeer[]> {
-    return await invoke<MediaPeer[]>('plugin:mctier|media_peers')
+    return await invoke<MediaPeer[]>('plugin:mctier|mctier_media_peers')
 }
 
 // File sharing
 export async function sendFile(name: string, bytes: number[]): Promise<string> {
-    return await invoke<string>('plugin:mctier|send_file', { name, bytes })
+    return await invoke<string>('plugin:mctier|mctier_send_file', { name, bytes })
 }
 
 export async function getIncomingFiles(): Promise<IncomingFile[]> {
-    return await invoke<IncomingFile[]>('plugin:mctier|incoming_files')
+    return await invoke<IncomingFile[]>('plugin:mctier|mctier_incoming_files')
 }
 
 export async function acceptFile(id: string, accepted: boolean): Promise<void> {
-    await invoke('plugin:mctier|accept_file', { id, accepted })
+    await invoke('plugin:mctier|mctier_accept_file', { id, accepted })
 }
 
 export async function takeFile(id: string): Promise<number[]> {
-    return await invoke<number[]>('plugin:mctier|take_file', { id })
+    return await invoke<number[]>('plugin:mctier|mctier_take_file', { id })
 }
