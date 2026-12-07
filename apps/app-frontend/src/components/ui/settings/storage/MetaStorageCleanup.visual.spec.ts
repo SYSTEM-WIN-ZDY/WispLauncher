@@ -1,13 +1,20 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import { flushPromises, mount } from '@vue/test-utils'
 import { IntlMessageFormat } from 'intl-messageformat'
 import { afterEach, expect, it, vi } from 'vitest'
 import { defineComponent, h, ref } from 'vue'
 
-import { analyzeMeta, cleanMeta } from '@/helpers/storage'
+import { analyzeMeta, cancelStorageScan, cleanMeta, type MetaAnalysis } from '@/helpers/storage'
 
 import MetaStorageCleanup from './MetaStorageCleanup.vue'
 
-vi.mock('@/helpers/storage', () => ({ analyzeMeta: vi.fn(), cleanMeta: vi.fn() }))
+vi.mock('@/helpers/storage', () => ({
+    analyzeMeta: vi.fn(),
+    cancelStorageScan: vi.fn(),
+    cleanMeta: vi.fn(),
+}))
 vi.mock('@modrinth/ui', () => ({
     Admonition: defineComponent({
         setup:
@@ -73,6 +80,28 @@ afterEach(() => {
 function button(wrapper: ReturnType<typeof mount>, text: string) {
     return wrapper.findAll('button').find((element) => element.text() === text)!
 }
+it('reports scanned entries and cancels the active request', async () => {
+    let finish!: (result: MetaAnalysis | null) => void
+    vi.mocked(analyzeMeta).mockImplementation((_id, progress) => {
+        progress(37)
+        return new Promise((resolve) => {
+            finish = resolve
+        })
+    })
+    vi.mocked(cancelStorageScan).mockImplementation(async () => finish(null))
+    const wrapper = mount(MetaStorageCleanup, { props: { refreshStorage: async () => true } })
+    mounted.push(wrapper)
+
+    await button(wrapper, 'Check unused files').trigger('click')
+    expect(wrapper.text()).toContain('37 items checked')
+    await button(wrapper, 'Cancel').trigger('click')
+    await flushPromises()
+    expect(cancelStorageScan).toHaveBeenCalledExactlyOnceWith(
+        vi.mocked(analyzeMeta).mock.calls[0]![0],
+    )
+    expect(wrapper.text()).toContain('Storage scan stopped.')
+})
+
 async function analyzed() {
     vi.mocked(analyzeMeta).mockResolvedValue({
         id: 'plan',
@@ -153,6 +182,43 @@ it('keeps the reviewed selection and modal after a cleanup failure', async () =>
     expect(wrapper.get('[role="checkbox"]').attributes('aria-checked')).toBe('true')
     expect(wrapper.text()).toContain('Cleanup could not finish')
     expect(wrapper.getComponent({ name: 'NewModal' }).props('disableClose')).toBe(false)
+})
+
+it('shows the message of a serialized Tauri rejection in the cleanup error', async () => {
+    // A rejected `cleanMeta` invoke arrives as a plain serialized object, not an
+    // `Error`; the component must surface its message instead of `[object Object]`.
+    const { wrapper } = await analyzed()
+    await wrapper.get('[role="checkbox"]').trigger('click')
+    await button(wrapper, 'Clean selected files').trigger('click')
+    vi.mocked(cleanMeta).mockRejectedValue({
+        field_name: 'Theseus',
+        message: 'references changed by a parallel scan',
+    })
+    await wrapper
+        .findAll('button')
+        .filter((element) => element.text() === 'Clean selected files')[1]
+        .trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toContain('references changed by a parallel scan')
+    expect(wrapper.text()).not.toContain('[object Object]')
+})
+
+it('retains structured file failure details without a message', async () => {
+    const { wrapper } = await analyzed()
+    await wrapper.get('[role="checkbox"]').trigger('click')
+    await button(wrapper, 'Clean selected files').trigger('click')
+    vi.mocked(cleanMeta).mockRejectedValue({
+        path: 'libraries/example.jar',
+        reason: 'file is busy',
+    })
+    await wrapper
+        .findAll('button')
+        .filter((element) => element.text() === 'Clean selected files')[1]
+        .trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toContain('libraries/example.jar')
+    expect(wrapper.get('[role="alert"]').text()).toContain('file is busy')
+    expect(wrapper.text()).not.toContain('[object Object]')
 })
 
 it('closes after deletion while a slow totals refresh continues separately', async () => {

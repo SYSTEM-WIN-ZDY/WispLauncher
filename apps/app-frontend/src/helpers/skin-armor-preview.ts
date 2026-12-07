@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import {
     ARMOR_SLOTS,
     ARMOR_TRIM_MATERIALS,
@@ -7,7 +10,7 @@ import {
     createDefaultArmorPreviewConfig,
 } from '@modrinth/ui'
 
-const STORAGE_KEY = 'wisp:skin-armor-preview'
+const STORAGE_KEY = 'axolotl:skin-armor-preview'
 
 function includes<T extends string>(values: readonly T[], value: unknown): value is T {
     return typeof value === 'string' && values.some((item) => item === value)

@@ -1,9 +1,12 @@
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup lang="ts">
 import { Button, commonMessages, defineMessages, NewModal, useVIntl } from '@modrinth/ui'
 import { computed, ref } from 'vue'
 
 import { getAnnouncementByVersion } from '@/announcements/catalog'
-import { WispBrandConfig } from '@/config'
+import { AxolotlBrandConfig } from '@/config'
 
 import UpdateAnnouncementContent from './UpdateAnnouncementContent.vue'
 
@@ -52,7 +55,7 @@ defineExpose({ show, close })
         <UpdateAnnouncementContent
             :announcement="announcement"
             :version="version"
-            :external-url="announcement?.externalUrl ?? WispBrandConfig.website"
+            :external-url="announcement?.externalUrl ?? AxolotlBrandConfig.website"
         />
 
         <template #actions>

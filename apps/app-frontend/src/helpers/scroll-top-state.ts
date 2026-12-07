@@ -1,5 +1,8 @@
-const SHOW_SCROLL_TOP_STORAGE_KEY = 'wisp-show-scroll-top'
-const QUICK_SCROLL_ENABLED_STORAGE_KEY = 'wisp-quick-scroll-enabled'
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
+const SHOW_SCROLL_TOP_STORAGE_KEY = 'axolotl-show-scroll-top'
+const QUICK_SCROLL_ENABLED_STORAGE_KEY = 'axolotl-quick-scroll-enabled'
 
 export function getShowScrollTop(): boolean {
     const value = localStorage.getItem(SHOW_SCROLL_TOP_STORAGE_KEY)

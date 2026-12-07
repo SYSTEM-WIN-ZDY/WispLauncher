@@ -1,3 +1,7 @@
+<!-- SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors -->
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <template>
     <Accordion
         v-bind="$attrs"
@@ -252,7 +256,7 @@ const selectedFilters = defineModel<FilterValue[]>('selectedFilters', { required
 const toggledGroups = defineModel<string[]>('toggledGroups', { required: true })
 const overriddenProvidedFilterTypes = defineModel<string[]>('overriddenProvidedFilterTypes', {
     required: false,
-    default: [],
+    default: () => [],
 })
 
 const props = defineProps<{

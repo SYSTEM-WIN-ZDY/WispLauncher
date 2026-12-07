@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 use super::*;
 
 pub(super) async fn turn(
@@ -7,12 +10,14 @@ pub(super) async fn turn(
     turn: &ChatTurn,
     emit: &(impl Fn(&str, &str) + Sync),
 ) -> crate::Result<ChatMessage> {
-    let mut builder = if model.spec.id == "vertexai" {
-        let credentials =
-            read_credential(&model.spec.id, VERTEX_SERVICE_ACCOUNT_CREDENTIAL)?
-                .ok_or_else(|| {
-                    input_error("Configure Vertex AI credentials".to_string())
-                })?;
+    let mut builder = if model.definition.id == "vertexai" {
+        let credentials = read_credential(
+            model.definition.id,
+            VERTEX_SERVICE_ACCOUNT_CREDENTIAL,
+        )?
+        .ok_or_else(|| {
+            input_error("Configure Vertex AI credentials".to_string())
+        })?;
         let (account, access_token) = vertex_access_token(&credentials).await?;
         let project = model
             .config
@@ -56,7 +61,7 @@ pub(super) async fn turn(
     builder = builder.json(&body);
     stream::read(
         builder.send().await?,
-        &model.spec.name,
+        model.definition.name,
         stream::Format::Google,
         emit,
     )

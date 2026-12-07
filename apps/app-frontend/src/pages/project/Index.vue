@@ -1,9 +1,13 @@
+<!-- SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors -->
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <template>
     <template v-if="loading">
         <Teleport to="#sidebar-teleport-target">
             <ProjectPageSkeleton variant="sidebar" />
         </Teleport>
-        <ProjectPageSkeleton />
+        <ProjectPageSkeleton :title="previewTitle" />
     </template>
     <EmptyState
         v-else-if="loadFailed"
@@ -24,7 +28,7 @@
         <UpgradeProjectReturnBar />
         <Teleport to="#sidebar-teleport-target">
             <ProjectSidebarCompatibility
-                v-if="!isServerProject"
+                v-if="projectClassificationReady && !isServerProject"
                 :project="data"
                 :tags="{ loaders: allLoaders, gameVersions: allGameVersions }"
                 :project-v3="projectV3"
@@ -89,7 +93,6 @@
                     <ProjectBackgroundGradient :project="data" />
                 </Teleport>
                 <ProjectHeader
-                    v-else
                     :project="data"
                     :project-v3="projectV3"
                     :ping="serverPing"
@@ -192,7 +195,7 @@
                             </template>
                         </OverflowMenu>
                     </template>
-                    <template v-else #actions>
+                    <template v-else-if="projectClassificationReady" #actions>
                         <Button
                             type="quiet"
                             size="xl"
@@ -235,32 +238,28 @@
                                 class="animate-spin"
                             />
                             <DownloadIcon
-                                v-else-if="
-                                    !installButtonInstalled &&
-                                    !serverProjectSelected &&
-                                    !cartProjectSelected
-                                "
+                                v-else-if="!installButtonInstalled && !cartProjectSelected"
                             />
                             <CheckIcon v-else />
                             {{ installButtonLabel }}
                         </Button>
                         <!-- 开服功能暂有问题，隐藏该按钮
-						<Transition name="start-server">
-							<Button
-								v-if="serverCapableModpack"
-								key="modpack-start-server"
-								size="xl"
-								type="outlined"
+                        <Transition name="start-server">
+                            <Button
+                                v-if="serverCapableModpack"
+                                key="modpack-start-server"
+                                size="xl"
+                                type="outlined"
 
-									v-tooltip="formatMessage(messages.startServer)"
-									native-type="button"
-									@click="openModpackServerFlow"
-								>
-									<ServerIcon />
-									{{ formatMessage(messages.startServer) }}
-								</Button>
-						</Transition>
-						-->
+                                    v-tooltip="formatMessage(messages.startServer)"
+                                    native-type="button"
+                                    @click="openModpackServerFlow"
+                                >
+                                    <ServerIcon />
+                                    {{ formatMessage(messages.startServer) }}
+                                </Button>
+                        </Transition>
+                        -->
                         <OverflowMenu
                             :tooltip="formatMessage(commonMessages.moreOptionsButton)"
                             :options="[
@@ -341,7 +340,23 @@
                         </OverflowMenu>
                     </template>
                 </ProjectHeader>
+                <div
+                    v-if="classificationFailed || supplementalFailed"
+                    role="alert"
+                    class="flex items-center gap-3"
+                >
+                    <span>{{ formatMessage(messages.additionalDetailsFailed) }}</span>
+                    <Button
+                        @click="
+                            classificationFailed
+                                ? retryProjectClassification()
+                                : retrySupplementalData()
+                        "
+                        >{{ formatMessage(commonMessages.retryButton) }}</Button
+                    >
+                </div>
                 <NavTabs
+                    route-sync
                     :links="[
                         {
                             label: formatMessage(commonProjectSettingsMessages.description),
@@ -351,12 +366,14 @@
                             label: formatMessage(commonProjectSettingsMessages.versions),
                             href: versionsHref,
                             subpages: ['version'],
-                            shown: projectV3?.minecraft_server == null,
+                            shown:
+                                projectClassificationReady && projectV3?.minecraft_server == null,
                         },
                         {
                             label: formatMessage(commonMessages.changelogLabel),
                             href: projectChangelogHref,
-                            shown: projectV3?.minecraft_server == null,
+                            shown:
+                                projectClassificationReady && projectV3?.minecraft_server == null,
                         },
                         {
                             label: formatMessage(commonProjectSettingsMessages.gallery),
@@ -413,32 +430,6 @@
                 <ClipboardCopyIcon /> {{ formatMessage(commonMessages.copyLinkButton) }}
             </template>
         </ContextMenu>
-        <CreationFlowModal
-            v-if="serverInstallContent.isServerContext.value && data?.project_type === 'modpack'"
-            ref="serverSetupModalRef"
-            :type="
-                serverInstallContent.serverFlowFrom.value === 'reset-server'
-                    ? 'reset-server'
-                    : 'server-onboarding'
-            "
-            :available-loaders="[
-                'vanilla',
-                'fabric',
-                'neoforge',
-                'forge',
-                'quilt',
-                'paper',
-                'purpur',
-            ]"
-            :show-snapshot-toggle="true"
-            :on-back="serverInstallContent.onServerFlowBack"
-            :search-modpacks="serverInstallContent.searchServerModpacks"
-            :get-project-versions="serverInstallContent.getServerProjectVersions"
-            :get-loader-manifest="getLoaderManifest"
-            @hide="() => {}"
-            @browse-modpacks="() => {}"
-            @create="serverInstallContent.handleServerModpackFlowCreate"
-        />
         <CreateModpackServerModal ref="modpackServerModal" @created="handleModpackServerCreated" />
     </div>
 </template>
@@ -471,7 +462,6 @@ import {
     Button,
     commonMessages,
     commonProjectSettingsMessages,
-    CreationFlowModal,
     defineMessages,
     EmptyState,
     formatDependencyProjectFilterOption,
@@ -491,7 +481,6 @@ import {
     ProjectSidebarLinks,
     ProjectSidebarServerInfo,
     ProjectSidebarTags,
-    requestInstall,
     SelectedProjectsFloatingBar,
     usesTargetGameVersion,
     useVIntl,
@@ -533,10 +522,12 @@ import {
     list as listInstances,
 } from '@/helpers/instance'
 import { getDisplayInstanceIcon } from '@/helpers/instance-icons'
-import { get_loader_versions as getLoaderManifest } from '@/helpers/metadata'
+import { runAfterPageTransitionSettle } from '@/helpers/page-transition'
 import { get_by_instance_id } from '@/helpers/process'
 import { projectGalleryTranslationSegments } from '@/helpers/project-gallery'
+import { projectFilterValues, projectInstallPreferences } from '@/helpers/project-install-filters'
 import { createProjectBrowseLocation } from '@/helpers/project-links'
+import { readProjectPreviewTitle } from '@/helpers/project-preview'
 import { get_game_versions, get_loaders } from '@/helpers/tags'
 import {
     autoTranslateHintMessages,
@@ -552,7 +543,6 @@ import i18n from '@/i18n.config'
 import { injectContentInstall } from '@/providers/content-install'
 import { injectContentSelection, makeContentSelectionKey } from '@/providers/content-selection'
 import { injectServerInstall } from '@/providers/server-install'
-import { createServerInstallContent } from '@/providers/setup/server-install-content'
 import { useBreadcrumbs } from '@/store/breadcrumbs'
 import { useTheming } from '@/store/state.js'
 
@@ -565,6 +555,7 @@ const popupNotificationManager = injectPopupNotificationManager()
 const { install: installVersion } = injectContentInstall()
 const contentSelection = injectContentSelection()
 const route = useRoute()
+const previewTitle = computed(() => readProjectPreviewTitle(route.path))
 const router = useRouter()
 const queryClient = useQueryClient()
 const breadcrumbs = useBreadcrumbs()
@@ -575,6 +566,10 @@ const contentFavorites = useContentFavorites()
 void contentFavorites.load().catch(handleError)
 
 const messages = defineMessages({
+    additionalDetailsFailed: {
+        id: 'app.project.additional-details-failed',
+        defaultMessage: 'Some project details could not be loaded.',
+    },
     comingSoon: { id: 'app.project.coming-soon', defaultMessage: 'Coming soon' },
     loadFailed: {
         id: 'app.project.load-failed',
@@ -697,6 +692,11 @@ const browseInstanceSelector = ref()
 const data = shallowRef(null)
 const mcmodUrl = ref(null)
 const versions = shallowRef([])
+const projectClassificationReady = ref(false)
+const classificationFailed = ref(false)
+const supplementalFailed = ref(false)
+const versionsReady = ref(false)
+const instanceReady = ref(false)
 const members = shallowRef([])
 const organization = shallowRef(null)
 const instance = ref(null)
@@ -781,17 +781,12 @@ const serverPing = ref(undefined)
 const serverStatusOnline = ref(false)
 const serverInstancePath = ref(null)
 const serverPlaying = ref(false)
-const serverSetupModalRef = ref(null)
-const serverInstallContent = createServerInstallContent({ serverSetupModalRef })
 const translationActive = ref(false)
 const translationLoading = ref(false)
 const translations = ref({})
 const translationMode = ref('bilingual')
 const translationStyle = ref('weakened')
 let translationRequestVersion = 0
-
-serverInstallContent.watchServerContextChanges()
-void serverInstallContent.initServerContext().catch(handleError)
 
 const instanceFilters = computed(() => {
     if (!instance.value) {
@@ -817,9 +812,10 @@ const instanceFilters = computed(() => {
 function buildProjectHref(path, extraQuery = {}) {
     const params = new URLSearchParams()
     for (const [key, val] of Object.entries({ ...route.query, ...extraQuery })) {
+        if (['sid', 'wid', 'shi'].includes(key)) continue
         if (Array.isArray(val)) {
             for (const v of val) params.append(key, v)
-        } else if (val) {
+        } else if (val || (['g', 'l'].includes(key) && val === '')) {
             params.append(key, String(val))
         }
     }
@@ -830,10 +826,10 @@ function buildProjectHref(path, extraQuery = {}) {
 function buildBrowseHref(path) {
     const params = new URLSearchParams()
     for (const [key, val] of Object.entries(route.query)) {
-        if (key === 'b') continue
+        if (['b', 'sid', 'wid', 'shi'].includes(key)) continue
         if (Array.isArray(val)) {
             for (const v of val) params.append(key, v)
-        } else if (val) {
+        } else if (val || (['g', 'l'].includes(key) && val === '')) {
             params.append(key, String(val))
         }
     }
@@ -843,7 +839,12 @@ function buildBrowseHref(path) {
 
 const projectDescriptionHref = computed(() => buildProjectHref(`/project/${route.params.id}`))
 const versionsHref = computed(() =>
-    buildProjectHref(`/project/${route.params.id}/versions`, instanceFilters.value),
+    buildProjectHref(`/project/${route.params.id}/versions`, {
+        ...instanceFilters.value,
+        ...Object.fromEntries(
+            Object.entries(route.query).filter(([key]) => ['g', 'l', 'c'].includes(key)),
+        ),
+    }),
 )
 const projectChangelogHref = computed(() =>
     buildProjectHref(`/project/${route.params.id}/changelog`),
@@ -886,36 +887,11 @@ const cartProjectSelected = computed(
 
 async function syncContentSelectionTarget(isCurrent = () => true) {
     if (!fromBrowse.value && !route.query.i) return
-    await contentSelection.refreshInstances(instance.value?.id ?? null)
-    if (!isCurrent()) return
-    await contentSelection.refreshInstalledIdentities()
+    await contentSelection.refreshInstances(instance.value?.id ?? null, isCurrent)
+    if (isCurrent()) await contentSelection.refreshInstalledIdentities()
 }
 
 const projectInstallContext = computed(() => {
-    const serverData = serverInstallContent.serverContextServerData.value
-    if (serverData) {
-        return {
-            name: serverData.name,
-            loader: serverData.loader ?? '',
-            gameVersion: serverData.mc_version ?? '',
-            serverId: serverInstallContent.serverIdQuery.value,
-            upstream: serverData.upstream,
-            iconSrc: null,
-            isMedal: serverData.is_medal,
-            backUrl: projectBrowseBackUrl.value,
-            backLabel: projectBackLabel.value,
-            heading: serverInstallContent.serverBrowseHeading.value,
-            queuedCount: serverInstallContent.queuedServerInstallCount.value,
-            selectedProjects: serverInstallContent.selectedServerInstallProjects.value,
-            isInstallingSelected: serverInstallContent.isInstallingQueuedServerInstalls.value,
-            installProgress: serverInstallContent.queuedInstallProgress.value,
-            clearQueued: serverInstallContent.clearQueuedServerInstalls,
-            clearSelected: serverInstallContent.clearQueuedServerInstalls,
-            discardSelectedAndBack: serverInstallContent.discardQueuedServerInstallsAndBack,
-            installSelected: serverInstallContent.installQueuedServerInstallsAndBack,
-        }
-    }
-
     if (cartEligible.value && cartTarget.value) {
         const target = cartTarget.value
         const displayIcon = getDisplayInstanceIcon(target.icon_path, target.loader)
@@ -955,53 +931,31 @@ const projectInstallContext = computed(() => {
     return null
 })
 
-const serverProjectInstallContext = computed(
-    () =>
-        !!serverInstallContent.serverContextServerData.value &&
-        ['modpack', 'mod', 'plugin', 'datapack'].includes(data.value?.project_type),
-)
-const serverProjectSelected = computed(
-    () =>
-        !!data.value && serverInstallContent.queuedServerInstallProjectIds.value.has(data.value.id),
-)
-const serverProjectInstalled = computed(
-    () =>
-        !!data.value &&
-        (serverInstallContent.serverContentProjectIds.value.has(data.value.id) ||
-            serverInstallContent.serverContextServerData.value?.upstream?.project_id ===
-                data.value.id),
-)
 const installButtonLoading = computed(
     () =>
         installing.value ||
         versionsLoading.value ||
         instanceContextLoading.value ||
-        serverInstallContent.isInstallingQueuedServerInstalls.value ||
         (cartProjectKey.value ? contentSelection.isInstalling(cartProjectKey.value) : false),
 )
-const installButtonValidating = computed(
+const installButtonInstalled = computed(
     () =>
-        serverProjectInstallContext.value &&
-        installing.value &&
-        data.value?.project_type !== 'modpack' &&
-        !serverInstallContent.isInstallingQueuedServerInstalls.value,
-)
-const installButtonInstalled = computed(() =>
-    serverProjectInstallContext.value
-        ? serverProjectInstalled.value
-        : installed.value ||
-          (!!data.value &&
-              (!route.query.i || cartTarget.value?.id === route.query.i) &&
-              contentSelection.isInstalledIdentity('modrinth', data.value.id, data.value.slug)),
+        installed.value ||
+        (!!data.value &&
+            (!route.query.i || cartTarget.value?.id === route.query.i) &&
+            contentSelection.isInstalledIdentity('modrinth', data.value.id, data.value.slug)),
 )
 const installButtonDisabled = computed(
-    () => installButtonInstalled.value || installButtonLoading.value,
+    () =>
+        !projectClassificationReady.value ||
+        !versionsReady.value ||
+        !instanceReady.value ||
+        installButtonInstalled.value ||
+        installButtonLoading.value,
 )
 const installButtonLabel = computed(() => {
     if (installButtonInstalled.value) return formatMessage(commonMessages.installedLabel)
-    if (installButtonValidating.value) return formatMessage(commonMessages.validatingLabel)
     if (installButtonLoading.value) return formatMessage(commonMessages.installingLabel)
-    if (serverProjectSelected.value) return formatMessage(commonMessages.selectedLabel)
     if (cartProjectSelected.value) return formatMessage(commonMessages.selectedLabel)
     return formatMessage(commonMessages.installButton)
 })
@@ -1072,11 +1026,14 @@ async function handleClickPlay() {
 
 async function updateServerPlayState() {
     if (!isServerProject.value || !data.value) return
+    const currentProject = data.value
     const packs = await listInstances()
-    const inst = packs.find((p) => p.link?.project_id === data.value.id)
+    if (data.value !== currentProject) return
+    const inst = packs.find((p) => p.link?.project_id === currentProject.id)
     if (inst) {
         serverInstancePath.value = inst.id
         const processes = await get_by_instance_id(inst.id).catch(() => [])
+        if (data.value !== currentProject) return
         serverPlaying.value = Array.isArray(processes) && processes.length > 0
     } else {
         serverInstancePath.value = null
@@ -1108,12 +1065,10 @@ async function fetchProjectData() {
     translationActive.value = false
     translationLoading.value = false
     translations.value = {}
-    const [project, projectV3Result] = await Promise.all([
-        get_project(requestedProjectId, 'revalidate'),
-        get_project_v3(requestedProjectId, 'revalidate').catch(handleError),
-    ])
+    const projectRequest = get_project(requestedProjectId, 'revalidate')
+    void loadProjectClassification(requestedProjectId, requestVersion)
+    const project = await projectRequest
     if (!isCurrent()) return
-    projectV3.value = projectV3Result
 
     if (!project) {
         throw new Error('Project not found')
@@ -1124,26 +1079,63 @@ async function fetchProjectData() {
     void resolveMcmodUrl(project.slug, 'modrinth').then((url) => {
         if (isCurrent()) mcmodUrl.value = url
     })
-    isServerProject.value = projectV3.value?.minecraft_server != null
-    serverStatusOnline.value = !!projectV3.value?.minecraft_java_server?.ping?.data
 
     breadcrumbs.setName('Project', data.value.title)
     breadcrumbs.setNameIcon('Project', data.value.icon_url)
 
     void loadSupplementalProjectData(project, requestedInstanceId, isCurrent).catch(handleError)
-    fetchDeferredServerData(project)
-    void maybeAutoTranslate()
+    if (projectClassificationReady.value) fetchDeferredServerData(project, isCurrent)
+    runAfterPageTransitionSettle(() => {
+        if (isCurrent()) void maybeAutoTranslate()
+    })
+}
+
+let classificationRequestVersion = 0
+async function loadProjectClassification(projectId, loadVersion) {
+    const requestVersion = ++classificationRequestVersion
+    classificationFailed.value = false
+    const isCurrent = () =>
+        loadVersion === projectLoadVersion && requestVersion === classificationRequestVersion
+    try {
+        const result = await get_project_v3(projectId, 'revalidate')
+        if (!isCurrent()) return
+        projectV3.value = result
+        isServerProject.value = result?.minecraft_server != null
+        serverStatusOnline.value = !!result?.minecraft_java_server?.ping?.data
+        projectClassificationReady.value = true
+        if (data.value) fetchDeferredServerData(data.value, isCurrent)
+    } catch {
+        if (isCurrent()) classificationFailed.value = true
+    }
+}
+function retryProjectClassification() {
+    void loadProjectClassification(String(route.params.id), projectLoadVersion)
+}
+function retrySupplementalData() {
+    const version = projectLoadVersion
+    supplementalFailed.value = false
+    void loadSupplementalProjectData(
+        data.value,
+        route.query.i,
+        () => version === projectLoadVersion,
+    ).catch(handleError)
 }
 
 async function loadSupplementalProjectData(project, requestedInstanceId, isCurrent) {
     const updates = [
         get_version_many(project.versions, 'must_revalidate')
-            .catch(handleError)
             .then((result) => {
                 if (!isCurrent()) return
+                versionsReady.value = true
                 versions.value = (result ?? []).sort(
                     (a, b) => dayjs(b.date_published) - dayjs(a.date_published),
                 )
+            })
+            .catch((error) => {
+                if (isCurrent()) {
+                    supplementalFailed.value = true
+                    handleError(error)
+                }
             })
             .finally(() => {
                 if (isCurrent()) versionsLoading.value = false
@@ -1160,44 +1152,70 @@ async function loadSupplementalProjectData(project, requestedInstanceId, isCurre
             Promise.all([
                 getInstance(requestedInstanceId),
                 get_content_snapshot(requestedInstanceId, true).catch((error) => {
-                    if (isCurrent()) handleError(error)
+                    if (isCurrent()) {
+                        supplementalFailed.value = true
+                        handleError(error)
+                    }
                     return null
                 }),
             ])
                 .then(async ([target, snapshot]) => {
                     if (!isCurrent()) return
                     instance.value = target
-                    const installedFile = snapshot?.items.find(
+                    instanceReady.value = !!target
+                    if (!target) supplementalFailed.value = true
+                    const presentItems =
+                        snapshot?.items.filter((item) => item.materializationState === 'present') ??
+                        []
+                    const isProject = (source, id) =>
+                        source === 'modrinth' && String(id) === project.id
+                    const exactRelease = presentItems
+                        .map((item) => item.artifactRef?.release)
+                        .find((release) =>
+                            isProject(release?.project.source, release?.project.projectId),
+                        )
+                    const installedFile = presentItems.find(
                         (item) =>
-                            item.materializationState === 'present' &&
-                            ((item.provider === 'modrinth' &&
-                                item.providerProjectId === project.id) ||
-                                item.content?.provider_refs.some(
-                                    (reference) =>
-                                        reference.provider === 'modrinth' &&
-                                        String(reference.project_id) === project.id,
-                                )),
+                            isProject(item.provider, item.providerProjectId) ||
+                            item.content?.provider_refs.some((reference) =>
+                                isProject(reference.provider, reference.project_id),
+                            ),
                     )
-                    installed.value = !!installedFile
+                    const content = installedFile?.content
+                    // The local snapshot orders the recorded origin first.
+                    const origin = content?.origin_provider ? content.provider_refs[0] : undefined
+                    const matchingReferences =
+                        content?.provider_refs.filter((reference) =>
+                            isProject(reference.provider, reference.project_id),
+                        ) ?? []
+                    const referencedVersion = isProject(origin?.provider, origin?.project_id)
+                        ? origin.version_id
+                        : matchingReferences.length === 1
+                          ? matchingReferences[0].version_id
+                          : null
+                    installed.value = !!(exactRelease || installedFile)
                     installedVersion.value =
-                        (installedFile?.provider === 'modrinth'
+                        exactRelease?.releaseId ??
+                        referencedVersion ??
+                        (installedFile?.overrideKind !== 'version' &&
+                        isProject(installedFile?.provider, installedFile?.providerProjectId)
                             ? installedFile.providerReleaseId
-                            : installedFile?.content?.provider_refs.find(
-                                  (reference) =>
-                                      reference.provider === 'modrinth' &&
-                                      String(reference.project_id) === project.id,
-                              )?.version_id) ?? null
+                            : null)
                     await syncContentSelectionTarget(isCurrent)
                 })
                 .catch((error) => {
-                    if (isCurrent()) handleError(error)
+                    if (isCurrent()) {
+                        supplementalFailed.value = true
+                        handleError(error)
+                    }
                 })
                 .finally(() => {
                     if (isCurrent()) instanceContextLoading.value = false
                 }),
         )
     } else {
-        void syncContentSelectionTarget().catch(handleError)
+        instanceReady.value = true
+        void syncContentSelectionTarget(isCurrent).catch(handleError)
     }
     if (project.organization) {
         updates.push(
@@ -1233,6 +1251,7 @@ async function translateProject() {
 
     try {
         const settings = await getTranslationSettings()
+        if (requestVersion !== translationRequestVersion) return
         translationMode.value = settings.mode
         translationStyle.value = settings.style
         const prepared = prepareDescription(data.value.body ?? '')
@@ -1254,11 +1273,16 @@ async function translateProject() {
 
         translationActive.value = true
         const accumulated = { ...translations.value }
-        await translateContent({ ...baseRequest, segments: allSegments }, (response) => {
-            if (requestVersion !== translationRequestVersion) return
-            for (const segment of response.segments) accumulated[segment.id] = segment.text
-            translations.value = { ...accumulated }
-        })
+        await translateContent(
+            { ...baseRequest, segments: allSegments },
+            (response) => {
+                if (requestVersion !== translationRequestVersion) return
+                for (const segment of response.segments) accumulated[segment.id] = segment.text
+                translations.value = { ...accumulated }
+            },
+            undefined,
+            { maxItems: 1 },
+        )
         if (requestVersion !== translationRequestVersion) return
 
         validateTranslatedDescription(prepared, accumulated)
@@ -1278,9 +1302,11 @@ async function translateProject() {
 }
 
 async function maybeAutoTranslate() {
+    const requestVersion = projectLoadVersion
     try {
         const settings = await getTranslationSettings()
-        if (settings.auto_translate) await translateProject()
+        if (requestVersion === projectLoadVersion && settings.auto_translate)
+            await translateProject()
     } catch (error) {
         handleError(error)
     }
@@ -1306,7 +1332,7 @@ function toggleTranslation() {
     void translateProject()
 }
 
-function fetchDeferredServerData(project) {
+function fetchDeferredServerData(project, isCurrent = () => true) {
     const serverAddress = projectV3.value?.minecraft_java_server?.address
     if (serverAddress) {
         const cachedStatus = getFreshCachedServerStatus(queryClient, serverAddress)
@@ -1319,7 +1345,11 @@ function fetchDeferredServerData(project) {
 
         fetchCachedServerStatus(queryClient, serverAddress)
             .then((status) => {
-                if (projectV3.value?.minecraft_java_server?.address !== serverAddress) return
+                if (
+                    !isCurrent() ||
+                    projectV3.value?.minecraft_java_server?.address !== serverAddress
+                )
+                    return
                 serverPing.value = status.ping
                 serverStatusOnline.value = true
             })
@@ -1333,7 +1363,7 @@ function fetchDeferredServerData(project) {
         get_version(content.version_id, 'bypass')
             .catch(handleError)
             .then(async (modpackVersion) => {
-                if (!modpackVersion) return
+                if (!isCurrent() || !modpackVersion) return
                 serverRecommendedVersion.value = modpackVersion.game_versions?.[0] ?? null
                 serverModpackLoaders.value = modpackVersion.mrpack_loaders ?? []
                 if (modpackVersion.project_id) {
@@ -1341,7 +1371,7 @@ function fetchDeferredServerData(project) {
                         modpackVersion.project_id,
                         'must_revalidate',
                     ).catch(handleError)
-                    if (modpackProject) {
+                    if (isCurrent() && modpackProject) {
                         const primaryFile =
                             modpackVersion.files?.find((f) => f.primary) ??
                             modpackVersion.files?.[0]
@@ -1390,6 +1420,17 @@ async function loadProjectPage() {
     loadFailed.value = false
     data.value = null
     projectV3.value = null
+    isServerProject.value = false
+    projectClassificationReady.value = false
+    classificationFailed.value = false
+    supplementalFailed.value = false
+    versionsReady.value = false
+    instanceReady.value = !route.query.i
+    serverPing.value = undefined
+    serverRequiredContent.value = null
+    serverRecommendedVersion.value = null
+    serverSupportedVersions.value = []
+    serverModpackLoaders.value = []
     versions.value = []
     members.value = []
     organization.value = null
@@ -1433,6 +1474,8 @@ process_listener((e) => {
 
 onUnmounted(() => {
     projectLoadVersion++
+    classificationRequestVersion++
+    translationRequestVersion++
     unlistenProcesses?.()
 })
 
@@ -1443,73 +1486,48 @@ watch([() => route.params.id, () => route.query.i], () => {
 })
 
 async function install(version) {
-    if (serverProjectInstallContext.value && data.value) {
-        if (serverProjectSelected.value) {
-            serverInstallContent.removeQueuedServerInstall(data.value.id)
-            return
-        }
-        if (installButtonDisabled.value) return
-
-        installing.value = true
-        try {
-            const contentType = data.value.project_type
-            await requestInstall({
-                project: {
-                    ...data.value,
-                    project_id: data.value.id,
-                    icon_url: data.value.icon_url,
-                },
-                contentType,
-                mode: contentType === 'modpack' ? 'immediate' : 'queue',
-                selectedFilters: [],
-                providedFilters: [],
-                overriddenProvidedFilterTypes: [],
-                targetPreferences: getTargetInstallPreferences(
-                    {
-                        gameVersion: serverInstallContent.serverContextServerData.value?.mc_version,
-                        loader: serverInstallContent.serverContextServerData.value?.loader,
-                    },
-                    contentType,
-                ),
-                getProjectVersions: async () => versions.value,
-                queue: {
-                    get: serverInstallContent.getQueuedServerInstallPlans,
-                    set: serverInstallContent.setQueuedServerInstallPlans,
-                },
-                install: (plan) =>
-                    serverInstallContent.openServerModpackInstallFlow({
-                        projectId: plan.projectId,
-                        versionId: plan.versionId,
-                        name: plan.project.title ?? plan.project.name ?? data.value.title,
-                        iconUrl: plan.project.icon_url ?? undefined,
-                    }),
-            })
-        } catch (err) {
-            handleError(err)
-        } finally {
-            installing.value = false
-        }
-        return
-    }
+    if (!projectClassificationReady.value || !versionsReady.value || !instanceReady.value) return
     if (cartEligible.value && !cartTarget.value) {
         await contentSelection.refreshInstances()
         browseInstanceSelector.value?.show()
         return
     }
     if (cartEligible.value && data.value && cartTarget.value) {
-        if (cartProjectSelected.value) {
+        const requestedVersion =
+            version ?? (typeof route.params.version === 'string' ? route.params.version : null)
+        if (cartProjectSelected.value && !requestedVersion) {
             contentSelection.remove(cartProjectKey.value)
             return
         }
         installing.value = true
         try {
-            const preferences = getTargetInstallPreferences(
-                { gameVersion: cartTarget.value.game_version, loader: cartTarget.value.loader },
-                data.value.project_type,
+            const preferences = projectInstallPreferences(
+                route.query,
+                getTargetInstallPreferences(
+                    { gameVersion: cartTarget.value.game_version, loader: cartTarget.value.loader },
+                    data.value.project_type,
+                ),
             )
             const selectedVersion =
-                version ?? getLatestMatchingInstallVersion(versions.value, preferences)?.id
+                version ??
+                (typeof route.params.version === 'string' ? route.params.version : null) ??
+                getLatestMatchingInstallVersion(
+                    versions.value.filter(
+                        (candidate) =>
+                            !projectFilterValues(route.query.c).length ||
+                            projectFilterValues(route.query.c).includes(candidate.version_type),
+                    ),
+                    preferences,
+                )?.id
             if (!selectedVersion) throw new Error(formatMessage(messages.noCompatibleVersion))
+            if (
+                cartProjectSelected.value &&
+                contentSelection.items.value.get(cartProjectKey.value)?.versionId ===
+                    selectedVersion
+            ) {
+                contentSelection.remove(cartProjectKey.value)
+                return
+            }
             await contentSelection.add({
                 key: cartProjectKey.value,
                 provider: 'modrinth',

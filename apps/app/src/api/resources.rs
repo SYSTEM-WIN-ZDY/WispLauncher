@@ -1,5 +1,11 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 use dashmap::DashMap;
 use std::sync::{Arc, LazyLock};
+use theseus::resources::favorite_groups::{
+    FavoriteGroup, FavoriteGroupMembershipChange, FavoriteGroupsSnapshot,
+};
 use theseus::resources::favorites::ResourceFavorite;
 use theseus::resources::plans::ResourceOperationProgress;
 use theseus::resources::providers::{
@@ -14,6 +20,48 @@ static REQUESTS: LazyLock<DashMap<RequestId, CancellationToken>> =
     LazyLock::new(DashMap::new);
 static EARLY_CANCELLATIONS: LazyLock<DashMap<RequestId, std::time::Instant>> =
     LazyLock::new(DashMap::new);
+static CONTENT_REFRESH_EVENTS: tokio::sync::OnceCell<()> =
+    tokio::sync::OnceCell::const_new();
+
+/// A dependency analysis update as the page receives it: the request it
+/// belongs to, its place in that request's stream and, for a cart analysis,
+/// the selection revision it was computed for.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OperationProgressMessage {
+    request_id: RequestId,
+    sequence: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    selection_revision: Option<u32>,
+    #[serde(flatten)]
+    progress: ResourceOperationProgress,
+}
+
+/// Forwards one request's analysis progress to its channel, numbering each
+/// message so the page can drop repeated or out-of-order ones.
+fn operation_progress<R: tauri::Runtime>(
+    webview: tauri::Webview<R>,
+    on_progress: Option<tauri::ipc::JavaScriptChannelId>,
+    request_id: &RequestId,
+    selection_revision: Option<u32>,
+) -> impl Fn(ResourceOperationProgress) + Send + Sync {
+    let channel = on_progress
+        .map(|id| id.channel_on::<_, OperationProgressMessage>(webview));
+    let request_id = request_id.clone();
+    let sequence = std::sync::atomic::AtomicU64::new(0);
+    move |progress| {
+        if let Some(channel) = &channel {
+            let _ = channel.send(OperationProgressMessage {
+                request_id: request_id.clone(),
+                sequence: sequence
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                    + 1,
+                selection_revision,
+                progress,
+            });
+        }
+    }
+}
 
 struct RequestGuard(RequestId);
 impl Drop for RequestGuard {
@@ -46,7 +94,7 @@ async fn service() -> Result<Arc<ResourceService>> {
 }
 
 pub fn init<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
-    tauri::plugin::Builder::new("wisp-resources")
+    tauri::plugin::Builder::new("axolotl-resources")
         .invoke_handler(tauri::generate_handler![
             resource_sources,
             resource_search,
@@ -69,6 +117,11 @@ pub fn init<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
             resource_favorites,
             resource_favorite_add,
             resource_favorite_remove,
+            resource_favorite_groups,
+            resource_favorite_group_create,
+            resource_favorite_group_rename,
+            resource_favorite_group_delete,
+            resource_favorite_group_update_memberships,
             resource_prepare_operation,
             resource_analysis_open,
             resource_analysis_update,
@@ -76,6 +129,8 @@ pub fn init<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
             resource_prepare_entry_operation,
             resource_list_installed,
             resource_check_updates,
+            resource_start_content_refresh,
+            resource_get_content_refresh_state,
             resource_revise_plan,
             resource_queue_plan,
             resource_list_history,
@@ -95,6 +150,54 @@ pub fn init<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
         .build()
 }
 
+pub async fn initialize_content_refresh_events(
+    app: &tauri::AppHandle,
+) -> Result<()> {
+    use tauri::{Emitter, Manager};
+    CONTENT_REFRESH_EVENTS.get_or_try_init(|| async {
+        let mut events = theseus::resources::refresh::subscribe().await?;
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+        loop {
+            let payload = match events.recv().await {
+                Ok(event) => serde_json::to_value(event).ok(),
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    Some(serde_json::json!({"kind": "resync"}))
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            };
+            if let (Some(window), Some(payload)) =
+                (app.get_webview_window("main"), payload)
+                && let Err(error) =
+                    window.emit("resource_content_refresh", payload)
+            {
+                tracing::warn!(%error, "Could not forward content refresh event");
+            }
+        }
+        });
+        Ok::<(), super::TheseusSerializableError>(())
+    }).await?;
+    Ok(())
+}
+
+#[tracing::instrument(skip_all, level = "info")]
+#[tauri::command]
+pub async fn resource_start_content_refresh(
+    instance_id: String,
+    mode: theseus::resources::refresh::RefreshMode,
+) -> Result<theseus::resources::refresh::RefreshTask> {
+    Ok(theseus::resources::refresh::start(instance_id, mode).await?)
+}
+
+#[tracing::instrument(skip_all, level = "info")]
+#[tauri::command]
+pub async fn resource_get_content_refresh_state(
+    instance_id: String,
+) -> Result<theseus::resources::refresh::RefreshState> {
+    Ok(theseus::resources::refresh::get_state(instance_id).await?)
+}
+
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn resource_export_scan(
     instance_id: String,
@@ -114,6 +217,7 @@ pub async fn resource_export_scan(
     Ok(scan)
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn resource_export_refresh(
     instance_id: String,
@@ -142,6 +246,7 @@ pub async fn resource_export_refresh(
     .await?)
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn resource_export_refresh_retry(
     session_id: SessionId,
@@ -175,12 +280,14 @@ pub async fn resource_export_refresh_retry(
     .await?)
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn resource_export_close(session_id: SessionId) -> Result<()> {
     service().await?.close_export(&session_id);
     Ok(())
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn resource_list_installed(
     instance_id: String,
@@ -190,6 +297,7 @@ pub async fn resource_list_installed(
     Ok(theseus::resources::installed::list(instance_id, &cancel).await?)
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn resource_export_plan(
     session_id: SessionId,
@@ -209,6 +317,7 @@ pub async fn resource_export_plan(
     .await?)
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn resource_export_execute(
     plan_id: PlanId,
@@ -224,6 +333,7 @@ pub async fn resource_export_execute(
     .await?)
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn resource_export_queue(
     session_id: SessionId,
@@ -248,6 +358,7 @@ pub async fn resource_export_queue(
     .await?)
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn resource_export_cancel(
     request_id_or_job_id: String,
@@ -270,15 +381,35 @@ pub async fn resource_export_cancel(
     Ok(())
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
-pub async fn resource_check_updates(
+pub async fn resource_check_updates<R: tauri::Runtime>(
+    webview: tauri::Webview<R>,
     instance_id: String,
     request_id: RequestId,
+    entry_ids: Option<Vec<InstalledEntryId>>,
+    on_progress: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> Result<theseus::resources::updates::ResourceUpdateCheck> {
     let (_guard, cancel) = request(&request_id)?;
-    Ok(theseus::resources::updates::check(instance_id, &cancel).await?)
+    let on_progress = on_progress.map(|id| {
+        id.channel_on::<_, theseus::resources::updates::ResourceUpdateProgress>(
+            webview,
+        )
+    });
+    Ok(theseus::resources::updates::check(
+        instance_id,
+        entry_ids.as_deref(),
+        move |progress| {
+            if let Some(channel) = &on_progress {
+                let _ = channel.send(progress);
+            }
+        },
+        &cancel,
+    )
+    .await?)
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn resource_prepare_entry_operation<R: tauri::Runtime>(
     webview: tauri::Webview<R>,
@@ -292,13 +423,7 @@ pub async fn resource_prepare_entry_operation<R: tauri::Runtime>(
     resolve_dependencies: Option<bool>,
 ) -> Result<ResourceOperationPlan> {
     let (_guard, cancel) = request(&request_id)?;
-    let on_progress = on_progress
-        .map(|id| id.channel_on::<_, ResourceOperationProgress>(webview));
-    let progress = move |value| {
-        if let Some(channel) = &on_progress {
-            let _ = channel.send(value);
-        }
-    };
+    let progress = operation_progress(webview, on_progress, &request_id, None);
     Ok(
         theseus::resources::installed::prepare_entries_with_progress(
             instance_id,
@@ -314,6 +439,7 @@ pub async fn resource_prepare_entry_operation<R: tauri::Runtime>(
     )
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn resource_prepare_operation<R: tauri::Runtime>(
     webview: tauri::Webview<R>,
@@ -330,8 +456,6 @@ pub async fn resource_prepare_operation<R: tauri::Runtime>(
     selection_revision: Option<u32>,
 ) -> Result<ResourceOperationPlan> {
     let (_guard, cancel) = request(&request_id)?;
-    let on_progress = on_progress
-        .map(|id| id.channel_on::<_, ResourceOperationProgress>(webview));
     if let Some(locators) = locators {
         let resources = service().await?;
         for selection in &selections {
@@ -351,11 +475,12 @@ pub async fn resource_prepare_operation<R: tauri::Runtime>(
             }
         }
     }
-    let progress = move |value| {
-        if let Some(channel) = &on_progress {
-            let _ = channel.send(value);
-        }
-    };
+    let progress = operation_progress(
+        webview,
+        on_progress,
+        &request_id,
+        selection_revision,
+    );
     if let Some(id) = analysis_session_id {
         if intent != ResourceOperationIntent::Install
             || import_files.is_some()
@@ -400,16 +525,19 @@ pub async fn resource_prepare_operation<R: tauri::Runtime>(
     )
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn resource_analysis_open(instance_id: String) -> Result<SessionId> {
     Ok(theseus::resources::plans::analysis::open(instance_id).await?)
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn resource_analysis_close(session_id: SessionId) -> Result<()> {
     Ok(theseus::resources::plans::analysis::close(&session_id).await?)
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn resource_analysis_update<R: tauri::Runtime>(
     webview: tauri::Webview<R>,
@@ -421,13 +549,12 @@ pub async fn resource_analysis_update<R: tauri::Runtime>(
     on_progress: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> Result<ResourceOperationPlan> {
     let (_guard, cancel) = request(&request_id)?;
-    let channel = on_progress
-        .map(|id| id.channel_on::<_, ResourceOperationProgress>(webview));
-    let progress = move |value| {
-        if let Some(channel) = &channel {
-            let _ = channel.send(value);
-        }
-    };
+    let progress = operation_progress(
+        webview,
+        on_progress,
+        &request_id,
+        Some(selection_revision),
+    );
     Ok(theseus::resources::plans::analysis::update(
         &session_id,
         selection_revision,
@@ -441,6 +568,7 @@ pub async fn resource_analysis_update<R: tauri::Runtime>(
     .await?)
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn resource_revise_plan<R: tauri::Runtime>(
     webview: tauri::Webview<R>,
@@ -451,13 +579,7 @@ pub async fn resource_revise_plan<R: tauri::Runtime>(
     on_progress: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> Result<ResourceOperationPlan> {
     let (_guard, cancel) = request(&request_id)?;
-    let on_progress = on_progress
-        .map(|id| id.channel_on::<_, ResourceOperationProgress>(webview));
-    let progress = move |value| {
-        if let Some(channel) = &on_progress {
-            let _ = channel.send(value);
-        }
-    };
+    let progress = operation_progress(webview, on_progress, &request_id, None);
     Ok(theseus::resources::plans::revise_with_progress(
         plan_id,
         revision,
@@ -468,14 +590,22 @@ pub async fn resource_revise_plan<R: tauri::Runtime>(
     .await?)
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn resource_queue_plan(
     plan_id: PlanId,
     revision: u32,
+    resource_names: Option<std::collections::HashMap<String, String>>,
 ) -> Result<theseus::install::InstallJobSnapshot> {
-    Ok(theseus::resources::plans::queue(plan_id, revision).await?)
+    Ok(theseus::resources::plans::queue_with_resource_names(
+        plan_id,
+        revision,
+        resource_names.unwrap_or_default(),
+    )
+    .await?)
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn resource_list_history(
     instance_id: String,
@@ -484,6 +614,7 @@ pub async fn resource_list_history(
     Ok(theseus::resources::history::list(instance_id, entry_id).await?)
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn resource_rollback(
     instance_id: String,
@@ -500,6 +631,7 @@ pub async fn resource_rollback(
     )
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn resource_scan_backups(
     instance_id: String,
@@ -507,6 +639,7 @@ pub async fn resource_scan_backups(
     Ok(theseus::resources::history_cleanup::scan(instance_id).await?)
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn resource_prepare_history_cleanup(
     instance_id: String,
@@ -518,6 +651,7 @@ pub async fn resource_prepare_history_cleanup(
     )
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn resource_execute_history_cleanup(
     cleanup_plan_id: PlanId,
@@ -529,11 +663,13 @@ pub async fn resource_execute_history_cleanup(
     )
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn resource_favorites() -> Result<Vec<ResourceFavorite>> {
     Ok(theseus::resources::favorites::list().await?)
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn resource_favorite_add(
     project: SourceProjectRef,
@@ -544,12 +680,53 @@ pub async fn resource_favorite_add(
     Ok(())
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn resource_favorite_remove(project: SourceProjectRef) -> Result<()> {
     theseus::resources::favorites::remove(&project).await?;
     Ok(())
 }
 
+#[tracing::instrument(skip_all, level = "info")]
+#[tauri::command]
+pub async fn resource_favorite_groups() -> Result<FavoriteGroupsSnapshot> {
+    Ok(theseus::resources::favorite_groups::list())
+}
+
+#[tracing::instrument(skip_all, level = "info")]
+#[tauri::command]
+pub async fn resource_favorite_group_create(
+    name: String,
+) -> Result<FavoriteGroup> {
+    Ok(theseus::resources::favorite_groups::create(name).await?)
+}
+
+#[tracing::instrument(skip_all, level = "info")]
+#[tauri::command]
+pub async fn resource_favorite_group_rename(
+    id: String,
+    new_name: String,
+) -> Result<FavoriteGroup> {
+    Ok(theseus::resources::favorite_groups::rename(id, new_name).await?)
+}
+
+#[tracing::instrument(skip_all, level = "info")]
+#[tauri::command]
+pub async fn resource_favorite_group_delete(id: String) -> Result<()> {
+    theseus::resources::favorite_groups::delete(id).await?;
+    Ok(())
+}
+
+#[tracing::instrument(skip_all, level = "info")]
+#[tauri::command]
+pub async fn resource_favorite_group_update_memberships(
+    updates: Vec<FavoriteGroupMembershipChange>,
+) -> Result<()> {
+    theseus::resources::favorite_groups::update_memberships(updates).await?;
+    Ok(())
+}
+
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn resource_locate(
     source: SourceId,
@@ -569,6 +746,7 @@ pub async fn resource_locate(
         .await?)
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn resource_project_document(
     project: SourceProjectRef,
@@ -582,6 +760,7 @@ pub async fn resource_project_document(
         .await?)
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn resource_release_documents(
     source: SourceId,
@@ -627,6 +806,7 @@ pub async fn resource_release_documents(
         .collect()
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn resource_project_documents(
     source: SourceId,
@@ -667,6 +847,7 @@ pub async fn resource_project_documents(
         .collect()
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn resource_project_protocol(
     locators: Vec<String>,
@@ -710,11 +891,13 @@ pub async fn resource_project_protocol(
         .collect()
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn resource_sources() -> Result<Vec<ResourceSource>> {
     Ok(service().await?.sources())
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn resource_search(
     query: ResourceSearchQuery,
@@ -728,6 +911,7 @@ pub async fn resource_search(
         .await?)
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn resource_get(
     reference: ResourceRef,
@@ -742,6 +926,7 @@ pub async fn resource_get(
         .await?)
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn resource_get_description(
     reference: ResourceRef,
@@ -756,6 +941,7 @@ pub async fn resource_get_description(
         .await?)
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn resource_list_releases(
     reference: ResourceRef,
@@ -771,6 +957,7 @@ pub async fn resource_list_releases(
         .await?)
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn resource_get_release(
     reference: SourceReleaseRef,
@@ -784,6 +971,7 @@ pub async fn resource_get_release(
         .await?)
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn resource_get_changelog(
     release_ref: SourceReleaseRef,
@@ -819,6 +1007,7 @@ pub async fn resource_get_changelog(
     })
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn resource_list_changelogs(
     resource_ref: ResourceRef,
@@ -872,6 +1061,7 @@ pub async fn resource_list_changelogs(
     })
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub fn resource_cancel(request_id: RequestId) {
     if let Some(token) = REQUESTS.get(&request_id) {
@@ -890,11 +1080,13 @@ pub fn resource_cancel(request_id: RequestId) {
     }
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn resource_preferred_source() -> Result<SourceId> {
     Ok(service().await?.preferred_source().await?)
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn resource_set_preferred_source(source: SourceId) -> Result<()> {
     let service = service().await?;
@@ -917,11 +1109,13 @@ pub async fn resource_set_preferred_source(source: SourceId) -> Result<()> {
     Ok(())
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn resource_cache_info() -> Result<ResourceCacheInfo> {
     Ok(service().await?.cache().info().await?)
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn resource_cache_clear() -> Result<()> {
     service().await?.cache().clear().await?;
@@ -949,5 +1143,27 @@ mod tests {
         assert!(!token.is_cancelled());
         assert!(!EARLY_CANCELLATIONS.contains_key(&expired));
         drop(guard);
+    }
+
+    #[test]
+    fn progress_messages_put_the_request_and_sequence_beside_the_event() {
+        let message = OperationProgressMessage {
+            request_id: RequestId::new("request").unwrap(),
+            sequence: 2,
+            selection_revision: Some(3),
+            progress: ResourceOperationProgress::Phase {
+                phase: theseus::resources::plans::ResourceOperationPhase::Validating,
+            },
+        };
+        assert_eq!(
+            serde_json::to_value(message).unwrap(),
+            serde_json::json!({
+                "requestId": "request",
+                "sequence": 2,
+                "selectionRevision": 3,
+                "kind": "phase",
+                "phase": "validating",
+            })
+        );
     }
 }

@@ -1,10 +1,13 @@
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <!-- 由 S4 集成到 LabRecipeGenerator.vue -->
 <script setup lang="ts">
 import { onUnmounted, ref } from 'vue'
 
 import type { SlotDisplay } from '@/lab/recipe-generator/display'
-import type { TextureAtlas } from '@/lab/recipe-generator/resources'
 import type { SlotValue } from '@/lab/recipe-generator/types'
+import type { TextureAtlas } from '@/lab/shared/minecraft/resources'
 
 import RecipeItemIcon from './RecipeItemIcon.vue'
 
@@ -122,7 +125,7 @@ function handlePointerEnd(event: PointerEvent) {
         const slot = target?.closest<HTMLElement>('[data-recipe-slot]')
         if (slot) {
             slot.dispatchEvent(
-                new CustomEvent('wisp-recipe-slot-drop', {
+                new CustomEvent('axolotl-recipe-slot-drop', {
                     detail: { value: current.value },
                     bubbles: true,
                 }),

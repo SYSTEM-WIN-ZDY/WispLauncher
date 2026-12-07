@@ -1,3 +1,7 @@
+<!-- SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors -->
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <template>
     <AddServerModal
         ref="addServerModal"
@@ -15,7 +19,7 @@
     <ConfirmRemoveWorldModal
         ref="removeWorldModal"
         :world="worldToRemove"
-        :symlink-target="instance.symlink_target"
+        :symlink-target="instance.symlink_target ?? undefined"
         @confirm="proceedRemoveWorld"
     />
     <ReadyTransition :pending="worldsReadyPending">
@@ -72,12 +76,6 @@
                 <div class="flex flex-wrap items-center gap-1.5">
                     <FilterIcon class="size-5 text-[var(--color-text-tertiary)]" />
                     <button
-                        :class="filterPillClass(selectedFilters.length === 0)"
-                        @click="selectedFilters = []"
-                    >
-                        {{ formatMessage(commonMessages.allProjectType) }}
-                    </button>
-                    <button
                         v-for="option in filterOptions"
                         :key="option.id"
                         :class="filterPillClass(selectedFilters.includes(option.id))"
@@ -105,6 +103,7 @@
                     :highlighted="highlightedWorld === getWorldIdentifier(world)"
                     :supports-server-quick-play="supportsServerQuickPlay"
                     :supports-world-quick-play="supportsWorldQuickPlay"
+                    :quick-play-pending="!gameVersionsReady"
                     :current-protocol="protocolVersion"
                     :playing-instance="playing"
                     :playing-world="worldsMatch(world, worldPlaying)"
@@ -371,6 +370,7 @@ const worldsQuery = useQuery({
     queryKey: computed(() => ['worlds', instance.value.id]),
     queryFn: () => refreshWorlds(instance.value.id),
     staleTime: 30_000,
+    refetchOnMount: 'always',
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
 })
@@ -390,6 +390,7 @@ const protocolVersion = ref<ProtocolVersion | null>(null)
 const protocolVersionReady = ref(false)
 
 const gameVersions = ref<GameVersion[]>([])
+const gameVersionsReady = ref(false)
 const supportsServerQuickPlay = computed(() =>
     hasServerQuickPlaySupport(gameVersions.value, instance.value.game_version),
 )
@@ -403,9 +404,14 @@ watch(
         if (data) {
             worlds.value = [...data]
             hadNoWorlds.value = worlds.value.length === 0
-            if (!refreshingAll.value && !hasInitialRefreshed.value && protocolVersionReady.value) {
-                hasInitialRefreshed.value = true
-                void refreshServers(worlds.value, serverData.value, protocolVersion.value)
+            if (!refreshingAll.value && !hasInitialRefreshed.value) {
+                if (protocolVersionReady.value) {
+                    hasInitialRefreshed.value = true
+                    void refreshServers(worlds.value, serverData.value, protocolVersion.value)
+                } else {
+                    // Shown as refreshing until the protocol arrives and they are pinged.
+                    void refreshServers(worlds.value, serverData.value, null, false)
+                }
             }
         }
     },
@@ -485,33 +491,42 @@ let unlistenInstance: (() => void) | null = null
 let worldsTabAlive = true
 
 async function initWorldsTab() {
-    const [_unlistenInstance, resolvedProtocolVersion, resolvedGameVersions] = await Promise.all([
-        instance_listener(async (e: InstanceEvent) => {
-            if (e.instance_id !== instance.value.id) return
+    const listening = instance_listener(async (e: InstanceEvent) => {
+        if (e.instance_id !== instance.value.id) return
 
-            console.info(`Handling instance event '${e.event}' for instance: ${e.instance_id}`)
+        console.info(`Handling instance event '${e.event}' for instance: ${e.instance_id}`)
 
-            if (e.event === 'servers_updated') {
-                if (isLinux && linuxRefreshCount.value >= MAX_LINUX_REFRESHES) return
-                if (isLinux) linuxRefreshCount.value++
+        if (e.event === 'servers_updated') {
+            if (isLinux && linuxRefreshCount.value >= MAX_LINUX_REFRESHES) return
+            if (isLinux) linuxRefreshCount.value++
 
-                await refreshAllWorlds()
-            }
+            await refreshAllWorlds()
+        }
 
-            await handleDefaultInstanceUpdateEvent(worlds.value, instance.value.id, e)
-        }),
-        get_instance_protocol_version(instance.value.id).catch(() => null),
-        get_game_versions().catch(() => [] as GameVersion[]),
-    ])
-
+        await handleDefaultInstanceUpdateEvent(worlds.value, instance.value.id, e)
+    })
+    // The protocol and game versions only feed server pings and the quick play
+    // flags, and resolving them can reach the network or read the client JAR,
+    // so the tab renders without them. Registering the listener is local.
+    void loadServerContext()
+    const _unlistenInstance = await listening
     if (!worldsTabAlive) {
         _unlistenInstance()
         return
     }
-
     unlistenInstance = _unlistenInstance
+}
+
+async function loadServerContext() {
+    const [resolvedProtocolVersion, resolvedGameVersions] = await Promise.all([
+        get_instance_protocol_version(instance.value.id).catch(() => null),
+        get_game_versions().catch(() => [] as GameVersion[]),
+    ])
+    if (!worldsTabAlive) return
+
     protocolVersion.value = resolvedProtocolVersion
     gameVersions.value = resolvedGameVersions
+    gameVersionsReady.value = true
     protocolVersionReady.value = true
 
     if (worlds.value.length > 0) {
@@ -520,7 +535,7 @@ async function initWorldsTab() {
     }
 }
 
-await initWorldsTab()
+void initWorldsTab().catch(handleError)
 
 async function refreshServer(address: string) {
     if (!serverData.value[address]) {

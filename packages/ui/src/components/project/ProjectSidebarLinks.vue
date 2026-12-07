@@ -1,15 +1,21 @@
+<!-- SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors -->
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <template>
     <SidebarSection
         :title="formatMessage(messages.title)"
         :visible="
-            project.issues_url ||
-            project.source_url ||
-            project.wiki_url ||
-            mcmodUrl ||
-            project.discord_url ||
-            project.site_url ||
-            projectV3?.link_urls.store?.url ||
-            project.donation_urls.length > 0
+            Boolean(
+                project.issues_url ||
+                project.source_url ||
+                project.wiki_url ||
+                mcmodUrl ||
+                project.discord_url ||
+                project.site_url ||
+                projectV3?.link_urls.store?.url ||
+                project.donation_urls.length > 0,
+            )
         "
     >
         <div

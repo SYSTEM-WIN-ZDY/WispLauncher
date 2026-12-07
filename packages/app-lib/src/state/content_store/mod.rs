@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 //! Cross-instance verified content objects.
 
 use crate::state::DirectoryInfo;
@@ -92,17 +96,13 @@ pub(crate) async fn record_published(
     digest: &str,
     size: u64,
 ) -> crate::Result<()> {
-    let now = chrono::Utc::now().timestamp();
-    sqlx::query(
-        "INSERT INTO store_blobs (digest, size, state, created_at, last_used_at) VALUES (?, ?, 'ready', ?, ?) ON CONFLICT(digest) DO UPDATE SET size = excluded.size, state = 'ready', last_used_at = excluded.last_used_at",
+    crate::state::store::store_blobs::record(
+        pool,
+        digest,
+        size,
+        chrono::Utc::now().timestamp(),
     )
-    .bind(digest)
-    .bind(size as i64)
-    .bind(now)
-    .bind(now)
-    .execute(pool)
-    .await?;
-    Ok(())
+    .await
 }
 
 #[cfg(test)]

@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: LGPL-3.0-only
+
 import { AbstractModrinthClient } from '../core/abstract-client'
 import { ModrinthApiError } from '../core/errors'
 import type { RequestContext } from '../types/request'
@@ -19,8 +23,6 @@ export abstract class XHRUploadClient extends AbstractModrinthClient {
         let baseUrl: string
         if (options.api === 'labrinth') {
             baseUrl = this.resolveBaseUrl(this.config.labrinthBaseUrl!)
-        } else if (options.api === 'archon') {
-            baseUrl = this.resolveBaseUrl(this.config.archonBaseUrl!)
         } else {
             baseUrl = options.api
         }
@@ -56,7 +58,6 @@ export abstract class XHRUploadClient extends AbstractModrinthClient {
                         ...options.headers,
                     },
                 }
-                this.attachArchonSentryCaptureHeader(mergedOptions)
 
                 const uploadContext = this.buildUploadContext(url, path, mergedOptions)
                 context = uploadContext

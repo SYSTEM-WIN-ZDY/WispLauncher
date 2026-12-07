@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup lang="ts">
 import { ConsolePageLayout, createConsoleState, provideConsoleManager } from '@modrinth/ui'
 import { nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
@@ -124,7 +127,7 @@ provideConsoleManager({
 </script>
 
 <template>
-    <div data-onboarding-id="server-console" class="flex h-full min-h-0 min-w-0 flex-col pb-3">
+    <div class="flex h-full min-h-0 min-w-0 flex-col pb-3">
         <ServerTerminal :server="server" :view="view" @update:view="view = $event">
             <ConsolePageLayout ref="consoleLayout" />
         </ServerTerminal>

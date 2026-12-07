@@ -1,3 +1,7 @@
+<!-- SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors -->
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup>
 import { DownloadIcon, FolderSearchIcon, ListIcon, ScanEyeIcon, SearchIcon } from '@modrinth/assets'
 import {
@@ -11,7 +15,7 @@ import {
 } from '@modrinth/ui'
 import { open } from '@tauri-apps/plugin-dialog'
 import { platform } from '@tauri-apps/plugin-os'
-import { ref, watch } from 'vue'
+import { ref, shallowReactive, watch } from 'vue'
 
 import JavaArgumentsInput from '@/components/ui/JavaArgumentsInput.vue'
 import JavaSelector from '@/components/ui/JavaSelector.vue'
@@ -23,6 +27,7 @@ import { trackEvent } from '@/helpers/analytics'
 import { collectGcContext } from '@/helpers/gc/context'
 import { wait_for_install_job } from '@/helpers/install'
 import { getJavaArgumentPresets } from '@/helpers/java-argument-presets'
+import { confirmJavaSelection } from '@/helpers/java-selection'
 import {
     find_filtered_jres,
     get_java_default_versions,
@@ -44,6 +49,10 @@ const messages = defineMessages({
         id: 'app.settings.java.location',
         defaultMessage: 'Java {version} location',
     },
+    resetJavaLocation: {
+        id: 'app.settings.java.reset-location',
+        defaultMessage: 'Use automatic selection',
+    },
     findJava: {
         id: 'app.settings.java.find-java',
         defaultMessage: 'Find Java',
@@ -63,6 +72,20 @@ const messages = defineMessages({
     viewInstalled: {
         id: 'app.settings.java.view-installed',
         defaultMessage: 'View installed Java',
+    },
+    useConsoleJava: {
+        id: 'app.settings.java.use-console-java',
+        defaultMessage: 'Use java instead of javaw when launching Minecraft',
+    },
+    useConsoleJavaDescription: {
+        id: 'app.settings.java.use-console-java.description',
+        defaultMessage:
+            'On Windows, java.exe can open a console window when the game starts. javaw.exe starts without a console window.',
+    },
+    runtimeNameDescription: {
+        id: 'app.settings.java.runtime-name.description',
+        defaultMessage:
+            'Names such as Java(TM) identify the distribution. Use the version and executable path to tell installations apart.',
     },
     autoHighPerformanceMode: {
         id: 'app.settings.java.auto-high-performance-mode',
@@ -130,7 +153,7 @@ const scanMode = ref('')
 const showDeepScanConfirm = ref(false)
 const downloadJavaModal = ref(null)
 const installedJavaModal = ref(null)
-const defaultSaveQueues = new Map()
+const defaultSaveQueues = shallowReactive(new Map())
 
 const currentPlatform = await platform()
 const supportsHighPerformanceMode = ['windows', 'linux'].includes(currentPlatform)
@@ -138,12 +161,16 @@ const supportsMemoryOptimization = currentPlatform === 'windows'
 const settings = ref(await get().catch(handleError))
 const saveDraft = settings.value ? createSettingsPatchSaver(settings.value, update) : undefined
 const autoHighPerformanceMode = ref(settings.value?.auto_set_java_high_performance_mode ?? false)
+const useConsoleJava = ref(settings.value?.minecraft_use_console_java ?? false)
 
 const javaArgs = ref((settings.value?.extra_launch_args ?? []).join(' '))
 
 const memory = ref(
     settings.value?.memory
-        ? { optimize_before_launch: false, ...settings.value.memory }
+        ? {
+              ...settings.value.memory,
+              optimize_before_launch: settings.value.memory.optimize_before_launch ?? false,
+          }
         : { maximum: 2048, automatic: true, optimize_before_launch: false },
 )
 
@@ -178,13 +205,14 @@ await updateGcContext()
 watch(() => memory.value.maximum, updateGcContext)
 
 watch(
-    [autoHighPerformanceMode, memory, javaArgs],
+    [autoHighPerformanceMode, useConsoleJava, memory, javaArgs],
     async () => {
         if (!settings.value) return
 
         settings.value = {
             ...settings.value,
             auto_set_java_high_performance_mode: autoHighPerformanceMode.value,
+            minecraft_use_console_java: useConsoleJava.value,
             memory: memory.value,
             extra_launch_args: javaArgs.value.trim().split(/\s+/).filter(Boolean),
         }
@@ -283,7 +311,9 @@ async function handleManualAdd() {
     const javaInfo = await get_jre(filePath).catch(handleError)
     if (!javaInfo) return
 
-    await set_java_version(javaInfo).catch(handleError)
+    const selected = await confirmJavaSelection(javaInfo, formatMessage).catch(handleError)
+    if (!selected) return
+    await set_java_version(selected).catch(handleError)
     trackEvent('JavaManualSelect', { path: filePath })
 }
 
@@ -300,6 +330,9 @@ async function onJavaDownloaded(job) {
     <InstalledJavaModal ref="installedJavaModal" @changed="reloadDefaults" />
 
     <div class="settings-page flex flex-col gap-6">
+        <p class="m-0 text-sm text-[var(--color-text-tertiary)]">
+            {{ formatMessage(messages.runtimeNameDescription) }}
+        </p>
         <SettingsSection
             v-for="(javaVersion, index) in supportedJavaVersions"
             :key="`java-${javaVersion}`"
@@ -313,13 +346,23 @@ async function onJavaDownloaded(job) {
                     {{ formatMessage(messages.javaLocation, { version: javaVersion }) }}
                 </h2>
             </template>
-            <div class="p-4">
+            <div class="flex flex-col items-start gap-3 p-4">
                 <JavaSelector
                     :id="`java-selector-${javaVersion}`"
                     v-model="javaDefaults[javaVersion]"
                     :version="javaVersion"
                     @commit="saveDefault(javaVersion, $event)"
                 />
+                <Button
+                    v-if="javaDefaults[javaVersion]?.path"
+                    :id="`reset-java-location-${javaVersion}`"
+                    type="outlined"
+                    native-type="button"
+                    :disabled="defaultSaveQueues.has(javaVersion)"
+                    @click="saveDefault(javaVersion, null)"
+                >
+                    {{ formatMessage(messages.resetJavaLocation) }}
+                </Button>
             </div>
         </SettingsSection>
 
@@ -396,6 +439,32 @@ async function onJavaDownloaded(job) {
                     {{ formatMessage(messages.cancel) }}
                 </Button>
             </div>
+        </div>
+
+        <div
+            v-if="currentPlatform === 'windows'"
+            class="flex items-center justify-between gap-4 border-0 border-t border-solid border-button-border pt-5"
+        >
+            <div class="flex min-w-0 flex-col gap-1">
+                <label
+                    for="settings-target-java-use-console"
+                    class="text-sm font-semibold text-[var(--color-text-primary)]"
+                >
+                    {{ formatMessage(messages.useConsoleJava) }}
+                </label>
+                <p
+                    id="java-use-console-description"
+                    class="m-0 text-sm text-[var(--color-text-tertiary)]"
+                >
+                    {{ formatMessage(messages.useConsoleJavaDescription) }}
+                </p>
+            </div>
+            <Toggle
+                id="settings-target-java-use-console"
+                v-model="useConsoleJava"
+                aria-describedby="java-use-console-description"
+                :disabled="!settings"
+            />
         </div>
 
         <div

@@ -1,3 +1,7 @@
+<!-- SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors -->
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <template>
     <div
         v-if="instance"
@@ -125,6 +129,12 @@
                             v-if="instance?.symlink_target && symlinkWarning.isHidden.value"
                             class="w-1.5 h-1.5 rounded-full bg-surface-5"
                         ></div>
+                        <Badge
+                            v-if="unavailableLinkedInstanceId === instance.id"
+                            v-tooltip="formatMessage(messages.linkedDirectoryUnavailableHelp)"
+                            color="orange"
+                            :type="formatMessage(messages.linkedDirectoryUnavailable)"
+                        />
                         <SymlinkInstanceWarning
                             v-if="instance?.symlink_target && symlinkWarning.isHidden.value"
                             :symlink-target="instance.symlink_target"
@@ -133,7 +143,7 @@
                     </div>
                 </template>
                 <template #actions>
-                    <div data-onboarding-id="instance-actions" class="flex gap-2">
+                    <div class="flex gap-2">
                         <Button
                             v-if="
                                 [
@@ -164,7 +174,7 @@
                             {{ formatMessage(commonMessages.repairButton) }}
                         </Button>
                         <Button
-                            v-else-if="playing === true"
+                            v-else-if="playing === true && !loading"
                             type="colored"
                             color="red"
                             size="xl"
@@ -179,6 +189,11 @@
                         </Button>
                         <Button
                             v-else-if="playing === false && loading === false && !isServerInstance"
+                            v-tooltip="
+                                unavailableLinkedInstanceId === instance.id
+                                    ? formatMessage(messages.linkedDirectoryUnavailableHelp)
+                                    : undefined
+                            "
                             type="colored"
                             color="brand"
                             size="xl"
@@ -209,9 +224,17 @@
                                     },
                                 ]"
                             >
-                                <div class="w-0 text-xl relative top-0.5 right-2.5">
-                                    <DropdownIcon />
-                                </div>
+                                <template #trigger>
+                                    <Button
+                                        type="colored"
+                                        color="brand"
+                                        size="xl"
+                                        icon-only
+                                        :label="formatMessage(commonMessages.moreOptionsButton)"
+                                    >
+                                        <DropdownIcon />
+                                    </Button>
+                                </template>
 
                                 <template #join_server>
                                     <PlayIcon />
@@ -224,7 +247,7 @@
                             </OverflowMenu>
                         </ButtonGroup>
                         <Button
-                            v-else-if="loading === true && playing === false"
+                            v-else-if="loading === true"
                             type="colored"
                             color="brand"
                             size="xl"
@@ -263,7 +286,18 @@
                                     : []),
                             ]"
                         >
-                            <MoreVerticalIcon />
+                            <template #trigger>
+                                <Button
+                                    v-tooltip="formatMessage(commonMessages.moreOptionsButton)"
+                                    type="quiet"
+                                    size="xl"
+                                    circular
+                                    icon-only
+                                    :label="formatMessage(commonMessages.moreOptionsButton)"
+                                >
+                                    <MoreVerticalIcon />
+                                </Button>
+                            </template>
                             <template #share-instance>
                                 <UserPlusIcon /> {{ formatMessage(messages.shareInstance) }}
                             </template>
@@ -288,17 +322,14 @@
                 </template>
             </ContentPageHeader>
         </div>
-        <div
-            data-onboarding-id="instance-tabs"
-            :class="['px-6', { 'shrink-0': isFixedRender, hidden: isStudioMode }]"
-        >
+        <div :class="['px-6', { 'shrink-0': isFixedRender, hidden: isStudioMode }]">
             <SymlinkInstanceWarning
                 v-if="instance?.symlink_target && !symlinkWarning.isHidden.value"
                 :symlink-target="instance.symlink_target"
                 class="mb-3"
                 dismissible
             />
-            <NavTabs v-if="!hideInstanceTabs" :links="tabs" />
+            <NavTabs v-if="!hideInstanceTabs" :links="tabs" route-sync />
         </div>
         <div
             :class="['p-6 pt-4', { 'flex min-h-0 flex-1 flex-col overflow-hidden': isFixedRender }]"
@@ -436,6 +467,7 @@ import {
     fetchCachedServerStatus,
     getFreshCachedServerStatus,
 } from '@/composables/instances/use-server-status-query'
+import { useScopedEventListeners } from '@/composables/use-scoped-event-listeners'
 import { useInstanceConsole } from '@/composables/useInstanceConsole'
 import { useMinecraftLaunchError } from '@/composables/useMinecraftLaunchError'
 import { useNetworkStatus } from '@/composables/useNetworkStatus'
@@ -458,6 +490,7 @@ import {
     run,
 } from '@/helpers/instance'
 import { getDisplayInstanceIcon } from '@/helpers/instance-icons'
+import { instanceLaunchStartedAt } from '@/helpers/instance-launch-state'
 import { get_by_instance_id } from '@/helpers/process'
 import { createRequestGeneration } from '@/helpers/request-generation'
 import type { GameInstance } from '@/helpers/types'
@@ -467,6 +500,8 @@ import { injectServerInstall } from '@/providers/server-install'
 import { handleSevereError } from '@/store/error.js'
 import { useBreadcrumbs, useTheming } from '@/store/state'
 
+import { instanceContentKeys, retainInstanceView } from './instance-view-cache'
+import { instanceKeys } from './query-options'
 import { isActiveUpgradeJobForInstance, isUnmanagedUpgradeEligible } from './upgrade/entry'
 
 dayjs.extend(duration)
@@ -482,6 +517,18 @@ const props = defineProps<{
 const { formatMessage } = useVIntl()
 
 const messages = defineMessages({
+    linkedDirectoryUnavailable: {
+        id: 'app.instance.linked-directory-unavailable',
+        defaultMessage: 'Linked folder unavailable',
+    },
+    linkedDirectoryUnavailableHelp: {
+        id: 'app.instance.linked-directory-unavailable-help',
+        defaultMessage: 'Restore the Minecraft folder or update its location in launcher settings.',
+    },
+    instanceNotFound: {
+        id: 'app.instance.not-found',
+        defaultMessage: 'This instance is no longer available.',
+    },
     neverPlayed: { id: 'app.instance.never-played', defaultMessage: 'Never played' },
     upgradedTo: {
         id: 'app.instance.post-upgrade-status',
@@ -536,22 +583,52 @@ const handleMinecraftLaunchError = useMinecraftLaunchError()
 const showInstancePlayTime = computed(() => themeStore.getFeatureFlag('show_instance_play_time'))
 const { offline } = useNetworkStatus()
 
-const instance = ref<GameInstance>()
+function cachedInstance(instanceId: string) {
+    const detail = queryClient.getQueryState<GameInstance>(instanceKeys.detail(instanceId))
+    const list = queryClient.getQueryState<GameInstance[]>(instanceKeys.list())
+    const summary = list?.data?.find(({ id }) => id === instanceId)
+    return list?.data && list.dataUpdatedAt > (detail?.dataUpdatedAt ?? 0)
+        ? summary
+        : (detail?.data ?? summary)
+}
+
+retainInstanceView(computed(() => instanceKeys.detail(props.id)))
+const instance = ref<GameInstance>(cachedInstance(props.id))
+const instancePending = ref(!instance.value)
+const unavailableLinkedInstanceId = ref<string | null>(null)
 const instanceId = computed(() => instance.value?.id)
 const postUpgradeNoticeQuery = usePostUpgradeNotice(() => instance.value?.id ?? props.id)
 const postUpgradeNotice = computed(() => postUpgradeNoticeQuery.data.value ?? null)
 const symlinkWarning = useSymlinkWarningDismiss(instanceId)
 const playing = ref(false)
-const loading = ref(false)
+const localLoading = ref(false)
+const launchStartedAt = computed(() => instanceLaunchStartedAt(props.id))
+const loading = computed(() => localLoading.value || launchStartedAt.value !== undefined)
 const launchElapsedSeconds = ref(0)
 const subpagePending = ref(false)
 const stopping = ref(false)
 const exportModal = ref<InstanceType<typeof ExportModal>>()
 let launchElapsedTimer: ReturnType<typeof setInterval> | undefined
 
-useLoadingBarToken(subpagePending)
+watch(
+    launchStartedAt,
+    (startedAt) => {
+        clearInterval(launchElapsedTimer)
+        launchElapsedSeconds.value = 0
+        if (startedAt === undefined) return
+        const updateElapsed = () => {
+            launchElapsedSeconds.value = Math.floor((Date.now() - startedAt) / 1000)
+        }
+        updateElapsed()
+        launchElapsedTimer = setInterval(updateElapsed, 1000)
+    },
+    { immediate: true },
+)
 
-const isServerInstance = ref(false)
+useLoadingBarToken(subpagePending)
+useLoadingBarToken(instancePending)
+
+const isServerInstance = ref(instance.value?.link?.type === 'server_project_modpack')
 const linkedProjectV3 = ref<Labrinth.Projects.v3.Project>()
 const selected = ref<unknown[]>([])
 const canUpgradeInstance = computed(() =>
@@ -568,7 +645,7 @@ const recentPlays = computed(
 const playersOnline = ref<number | undefined>(undefined)
 const ping = ref<number | undefined>(undefined)
 const loadingServerPing = ref(false)
-const activeInstanceId = ref<string>()
+const activeInstanceId = ref(instance.value?.id)
 const loaderIcon = computed(() =>
     instance.value?.loader ? getLoaderIcon(instance.value.loader) : undefined,
 )
@@ -620,7 +697,16 @@ async function fetchInstance() {
         }
     })
     if (!isCurrent() || !instanceReads.isCurrent(read, props.id)) return
-    if (!nextInstance) return
+    instancePending.value = false
+    if (nextInstance === null) {
+        queryClient.removeQueries({ queryKey: instanceKeys.detail(requestedId), exact: true })
+        queryClient.removeQueries({ queryKey: instanceContentKeys(requestedId) })
+        instance.value = undefined
+        addNotification({ type: 'warning', title: formatMessage(messages.instanceNotFound) })
+        await router.replace({ name: 'Overview' })
+        return
+    }
+    if (nextInstance === undefined) return
     const linkChanged =
         instance.value?.id !== nextInstance?.id ||
         instance.value?.link?.type !== nextInstance?.link?.type ||
@@ -629,8 +715,23 @@ async function fetchInstance() {
         linkedProjectV3.value = undefined
         resetServerStatus()
     }
-    instance.value = nextInstance ?? undefined
+    instance.value = queryClient.setQueryData<GameInstance>(
+        instanceKeys.detail(requestedId),
+        nextInstance,
+    )
     activeInstanceId.value = nextInstance?.id
+    if (nextInstance.linked_dot_minecraft) {
+        void get_full_path(requestedId).then(
+            () => {
+                if (isCurrent()) unavailableLinkedInstanceId.value = null
+            },
+            () => {
+                if (isCurrent()) unavailableLinkedInstanceId.value = requestedId
+            },
+        )
+    } else {
+        unavailableLinkedInstanceId.value = null
+    }
     isServerInstance.value =
         nextInstance?.link?.type === 'server_project_modpack' ||
         linkedProjectV3.value?.minecraft_server != null
@@ -732,16 +833,14 @@ async function updatePlayState() {
     playing.value = Array.isArray(runningProcesses) && runningProcesses.length > 0
 }
 
-await fetchInstance()
-watch(
-    () => props.id,
-    async () => {
-        if (route.path.startsWith('/instance')) {
-            await fetchInstance()
-        }
-    },
-)
-
+const { subscribe, isDisposed, addCleanup } = useScopedEventListeners()
+addCleanup(() => {
+    instanceReads.invalidate()
+    processReads.invalidate()
+    instancePageClosed = true
+    instanceGeneration++
+    clearInterval(launchElapsedTimer)
+})
 const basePath = computed(
     () => `/instance/${encodeURIComponent(displayedInstanceRoute.value.params.id as string)}`,
 )
@@ -804,7 +903,12 @@ function updateBreadcrumbs() {
 updateBreadcrumbs()
 
 watch(
-    () => instance.value?.id,
+    () => [
+        instance.value?.id,
+        instance.value?.name,
+        instance.value?.icon_path,
+        instance.value?.loader,
+    ],
     () => {
         updateBreadcrumbs()
     },
@@ -815,11 +919,7 @@ const options = ref<InstanceType<typeof ContextMenu> | null>(null)
 const startInstance = async (context: string) => {
     if (!instance.value) return
 
-    loading.value = true
-    launchElapsedSeconds.value = 0
-    launchElapsedTimer = setInterval(() => {
-        launchElapsedSeconds.value += 1
-    }, 1000)
+    if (loading.value) return
     try {
         const result = await run(props.id)
         const gcNotice = result.gc_notice
@@ -841,10 +941,6 @@ const startInstance = async (context: string) => {
         if (!handled) {
             handleSevereError(err, { instanceId: props.id })
         }
-    } finally {
-        clearInterval(launchElapsedTimer)
-        launchElapsedTimer = undefined
-        loading.value = false
     }
 
     trackEvent('InstanceStart', {
@@ -870,31 +966,33 @@ const stopInstance = async (context: string) => {
 
 const handlePlayServer = async () => {
     if (!instance.value?.link?.project_id) return
-    loading.value = true
+    localLoading.value = true
     try {
         await playServerProject(instance.value.link.project_id)
     } finally {
         await updatePlayState()
-        loading.value = false
+        localLoading.value = false
     }
 }
 
 const repairInstance = async () => {
+    const currentInstance = instance.value
+    if (!currentInstance) return
     if (
-        instance.value.install_stage !== 'pack_installed' &&
-        (instance.value.link?.type === 'modrinth_modpack' ||
-            instance.value.link?.type === 'server_project_modpack')
+        currentInstance.install_stage !== 'pack_installed' &&
+        (currentInstance.link?.type === 'modrinth_modpack' ||
+            currentInstance.link?.type === 'server_project_modpack')
     ) {
-        await install_pack_to_existing_instance(instance.value.id, {
+        await install_pack_to_existing_instance(currentInstance.id, {
             type: 'fromVersionId',
             project_id:
-                instance.value.link.project_id ?? instance.value.link.server_project_id ?? '',
+                currentInstance.link.project_id ?? currentInstance.link.server_project_id ?? '',
             version_id:
-                instance.value.link.version_id ?? instance.value.link.content_version_id ?? '',
-            title: instance.value.name,
+                currentInstance.link.version_id ?? currentInstance.link.content_version_id ?? '',
+            title: currentInstance.name,
         }).catch(handleError)
     } else {
-        await install_existing_instance(instance.value.id, false).catch(handleError)
+        await install_existing_instance(currentInstance.id, false).catch(handleError)
     }
 }
 
@@ -931,33 +1029,35 @@ const openUpgrade = async () => {
 
 const handleRightClick = (event: MouseEvent) => {
     const baseOptions = [
-        { name: 'add_content', section: 'manage', shown: !instance.value.link },
+        { name: 'add_content', section: 'manage', shown: !instance.value?.link },
         { type: 'divider' },
         { name: 'edit', section: 'manage' },
         { name: 'open_folder', section: 'navigate' },
         { name: 'copy_path', section: 'navigate' },
-    ]
+    ] as const
 
     options.value?.showMenu(
         event,
         instance.value,
-        playing.value
-            ? [
-                  {
-                      name: 'stop',
-                      section: 'primary',
-                      color: 'danger',
-                  },
-                  ...baseOptions,
-              ]
-            : [
-                  {
-                      name: 'play',
-                      section: 'primary',
-                      color: 'primary',
-                  },
-                  ...baseOptions,
-              ],
+        loading.value
+            ? [...baseOptions]
+            : playing.value
+              ? [
+                    {
+                        name: 'stop',
+                        section: 'primary',
+                        color: 'danger',
+                    },
+                    ...baseOptions,
+                ]
+              : [
+                    {
+                        name: 'play',
+                        section: 'primary',
+                        color: 'primary',
+                    },
+                    ...baseOptions,
+                ],
     )
 }
 
@@ -991,28 +1091,39 @@ const handleOptionsClick = async (args: { option: string; item: unknown }) => {
     }
 }
 
-const unlistenInstances = await instance_listener(
-    async (event: { instance_id: string; event: string }) => {
-        if (event.instance_id !== props.id) return
-        if (event.event === 'removed' || route.path === '/') {
-            if (route.path !== '/') {
-                await router.push({ path: '/' })
-            }
-            return
+void subscribe(instance_listener, async (event: { instance_id: string; event: string }) => {
+    if (event.instance_id !== props.id) return
+    if (event.event === 'removed' || route.path === '/') {
+        if (event.event === 'removed') {
+            queryClient.removeQueries({ queryKey: instanceKeys.detail(props.id), exact: true })
+            queryClient.removeQueries({ queryKey: instanceContentKeys(props.id) })
+            instanceReads.invalidate()
         }
-        const requestedId = props.id
-        await fetchInstance()
-        void queryClient.invalidateQueries({ queryKey: postUpgradeNoticeQueryKey(requestedId) })
-    },
-)
+        if (route.path !== '/') {
+            await router.push({ path: '/' })
+        }
+        return
+    }
+    if (event.event !== 'edited') return
+    const requestedId = props.id
+    await fetchInstance()
+    if (!isDisposed()) {
+        void queryClient.invalidateQueries({
+            queryKey: postUpgradeNoticeQueryKey(requestedId),
+        })
+    }
+}).catch(handleError)
 
-const unlistenProcesses = await process_listener((e: { event: string; instance_id: string }) => {
-    if (e.event === 'finished' && e.instance_id === props.id) {
+void subscribe(process_listener, (e: { event: string; instance_id: string }) => {
+    if (e.event === 'launched' && e.instance_id === props.id) {
+        processReads.invalidate()
+        playing.value = true
+    } else if (e.event === 'finished' && e.instance_id === props.id) {
         processReads.invalidate()
         playing.value = false
         void queryClient.invalidateQueries({ queryKey: postUpgradeNoticeQueryKey(props.id) })
     }
-})
+}).catch(handleError)
 
 const settingsModal = ref<InstanceType<typeof InstanceSettingsModal>>()
 
@@ -1038,16 +1149,22 @@ const timePlayedHumanized = computed(() => {
     return seconds + ' second' + (seconds > 1 ? 's' : '')
 })
 
+watch(
+    () => props.id,
+    (id, previousId) => {
+        if (previousId !== undefined) {
+            instance.value = cachedInstance(id)
+            instancePending.value = !instance.value
+            playing.value = false
+        }
+        if (route.path.startsWith('/instance')) void fetchInstance()
+    },
+    { immediate: true },
+)
+
 onUnmounted(() => {
-    instanceReads.invalidate()
-    processReads.invalidate()
-    instancePageClosed = true
-    instanceGeneration++
-    clearInterval(launchElapsedTimer)
-    unlistenProcesses()
-    unlistenInstances()
     const instanceId = displayedInstanceRoute.value.params.id
-    if (instanceId) {
+    if (typeof instanceId === 'string' && instanceId) {
         const { destroy } = useInstanceConsole(instanceId)
         destroy()
     }

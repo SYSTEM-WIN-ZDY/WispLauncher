@@ -1,3 +1,7 @@
+<!-- SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors -->
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <template>
     <Button
         v-if="showUpdatePill"
@@ -15,7 +19,10 @@
     >
         <RefreshCwIcon v-if="finishedDownloading" :class="{ 'animate-spin': restarting }" />
         <DownloadIcon v-else />
-        <span v-if="isUpdateDownloading">
+        <span v-if="isUpdateDownloading && downloadProgress === 0">
+            {{ formatMessage(messages.preparingUpdate) }}
+        </span>
+        <span v-else-if="isUpdateDownloading">
             {{ formatMessage(messages.downloadingUpdate) }}
             <span class="inline-block w-[3ch] text-right tabular-nums">{{ downloadPercent }}%</span>
         </span>
@@ -45,6 +52,10 @@ const messages = defineMessages({
         id: 'app.action-bar.downloading-update',
         defaultMessage: 'Downloading update',
     },
+    preparingUpdate: {
+        id: 'app.action-bar.preparing-update',
+        defaultMessage: 'Preparing',
+    },
     reloadToUpdate: {
         id: 'app.action-bar.reload-to-update',
         defaultMessage: 'Reload to update',
@@ -57,6 +68,7 @@ const {
     downloadProgress,
     finishedDownloading,
     isVisible: isUpdateVisible,
+    manualInstall,
     metered,
     restarting,
 } = appUpdateState
@@ -67,14 +79,15 @@ const isUpdateDownloading = computed(
         (downloadProgress.value > 0 && downloadProgress.value < 1 && !finishedDownloading.value),
 )
 const showUpdatePill = computed(
-    () => isUpdateVisible.value && (finishedDownloading.value || metered.value),
+    () =>
+        isUpdateVisible.value &&
+        (isUpdateDownloading.value ||
+            finishedDownloading.value ||
+            metered.value ||
+            manualInstall.value),
 )
 const animateReadyPill = ref(false)
 const updateLabel = computed(() => {
-    if (isUpdateDownloading.value) {
-        return formatMessage(messages.downloadingUpdate)
-    }
-
     if (finishedDownloading.value) {
         return formatMessage(messages.reloadToUpdate)
     }

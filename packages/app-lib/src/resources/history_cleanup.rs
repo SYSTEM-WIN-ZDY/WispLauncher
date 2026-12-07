@@ -1,8 +1,14 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 use super::*;
+use crate::state::store::resource_execution_journals::ResourceExecutionJournals;
+use crate::state::store::resource_history::ResourceHistory;
+use crate::state::store::resource_history_cleanup_plans::ResourceHistoryCleanupPlans;
 use serde::{Deserialize, Serialize};
-use sqlx::Row;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
+    io::ErrorKind,
     path::{Path, PathBuf},
 };
 
@@ -27,13 +33,26 @@ mod path_tests {
             cfg!(windows)
         );
     }
-}
-fn db(error: sqlx::Error) -> ResourceError {
-    ResourceError::Database(error.to_string())
+
+    #[tokio::test]
+    async fn backup_probe_does_not_treat_other_io_errors_as_missing() {
+        let temp = tempfile::tempdir().unwrap();
+        let parent = temp.path().join("not-a-directory");
+        std::fs::write(&parent, b"file").unwrap();
+        let nested = parent.join("nested/backup.old");
+        assert!(super::backup_exists(&nested).await.is_err());
+        std::fs::remove_file(parent).unwrap();
+        assert!(!super::backup_exists(&nested).await.unwrap());
+    }
 }
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct CleanupDraft {
+    #[serde(
+        default = "crate::state::store::compatibility::legacy_protocol",
+        alias = "schemaVersion"
+    )]
+    pub(super) schema_version: u32,
     #[serde(flatten)]
     pub(super) plan: ResourceHistoryCleanupPlan,
     #[serde(default)]
@@ -42,10 +61,22 @@ pub(super) struct CleanupDraft {
     pub(super) committed: bool,
 }
 
+impl CleanupDraft {
+    fn staged_files(
+        &self,
+    ) -> impl Iterator<Item = (&ResourceBackupFile, &str)> {
+        self.plan
+            .files
+            .iter()
+            .filter(|file| file.exists)
+            .zip(self.moves.iter().map(String::as_str))
+    }
+}
+
 async fn recover(draft: &CleanupDraft, root: &Path) -> ResourceResult<()> {
-    for (file, temporary) in draft.plan.files.iter().zip(&draft.moves) {
+    for (file, temporary) in draft.staged_files() {
         let temporary = super::execution::checked_path(root, temporary)?;
-        if !temporary.exists() {
+        if !backup_exists(&temporary).await? {
             continue;
         }
         if !super::execution::matches_file(&temporary, &file.integrity).await? {
@@ -58,7 +89,7 @@ async fn recover(draft: &CleanupDraft, root: &Path) -> ResourceResult<()> {
         } else {
             let original =
                 super::execution::checked_path(root, &file.relative_path)?;
-            if original.exists() {
+            if backup_exists(&original).await? {
                 return Err(invalid(
                     "backup path occupied during cleanup recovery",
                 ));
@@ -76,16 +107,26 @@ async fn recover_pending(
     root: &Path,
     state: &crate::State,
 ) -> ResourceResult<()> {
-    let rows: Vec<String> = sqlx::query_scalar("SELECT payload FROM resource_history_cleanup_plans WHERE instance_id = ?").bind(instance_id).fetch_all(&state.pool).await.map_err(db)?;
+    let rows = ResourceHistoryCleanupPlans::payloads_for_instance(
+        &state.data,
+        instance_id,
+    )
+    .await?;
     for payload in rows {
-        let mut draft: CleanupDraft = serde_json::from_str(&payload)?;
+        let mut draft: CleanupDraft =
+            crate::state::store::compatibility::decode_payload(&payload)?;
         if draft.moves.is_empty() {
             continue;
         }
         idle(instance_id, state).await?;
         recover(&draft, root).await?;
         draft.moves.clear();
-        sqlx::query("UPDATE resource_history_cleanup_plans SET payload = ?, consumed = 1 WHERE id = ?").bind(serde_json::to_string(&draft)?).bind(draft.plan.id.as_str()).execute(&state.pool).await.map_err(db)?;
+        ResourceHistoryCleanupPlans::consume(
+            &state.data,
+            draft.plan.id.as_str(),
+            &serde_json::to_string(&draft)?,
+        )
+        .await?;
     }
     Ok(())
 }
@@ -127,6 +168,14 @@ async fn root(
 }
 
 async fn idle(instance_id: &str, state: &crate::State) -> ResourceResult<()> {
+    if crate::state::instance_has_running_process(instance_id, state).await? {
+        return Err(invalid("Cleanup deferred while the instance is running"));
+    }
+    crate::state::store::compatibility::ensure_history_cleanup_supported(
+        &state.pool,
+        instance_id,
+    )
+    .await?;
     for job in crate::install::store::list(false, state).await? {
         let snapshot = job.snapshot();
         if matches!(
@@ -143,8 +192,9 @@ async fn idle(instance_id: &str, state: &crate::State) -> ResourceResult<()> {
             ));
         }
     }
-    let journal: i64 = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM resource_execution_journals journal JOIN resource_operation_plans plan ON plan.id = journal.plan_id WHERE plan.instance_id = ?)").bind(instance_id).fetch_one(&state.pool).await.map_err(db)?;
-    if journal != 0 {
+    if ResourceExecutionJournals::pending_for_instance(&state.data, instance_id)
+        .await?
+    {
         return Err(invalid(
             "resource recovery must complete before cleaning backups",
         ));
@@ -184,6 +234,39 @@ async fn file_integrity(path: &Path) -> ResourceResult<ArtifactIntegrity> {
     })
 }
 
+async fn backup_exists(path: &Path) -> ResourceResult<bool> {
+    match tokio::fs::symlink_metadata(path).await {
+        Ok(metadata)
+            if metadata.is_file()
+                && !super::export::scan::linked(&metadata) =>
+        {
+            Ok(true)
+        }
+        Ok(_) => Err(invalid("backup path is not a regular file")),
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            for parent in path.ancestors().skip(1) {
+                match tokio::fs::symlink_metadata(parent).await {
+                    Ok(metadata)
+                        if metadata.is_dir()
+                            && !super::export::scan::linked(&metadata) =>
+                    {
+                        return Ok(false);
+                    }
+                    Ok(_) => {
+                        return Err(invalid(
+                            "backup parent is not a regular directory",
+                        ));
+                    }
+                    Err(error) if error.kind() == ErrorKind::NotFound => {}
+                    Err(error) => return Err(invalid(error.to_string())),
+                }
+            }
+            Err(invalid(error.to_string()))
+        }
+        Err(error) => Err(invalid(error.to_string())),
+    }
+}
+
 pub async fn scan(
     instance_id: String,
 ) -> ResourceResult<Vec<ResourceBackupFile>> {
@@ -209,8 +292,12 @@ pub(crate) async fn scan_with_state(
         if !plans::safe_relative_path(&relative) {
             continue;
         }
+        if history.backup_retired {
+            continue;
+        }
+        known.insert(path_identity(&relative));
         let path = super::execution::checked_path(&root, &relative)?;
-        let exists = path.is_file();
+        let exists = backup_exists(&path).await?;
         let integrity = if exists {
             file_integrity(&path).await?
         } else {
@@ -219,7 +306,6 @@ pub(crate) async fn scan_with_state(
                 hashes: vec![],
             }
         };
-        known.insert(relative.clone());
         result.push(ResourceBackupFile {
             original_file_name: history
                 .previous
@@ -237,7 +323,7 @@ pub(crate) async fn scan_with_state(
             history_id: Some(history.id),
             relative_path: relative,
             integrity,
-            rollback_available: history.backup_available,
+            rollback_available: exists && history.backup_available,
             recognized: true,
             exists,
         });
@@ -273,7 +359,7 @@ pub(crate) async fn scan_with_state(
                 }
             } else if kind.is_file()
                 && relative.ends_with(".old")
-                && !known.contains(&relative)
+                && !known.contains(&path_identity(&relative))
             {
                 let path = super::execution::checked_path(&root, &relative)?;
                 let id = HistoryId::new(format!(
@@ -321,11 +407,9 @@ pub(crate) async fn prepare_with_state(
         .into_iter()
         .filter(|file| selected.contains(&file.id))
         .collect();
-    if files.len() != ids.len()
-        || files.iter().any(|file| !file.recognized || !file.exists)
-    {
+    if files.len() != ids.len() || files.iter().any(|file| !file.recognized) {
         return Err(invalid(
-            "selected backups are missing or have no verified backup provenance",
+            "selected backups are no longer eligible for cleanup",
         ));
     }
     let entries = super::history::list_with_state(instance_id, None, state)
@@ -334,7 +418,9 @@ pub(crate) async fn prepare_with_state(
         .filter(|entry| selected.contains(&entry.id))
         .collect();
     let mut paths = HashSet::new();
-    files.retain(|file| paths.insert(path_identity(&file.relative_path)));
+    files.retain(|file| {
+        !file.exists || paths.insert(path_identity(&file.relative_path))
+    });
     let plan = ResourceHistoryCleanupPlan {
         id: PlanId::new(uuid::Uuid::new_v4().to_string())?,
         revision: 1,
@@ -346,7 +432,19 @@ pub(crate) async fn prepare_with_state(
         issues: vec![],
     };
     validate(&plan, state).await?;
-    sqlx::query("INSERT INTO resource_history_cleanup_plans(id, instance_id, revision, payload) VALUES (?, ?, ?, ?)").bind(plan.id.as_str()).bind(instance_id).bind(plan.revision).bind(serde_json::to_string(&plan)?).execute(&state.pool).await.map_err(db)?;
+    ResourceHistoryCleanupPlans::insert(
+        &state.data,
+        plan.id.as_str(),
+        instance_id,
+        plan.revision,
+        &serde_json::to_string(&CleanupDraft {
+            schema_version: 1,
+            plan: plan.clone(),
+            moves: Vec::new(),
+            committed: false,
+        })?,
+    )
+    .await?;
     Ok(plan)
 }
 
@@ -362,30 +460,52 @@ async fn validate(
     }
     let root = root(&plan.instance_id, state).await?;
     let selected: HashSet<_> =
-        plan.entries.iter().map(|entry| &entry.id).collect();
-    let rows = sqlx::query("SELECT id, backup_relative_path FROM resource_history WHERE instance_id = ? AND backup_available = 1").bind(&plan.instance_id).fetch_all(&state.pool).await.map_err(db)?;
-    let mut retained_paths = HashSet::new();
-    for row in rows {
-        let id = HistoryId::new(row.get::<String, _>("id"))?;
-        if !selected.contains(&id)
-            && let Some(path) =
-                row.get::<Option<String>, _>("backup_relative_path")
-        {
-            retained_paths.insert(path_identity(&path));
-        }
+        plan.entries.iter().map(|entry| entry.id.as_str()).collect();
+    let active_paths: HashMap<_, _> =
+        ResourceHistory::backups_for_instance(&state.data, &plan.instance_id)
+            .await?
+            .into_iter()
+            .filter_map(|(id, path)| path.map(|path| (id, path)))
+            .collect();
+    if plan.entries.iter().any(|entry| {
+        !active_paths.get(entry.id.as_str()).is_some_and(|path| {
+            entry.backup_relative_path.as_ref() == Some(path)
+        })
+    }) {
+        return Err(invalid("backup reference changed since cleanup review"));
     }
-    let current_paths: Vec<String> = sqlx::query_scalar("SELECT file.relative_path FROM instance_files file JOIN instance_content_entries entry ON entry.file_id = file.id WHERE file.instance_id = ? UNION ALL SELECT relative_path FROM store_instance_files WHERE instance_id = ?").bind(&plan.instance_id).bind(&plan.instance_id).fetch_all(&state.pool).await.map_err(db)?;
+    let retained_paths: HashSet<_> = active_paths
+        .iter()
+        .filter(|(id, _)| !selected.contains(id.as_str()))
+        .map(|(_, path)| path_identity(path))
+        .collect();
+    let current_paths = crate::state::instances::adapters::sqlite::content_store_files::get_current_paths(&plan.instance_id, &state.pool)
+        .await
+        .map_err(|error| ResourceError::Database(error.to_string()))?;
     let current_paths: HashSet<_> = current_paths
         .into_iter()
         .map(|path| path_identity(&path))
         .collect();
     for file in &plan.files {
         let path = super::execution::checked_path(&root, &file.relative_path)?;
+        let verified = match &file.history_id {
+            Some(id) => {
+                selected.contains(id.as_str())
+                    && active_paths.get(id.as_str())
+                        == Some(&file.relative_path)
+            }
+            None => file.exists && recognizable(&file.relative_path),
+        };
         if !file.recognized
-            || (file.history_id.is_none() && !recognizable(&file.relative_path))
-            || !super::execution::matches_file(&path, &file.integrity).await?
+            || !verified
+            || backup_exists(&path).await? != file.exists
         {
-            return Err(invalid("backup changed since cleanup review"));
+            return Err(invalid("backup file changed since cleanup review"));
+        }
+        if file.exists
+            && !super::execution::matches_file(&path, &file.integrity).await?
+        {
+            return Err(invalid("backup file changed since cleanup review"));
         }
         let path_key = path_identity(&file.relative_path);
         if current_paths.contains(&path_key) {
@@ -393,7 +513,7 @@ async fn validate(
                 "backup is still referenced as current instance content",
             ));
         }
-        if retained_paths.contains(&path_key) {
+        if file.exists && retained_paths.contains(&path_key) {
             return Err(invalid(
                 "backup is still required by another history entry",
             ));
@@ -416,20 +536,22 @@ pub(crate) async fn execute_with_state(
     state: &crate::State,
 ) -> ResourceResult<ResourceHistoryCleanupResult> {
     let _writer = state.acquire_install_db_permit().await?;
-    let payload: String = sqlx::query_scalar("SELECT payload FROM resource_history_cleanup_plans WHERE id = ? AND revision = ? AND consumed = 0").bind(id.as_str()).bind(revision).fetch_optional(&state.pool).await.map_err(db)?.ok_or_else(|| invalid("cleanup plan expired or already executed"))?;
-    let mut draft: CleanupDraft = serde_json::from_str(&payload)?;
+    let payload = ResourceHistoryCleanupPlans::open_payload(
+        &state.data,
+        id.as_str(),
+        revision,
+    )
+    .await?
+    .ok_or_else(|| invalid("cleanup plan expired or already executed"))?;
+    let mut draft: CleanupDraft =
+        crate::state::store::compatibility::decode_payload(&payload)?;
     let plan = draft.plan.clone();
     let _lock = state
         .lock_instance_content_exclusive(&plan.instance_id)
         .await;
-    let consumed: i64 = sqlx::query_scalar(
-        "SELECT consumed FROM resource_history_cleanup_plans WHERE id = ?",
-    )
-    .bind(id.as_str())
-    .fetch_one(&state.pool)
-    .await
-    .map_err(db)?;
-    if consumed != 0 {
+    let consumed =
+        ResourceHistoryCleanupPlans::consumed(&state.data, id.as_str()).await?;
+    if consumed {
         return Err(invalid("cleanup plan already executed"));
     }
     let root = root(&plan.instance_id, state).await?;
@@ -441,6 +563,9 @@ pub(crate) async fn execute_with_state(
     }
     validate(&plan, state).await?;
     for (index, file) in plan.files.iter().enumerate() {
+        if !file.exists {
+            continue;
+        }
         let parent = file
             .relative_path
             .rsplit_once('/')
@@ -450,44 +575,113 @@ pub(crate) async fn execute_with_state(
             "{parent}.resource-cleanup-{}-{index}.old",
             plan.id.as_str()
         );
-        if super::execution::checked_path(&root, &temporary)?.exists() {
+        let staging_path = super::execution::checked_path(&root, &temporary)?;
+        if backup_exists(&staging_path).await? {
             return Err(invalid("cleanup staging path occupied"));
         }
         draft.moves.push(temporary);
     }
-    sqlx::query("UPDATE resource_history_cleanup_plans SET payload = ? WHERE id = ? AND consumed = 0").bind(serde_json::to_string(&draft)?).bind(id.as_str()).execute(&state.pool).await.map_err(db)?;
+    if !draft.moves.is_empty() {
+        ResourceHistoryCleanupPlans::save_progress(
+            &state.data,
+            id.as_str(),
+            &serde_json::to_string(&draft)?,
+        )
+        .await?;
+    }
     let commit = async {
-        for (file, temporary) in plan.files.iter().zip(&draft.moves) {
-            let path = super::execution::checked_path(&root, &file.relative_path)?;
-            if !super::execution::matches_file(&path, &file.integrity).await? { return Err(invalid("backup changed while cleaning")); }
-            tokio::fs::rename(path, super::execution::checked_path(&root, temporary)?).await.map_err(|error| invalid(error.to_string()))?;
+        for (file, temporary) in draft.staged_files() {
+            let path =
+                super::execution::checked_path(&root, &file.relative_path)?;
+            if !backup_exists(&path).await?
+                || !super::execution::matches_file(&path, &file.integrity)
+                    .await?
+            {
+                return Err(invalid("backup changed while cleaning"));
+            }
+            tokio::fs::rename(
+                path,
+                super::execution::checked_path(&root, temporary)?,
+            )
+            .await
+            .map_err(|error| invalid(error.to_string()))?;
         }
-        let mut tx = state.pool.begin().await.map_err(db)?;
+        let (mut tx, tx_diagnostics) =
+            crate::state::store::lock_diagnostics::begin(
+                &state.pool,
+                "BEGIN IMMEDIATE",
+            )
+            .await
+            .map_err(crate::Error::from)?;
         for entry in &plan.entries {
             let history_id = &entry.id;
-                sqlx::query("UPDATE resource_history SET backup_available = 0 WHERE id = ? AND instance_id = ?").bind(history_id.as_str()).bind(&plan.instance_id).execute(&mut *tx).await.map_err(db)?;
-                sqlx::query("DELETE FROM store_retained_refs WHERE reason = ?").bind(format!("resource-history:{}", history_id.as_str())).execute(&mut *tx).await.map_err(db)?;
+            ResourceHistory::retire_backup_in(
+                &mut tx,
+                history_id.as_str(),
+                &plan.instance_id,
+                entry.backup_relative_path.as_deref().ok_or_else(|| {
+                    invalid("backup reference changed since cleanup review")
+                })?,
+            )
+            .await?;
+            crate::state::store::store_retained_refs::release(
+                &mut *tx,
+                &format!("resource-history:{}", history_id.as_str()),
+            )
+            .await?;
         }
         draft.committed = true;
-        sqlx::query("UPDATE resource_history_cleanup_plans SET payload = ?, consumed = 1 WHERE id = ?").bind(serde_json::to_string(&draft)?).bind(id.as_str()).execute(&mut *tx).await.map_err(db)?;
-        tx.commit().await.map_err(db)?;
+        ResourceHistoryCleanupPlans::consume_in(
+            &mut tx,
+            id.as_str(),
+            &serde_json::to_string(&draft)?,
+        )
+        .await?;
+        for file in plan.files.iter().filter(|file| !file.exists) {
+            let path =
+                super::execution::checked_path(&root, &file.relative_path)?;
+            if backup_exists(&path).await? {
+                return Err(invalid(
+                    "backup file changed since cleanup review",
+                ));
+            }
+        }
+        tx_diagnostics
+            .observe("commit_wait", tx.commit())
+            .await
+            .map_err(crate::Error::from)?;
+        tx_diagnostics.complete("committed");
         Ok::<_, ResourceError>(())
-    }.await;
+    }
+    .await;
     if let Err(error) = commit {
-        draft.committed = false;
-        recover(&draft, &root).await?;
-        draft.moves.clear();
-        sqlx::query("UPDATE resource_history_cleanup_plans SET payload = ?, consumed = 1 WHERE id = ?").bind(serde_json::to_string(&draft)?).bind(id.as_str()).execute(&state.pool).await.map_err(db)?;
+        if !draft.moves.is_empty() {
+            draft.committed = false;
+            recover(&draft, &root).await?;
+            draft.moves.clear();
+            ResourceHistoryCleanupPlans::consume(
+                &state.data,
+                id.as_str(),
+                &serde_json::to_string(&draft)?,
+            )
+            .await?;
+        }
         return Err(error);
     }
     let mut result = ResourceHistoryCleanupResult {
         removed: vec![],
         failures: vec![],
     };
-    for (file, temporary) in plan.files.iter().zip(&draft.moves) {
-        let path = super::execution::checked_path(&root, temporary)?;
+    for file in plan.files.iter().filter(|file| !file.exists) {
+        result.removed.push(file.id.clone());
+    }
+    for (file, temporary) in draft.staged_files() {
         let outcome = async {
-            if !super::execution::matches_file(&path, &file.integrity).await? {
+            let path = super::execution::checked_path(&root, temporary)?;
+            if !backup_exists(&path).await?
+                || !super::execution::matches_file(&path, &file.integrity)
+                    .await?
+            {
                 return Err(invalid("backup changed while cleaning"));
             }
             tokio::fs::remove_file(&path)
@@ -497,25 +691,34 @@ pub(crate) async fn execute_with_state(
         }
         .await;
         match outcome {
-            Ok(()) => {
-                result.removed.push(file.id.clone());
-                for entry in &plan.entries {
-                    if entry.backup_relative_path.as_ref().is_some_and(|path| {
-                        path.eq_ignore_ascii_case(&file.relative_path)
-                    }) && entry.id != file.id
-                    {
-                        result.removed.push(entry.id.clone());
-                    }
-                }
-            }
+            Ok(()) => record_removed(&plan, file, &mut result.removed),
             Err(error) => {
                 result.failures.push((file.id.clone(), error.to_string()))
             }
         }
     }
-    if result.failures.is_empty() {
+    if result.failures.is_empty() && !draft.moves.is_empty() {
         draft.moves.clear();
-        sqlx::query("UPDATE resource_history_cleanup_plans SET payload = ? WHERE id = ?").bind(serde_json::to_string(&draft)?).bind(id.as_str()).execute(&state.pool).await.map_err(db)?;
+        ResourceHistoryCleanupPlans::save_payload(
+            &state.data,
+            id.as_str(),
+            &serde_json::to_string(&draft)?,
+        )
+        .await?;
     }
     Ok(result)
+}
+
+fn record_removed(
+    plan: &ResourceHistoryCleanupPlan,
+    file: &ResourceBackupFile,
+    removed: &mut Vec<HistoryId>,
+) {
+    removed.push(file.id.clone());
+    let key = path_identity(&file.relative_path);
+    removed.extend(plan.entries.iter().filter_map(|entry| {
+        let path = entry.backup_relative_path.as_deref()?;
+        (entry.id != file.id && path_identity(path) == key)
+            .then(|| entry.id.clone())
+    }));
 }

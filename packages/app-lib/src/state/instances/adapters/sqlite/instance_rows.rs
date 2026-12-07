@@ -1,5 +1,8 @@
-#![allow(dead_code)]
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
 
+use super::values::{optional_timestamp, timestamp, unsigned};
 use crate::state::instances::{
     ContentSet, ContentSetStatus, ContentSourceKind, Instance,
     InstanceLaunchContext, InstanceLaunchOverrides,
@@ -8,40 +11,10 @@ use crate::state::instances::{
 use crate::state::{
     InstanceInstallStage, LauncherFeatureVersion, ModLoader, ReleaseChannel,
 };
-use chrono::{DateTime, TimeZone, Utc};
-use serde::de::DeserializeOwned;
+use chrono::{DateTime, Utc};
 use sqlx::{Executor, Sqlite, SqlitePool, Transaction};
 use std::collections::HashMap;
 use uuid::Uuid;
-
-#[derive(Clone, Debug, sqlx::FromRow)]
-pub(crate) struct InstanceScreenshotSource {
-    pub id: String,
-    pub name: String,
-    pub path: String,
-}
-
-pub(crate) async fn get_instance_screenshot_source(
-    instance_id: &str,
-    pool: &SqlitePool,
-) -> crate::Result<Option<InstanceScreenshotSource>> {
-    Ok(sqlx::query_as::<_, InstanceScreenshotSource>(
-        "SELECT id, name, path FROM instances WHERE id = ?",
-    )
-    .bind(instance_id)
-    .fetch_optional(pool)
-    .await?)
-}
-
-pub(crate) async fn list_screenshot_sources(
-    pool: &SqlitePool,
-) -> crate::Result<Vec<InstanceScreenshotSource>> {
-    Ok(sqlx::query_as::<_, InstanceScreenshotSource>(
-        "SELECT id, name, path FROM instances ORDER BY name, id",
-    )
-    .fetch_all(pool)
-    .await?)
-}
 
 #[derive(Debug, sqlx::FromRow)]
 pub(crate) struct InstanceRow {
@@ -107,16 +80,16 @@ where
         Option<String>,
     )> = sqlx::query_as(
         "
-		SELECT
-			linked_launcher,
-			linked_launcher_root,
-			linked_dot_minecraft,
-			linked_version_id,
-			linked_version_json_path
-			, linked_game_dir_mode
-		FROM instances
-		WHERE id = ?
-		",
+        SELECT
+            linked_launcher,
+            linked_launcher_root,
+            linked_dot_minecraft,
+            linked_version_id,
+            linked_version_json_path
+            , linked_game_dir_mode
+        FROM instances
+        WHERE id = ?
+        ",
     )
     .bind(id)
     .fetch_optional(exec)
@@ -158,16 +131,16 @@ pub(crate) async fn set_direct_link_fields(
 
     sqlx::query(
         "
-		UPDATE instances
-		SET
-			linked_launcher = ?,
-			linked_launcher_root = ?,
-			linked_dot_minecraft = ?,
-			linked_version_id = ?,
-			linked_version_json_path = ?
-			, linked_game_dir_mode = ?
-		WHERE id = ?
-		",
+        UPDATE instances
+        SET
+            linked_launcher = ?,
+            linked_launcher_root = ?,
+            linked_dot_minecraft = ?,
+            linked_version_id = ?,
+            linked_version_json_path = ?
+            , linked_game_dir_mode = ?
+        WHERE id = ?
+        ",
     )
     .bind(launcher)
     .bind(launcher_root)
@@ -186,6 +159,21 @@ impl TryFrom<InstanceRow> for Instance {
     type Error = crate::Error;
 
     fn try_from(row: InstanceRow) -> crate::Result<Self> {
+        if !matches!(
+            row.install_stage.as_str(),
+            "installed"
+                | "minecraft_installing"
+                | "installing"
+                | "pack_installed"
+                | "pack_installing"
+                | "not_installed"
+        ) {
+            return Err(crate::ErrorKind::InputError(format!(
+                "Instance {} uses an unsupported persistent format",
+                row.id
+            ))
+            .into());
+        }
         Ok(Self {
             id: row.id,
             path: row.path,
@@ -498,7 +486,7 @@ impl InstanceMetadataRow {
             imported_filename: self.imported_filename,
         }
         .try_into()?;
-        let groups = parse_groups(self.groups)?;
+        let groups = crate::state::instance_groups::group_ids_for(&instance_id);
         let launch_overrides =
             launch_overrides_from_json(instance_id, self.launch_overrides)?;
 
@@ -532,26 +520,26 @@ where
 {
     let row = sqlx::query_as::<_, InstanceRow>(
         "
-		SELECT
-			id,
-			path,
-			applied_content_set_id,
-			install_stage,
-			launcher_feature_version,
-			update_channel,
-			name,
-			icon_path,
-			symlink_target,
-			game_dir_override,
-			created,
-			modified,
-			last_played,
-			pinned_at,
-			submitted_time_played,
-			recent_time_played
-		FROM instances
-		WHERE id = ?
-		",
+        SELECT
+            id,
+            path,
+            applied_content_set_id,
+            install_stage,
+            launcher_feature_version,
+            update_channel,
+            name,
+            icon_path,
+            symlink_target,
+            game_dir_override,
+            created,
+            modified,
+            last_played,
+            NULL AS pinned_at,
+            submitted_time_played,
+            recent_time_played
+        FROM instances
+        WHERE id = ?
+        ",
     )
     .bind(id)
     .fetch_optional(exec)
@@ -560,9 +548,37 @@ where
     let Some(row) = row else {
         return Ok(None);
     };
+    let file: String = sqlx::query_scalar(
+        "SELECT file FROM pragma_database_list WHERE name='main'",
+    )
+    .fetch_one(exec)
+    .await?;
+    if std::path::Path::new(&file)
+        .file_name()
+        .and_then(|name| name.to_str())
+        == Some("system.db")
+        && (!matches!(
+            row.launcher_feature_version.as_str(),
+            "none" | "migrated_server_last_play_time" | "migrated_launch_hooks"
+        ) || !ReleaseChannel::PERSISTED_KEYS
+            .contains(&row.update_channel.as_str()))
+    {
+        return Err(crate::ErrorKind::InputError(format!(
+            "Instance {} uses an unsupported persistent format",
+            row.id
+        ))
+        .into());
+    }
     let mut instance: Instance = row.try_into()?;
     let fields = get_direct_link_fields(id, exec).await?;
     fields.apply_to(&mut instance);
+    if let Some(root) = core_root(std::path::Path::new(&file)) {
+        let pins = crate::state::user_state::favorites::pin_values(
+            &crate::state::persistence::Persistence::new(root),
+        )
+        .await;
+        instance.pinned_at = pins.get(&instance.id).copied();
+    }
 
     Ok(Some(instance))
 }
@@ -576,26 +592,26 @@ where
 {
     let row = sqlx::query_as::<_, InstanceRow>(
         "
-		SELECT
-			id,
-			path,
-			applied_content_set_id,
-			install_stage,
-			launcher_feature_version,
-			update_channel,
-			name,
-			icon_path,
-			symlink_target,
-			game_dir_override,
-			created,
-			modified,
-			last_played,
-			pinned_at,
-			submitted_time_played,
-			recent_time_played
-		FROM instances
-		WHERE path = ?
-		",
+        SELECT
+            id,
+            path,
+            applied_content_set_id,
+            install_stage,
+            launcher_feature_version,
+            update_channel,
+            name,
+            icon_path,
+            symlink_target,
+            game_dir_override,
+            created,
+            modified,
+            last_played,
+            NULL AS pinned_at,
+            submitted_time_played,
+            recent_time_played
+        FROM instances
+        WHERE path = ?
+        ",
     )
     .bind(path)
     .fetch_optional(exec)
@@ -604,9 +620,37 @@ where
     let Some(row) = row else {
         return Ok(None);
     };
+    let file: String = sqlx::query_scalar(
+        "SELECT file FROM pragma_database_list WHERE name='main'",
+    )
+    .fetch_one(exec)
+    .await?;
+    if std::path::Path::new(&file)
+        .file_name()
+        .and_then(|name| name.to_str())
+        == Some("system.db")
+        && (!matches!(
+            row.launcher_feature_version.as_str(),
+            "none" | "migrated_server_last_play_time" | "migrated_launch_hooks"
+        ) || !ReleaseChannel::PERSISTED_KEYS
+            .contains(&row.update_channel.as_str()))
+    {
+        return Err(crate::ErrorKind::InputError(format!(
+            "Instance {} uses an unsupported persistent format",
+            row.id
+        ))
+        .into());
+    }
     let mut instance: Instance = row.try_into()?;
     let fields = get_direct_link_fields(&instance.id, exec).await?;
     fields.apply_to(&mut instance);
+    if let Some(root) = core_root(std::path::Path::new(&file)) {
+        let pins = crate::state::user_state::favorites::pin_values(
+            &crate::state::persistence::Persistence::new(root),
+        )
+        .await;
+        instance.pinned_at = pins.get(&instance.id).copied();
+    }
 
     Ok(Some(instance))
 }
@@ -699,9 +743,9 @@ where
     Ok(row)
 }
 
-pub(crate) async fn get_instance_metadata_by_id(
+pub(crate) async fn recovery_metadata_on(
     id: &str,
-    pool: &SqlitePool,
+    connection: &mut sqlx::SqliteConnection,
 ) -> crate::Result<Option<InstanceMetadataRecord>> {
     let row = sqlx::query_as::<_, InstanceMetadataRow>(
         r#"
@@ -725,7 +769,7 @@ pub(crate) async fn get_instance_metadata_by_id(
             i.created,
             i.modified,
             i.last_played,
-			i.pinned_at,
+            NULL AS pinned_at,
             i.submitted_time_played,
             i.recent_time_played,
             cs.id AS content_set_id,
@@ -753,15 +797,81 @@ pub(crate) async fn get_instance_metadata_by_id(
             link.imported_name,
             link.imported_version_number,
             link.imported_filename,
-            COALESCE((
-                SELECT json_group_array(group_name)
-                FROM (
-                    SELECT group_name
-                    FROM instance_groups
-                    WHERE instance_id = i.id
-                    ORDER BY group_name
-                )
-            ), '[]') AS groups,
+            '[]' AS groups,
+            json(overrides.overrides) AS launch_overrides
+        FROM instances i
+        LEFT JOIN instance_content_sets cs
+            ON cs.id = i.applied_content_set_id
+            AND cs.instance_id = i.id
+        LEFT JOIN instance_links link
+            ON link.instance_id = i.id
+        LEFT JOIN instance_launch_overrides overrides
+            ON overrides.instance_id = i.id
+        WHERE i.id = ?
+        "#,
+    )
+    .bind(id)
+    .fetch_optional(connection)
+    .await?;
+
+    row.map(InstanceMetadataRow::into_record).transpose()
+}
+
+pub(crate) async fn get_instance_metadata_by_id(
+    id: &str,
+    pool: &SqlitePool,
+) -> crate::Result<Option<InstanceMetadataRecord>> {
+    let row = sqlx::query_as::<_, InstanceMetadataRow>(
+        r#"
+        SELECT
+            i.id,
+            i.path,
+            i.applied_content_set_id,
+            i.install_stage,
+            i.launcher_feature_version,
+            i.update_channel,
+            i.name,
+            i.icon_path,
+            i.symlink_target,
+            i.linked_launcher,
+            i.linked_launcher_root,
+            i.linked_dot_minecraft,
+            i.linked_version_id,
+            i.linked_version_json_path,
+            i.linked_game_dir_mode,
+            i.game_dir_override,
+            i.created,
+            i.modified,
+            i.last_played,
+            NULL AS pinned_at,
+            i.submitted_time_played,
+            i.recent_time_played,
+            cs.id AS content_set_id,
+            cs.instance_id AS content_set_instance_id,
+            cs.name AS content_set_name,
+            cs.source_kind AS content_set_source_kind,
+            cs.status AS content_set_status,
+            cs.game_version AS content_set_game_version,
+            cs.protocol_version AS content_set_protocol_version,
+            cs.loader AS content_set_loader,
+            cs.loader_version AS content_set_loader_version,
+            cs.revision AS content_set_revision,
+            cs.created AS content_set_created,
+            cs.modified AS content_set_modified,
+            COALESCE(link.link_kind, 'unmanaged') AS link_kind,
+            link.modrinth_project_id,
+            link.modrinth_version_id,
+            link.server_project_id,
+            link.content_project_id,
+            link.content_version_id,
+            link.hosting_server_id,
+            json(link.hosting_instance_ids) AS hosting_instance_ids,
+            link.hosting_active_instance_id,
+            link.shared_instance_id,
+            link.imported_name,
+            link.imported_version_number,
+            link.imported_filename,
+            '[]' AS groups,
             json(overrides.overrides) AS launch_overrides
         FROM instances i
         LEFT JOIN instance_content_sets cs
@@ -778,7 +888,17 @@ pub(crate) async fn get_instance_metadata_by_id(
     .fetch_optional(pool)
     .await?;
 
-    row.map(InstanceMetadataRow::into_record).transpose()
+    let mut record = row.map(InstanceMetadataRow::into_record).transpose()?;
+    if let Some(root) = core_root(pool.connect_options().get_filename()) {
+        let pins = crate::state::user_state::favorites::pin_values(
+            &crate::state::persistence::Persistence::new(root),
+        )
+        .await;
+        if let Some(record) = &mut record {
+            record.instance.pinned_at = pins.get(&record.instance.id).copied();
+        }
+    }
+    Ok(record)
 }
 
 pub(crate) async fn get_instance_metadata_many(
@@ -816,7 +936,7 @@ pub(crate) async fn get_instance_metadata_many(
             i.created,
             i.modified,
             i.last_played,
-			i.pinned_at,
+            NULL AS pinned_at,
             i.submitted_time_played,
             i.recent_time_played,
             cs.id AS content_set_id,
@@ -844,15 +964,7 @@ pub(crate) async fn get_instance_metadata_many(
             link.imported_name,
             link.imported_version_number,
             link.imported_filename,
-            COALESCE((
-                SELECT json_group_array(group_name)
-                FROM (
-                    SELECT group_name
-                    FROM instance_groups
-                    WHERE instance_id = i.id
-                    ORDER BY group_name
-                )
-            ), '[]') AS groups,
+            '[]' AS groups,
             json(overrides.overrides) AS launch_overrides
         FROM requested
         INNER JOIN instances i
@@ -871,9 +983,24 @@ pub(crate) async fn get_instance_metadata_many(
     .fetch_all(pool)
     .await?;
 
-    rows.into_iter()
-        .map(InstanceMetadataRow::into_record)
-        .collect()
+    let pins =
+        if let Some(root) = core_root(pool.connect_options().get_filename()) {
+            Some(
+                crate::state::user_state::favorites::pin_values(
+                    &crate::state::persistence::Persistence::new(root),
+                )
+                .await,
+            )
+        } else {
+            None
+        };
+    Ok(rows.into_iter().filter_map(|row| {
+        let id = row.id.clone();
+        match row.into_record() {
+            Ok(mut record) => { if let Some(pins) = &pins { record.instance.pinned_at = pins.get(&id).copied(); } Some(record) },
+            Err(error) => { tracing::warn!(instance_id = %id, %error, "Unsupported instance preserved and omitted from this build"); None }
+        }
+    }).collect())
 }
 
 pub(crate) async fn list_instance_metadata(
@@ -901,7 +1028,7 @@ pub(crate) async fn list_instance_metadata(
             i.created,
             i.modified,
             i.last_played,
-			i.pinned_at,
+            NULL AS pinned_at,
             i.submitted_time_played,
             i.recent_time_played,
             cs.id AS content_set_id,
@@ -929,15 +1056,7 @@ pub(crate) async fn list_instance_metadata(
             link.imported_name,
             link.imported_version_number,
             link.imported_filename,
-            COALESCE((
-                SELECT json_group_array(group_name)
-                FROM (
-                    SELECT group_name
-                    FROM instance_groups
-                    WHERE instance_id = i.id
-                    ORDER BY group_name
-                )
-            ), '[]') AS groups,
+            '[]' AS groups,
             json(overrides.overrides) AS launch_overrides
         FROM instances i
         LEFT JOIN instance_content_sets cs
@@ -952,9 +1071,24 @@ pub(crate) async fn list_instance_metadata(
     .fetch_all(pool)
     .await?;
 
-    rows.into_iter()
-        .map(InstanceMetadataRow::into_record)
-        .collect()
+    let pins =
+        if let Some(root) = core_root(pool.connect_options().get_filename()) {
+            Some(
+                crate::state::user_state::favorites::pin_values(
+                    &crate::state::persistence::Persistence::new(root),
+                )
+                .await,
+            )
+        } else {
+            None
+        };
+    Ok(rows.into_iter().filter_map(|row| {
+        let id = row.id.clone();
+        match row.into_record() {
+            Ok(mut record) => { if let Some(pins) = &pins { record.instance.pinned_at = pins.get(&id).copied(); } Some(record) },
+            Err(error) => { tracing::warn!(instance_id = %id, %error, "Unsupported instance preserved and omitted from this build"); None }
+        }
+    }).collect())
 }
 
 pub(crate) async fn get_instance_launch_context(
@@ -983,7 +1117,7 @@ pub(crate) async fn get_instance_launch_context(
             i.created,
             i.modified,
             i.last_played,
-			i.pinned_at,
+            NULL AS pinned_at,
             i.submitted_time_played,
             i.recent_time_played,
             cs.id AS content_set_id,
@@ -1028,8 +1162,20 @@ pub(crate) async fn get_instance_launch_context(
     .fetch_optional(pool)
     .await?;
 
-    row.map(InstanceMetadataRow::into_launch_context)
-        .transpose()
+    let mut context = row
+        .map(InstanceMetadataRow::into_launch_context)
+        .transpose()?;
+    if let Some(root) = core_root(pool.connect_options().get_filename()) {
+        let pins = crate::state::user_state::favorites::pin_values(
+            &crate::state::persistence::Persistence::new(root),
+        )
+        .await;
+        if let Some(context) = &mut context {
+            context.instance.pinned_at =
+                pins.get(&context.instance.id).copied();
+        }
+    }
+    Ok(context)
 }
 
 pub(crate) async fn list_instances(
@@ -1037,99 +1183,64 @@ pub(crate) async fn list_instances(
 ) -> crate::Result<Vec<Instance>> {
     let rows = sqlx::query_as::<_, InstanceRow>(
         "
-		SELECT
-			id,
-			path,
-			applied_content_set_id,
-			install_stage,
-			launcher_feature_version,
-			update_channel,
-			name,
-			icon_path,
-			symlink_target,
-			game_dir_override,
-			created,
-			modified,
-			last_played,
-			pinned_at,
-			submitted_time_played,
-			recent_time_played
-		FROM instances
-		",
+        SELECT
+            id,
+            path,
+            applied_content_set_id,
+            install_stage,
+            launcher_feature_version,
+            update_channel,
+            name,
+            icon_path,
+            symlink_target,
+            game_dir_override,
+            created,
+            modified,
+            last_played,
+            NULL AS pinned_at,
+            submitted_time_played,
+            recent_time_played
+        FROM instances
+        ",
     )
     .fetch_all(pool)
     .await?;
 
+    let unsupported =
+        crate::state::store::compatibility::unsupported_instances(pool).await?;
+    let pins =
+        if let Some(root) = core_root(pool.connect_options().get_filename()) {
+            Some(
+                crate::state::user_state::favorites::pin_values(
+                    &crate::state::persistence::Persistence::new(root),
+                )
+                .await,
+            )
+        } else {
+            None
+        };
     let mut instances = Vec::with_capacity(rows.len());
     for row in rows {
-        let mut instance: Instance = row.try_into()?;
+        let id = row.id.clone();
+        if unsupported.contains(&id) {
+            continue;
+        }
+        let mut instance: Instance = match row.try_into() {
+            Ok(instance) => instance,
+            Err(error) => {
+                tracing::warn!(instance_id = %id, %error, "Unsupported instance preserved");
+                continue;
+            }
+        };
         let fields = get_direct_link_fields(&instance.id, pool).await?;
         fields.apply_to(&mut instance);
+        if let Some(pins) = &pins {
+            instance.pinned_at = pins.get(&instance.id).copied();
+        }
         instances.push(instance);
     }
 
     Ok(instances)
-}
-
-pub(crate) async fn get_instance_link<'e, E>(
-    instance_id: &str,
-    exec: E,
-) -> crate::Result<InstanceLink>
-where
-    E: Executor<'e, Database = Sqlite>,
-{
-    let row = sqlx::query_as!(
-        InstanceLinkRow,
-        r#"
-        SELECT
-            instance_id,
-            link_kind,
-            modrinth_project_id,
-            modrinth_version_id,
-            server_project_id,
-            content_project_id,
-            content_version_id,
-            hosting_server_id,
-            json(hosting_instance_ids) AS "hosting_instance_ids?: String",
-            hosting_active_instance_id,
-            shared_instance_id,
-            imported_name,
-            imported_version_number,
-            imported_filename
-        FROM instance_links
-        WHERE instance_id = ?
-        "#,
-        instance_id,
-    )
-    .fetch_optional(exec)
-    .await?;
-
-    match row {
-        Some(row) => row.try_into(),
-        None => Ok(InstanceLink::Unmanaged),
-    }
-}
-
-pub(crate) async fn get_instance_groups<'e, E>(
-    instance_id: &str,
-    exec: E,
-) -> crate::Result<Vec<String>>
-where
-    E: Executor<'e, Database = Sqlite>,
-{
-    let rows = sqlx::query_scalar!(
-        "
-		SELECT group_name
-		FROM instance_groups
-		WHERE instance_id = ?
-		ORDER BY group_name
-		",
-        instance_id,
-    )
-    .fetch_all(exec)
-    .await?;
-
-    Ok(rows)
 }
 
 pub(crate) async fn get_instance_launch_overrides<'e, E>(
@@ -1142,12 +1253,12 @@ where
     let row = sqlx::query_as!(
         InstanceLaunchOverridesRow,
         r#"
-		SELECT
-			instance_id,
-			json(overrides) AS "overrides!: String"
-		FROM instance_launch_overrides
-		WHERE instance_id = ?
-		"#,
+        SELECT
+            instance_id,
+            json(overrides) AS "overrides!: String"
+        FROM instance_launch_overrides
+        WHERE instance_id = ?
+        "#,
         instance_id,
     )
     .fetch_optional(exec)
@@ -1173,7 +1284,7 @@ pub(crate) async fn insert_instance(
     let created = instance.created.timestamp();
     let modified = instance.modified.timestamp();
     let last_played = instance.last_played.map(|value| value.timestamp());
-    let pinned_at = instance.pinned_at.map(|value| value.timestamp());
+    let pinned_at = None::<i64>;
     let submitted_time_played = playtime_to_storage(
         instance.submitted_time_played,
         "submitted_time_played",
@@ -1183,26 +1294,26 @@ pub(crate) async fn insert_instance(
 
     sqlx::query!(
         "
-		INSERT INTO instances (
-			id,
-			path,
-			applied_content_set_id,
-			install_stage,
-			launcher_feature_version,
-			update_channel,
-			name,
-			icon_path,
-			symlink_target,
-			game_dir_override,
-			created,
-			modified,
-			last_played,
-			pinned_at,
-			submitted_time_played,
-			recent_time_played
-		)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		",
+        INSERT INTO instances (
+            id,
+            path,
+            applied_content_set_id,
+            install_stage,
+            launcher_feature_version,
+            update_channel,
+            name,
+            icon_path,
+            symlink_target,
+            game_dir_override,
+            created,
+            modified,
+            last_played,
+            pinned_at,
+            submitted_time_played,
+            recent_time_played
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ",
         id,
         path,
         applied_content_set_id,
@@ -1242,7 +1353,7 @@ pub(crate) async fn update_instance(
     let game_dir_override = instance.game_dir_override.as_deref();
     let modified = instance.modified.timestamp();
     let last_played = instance.last_played.map(|value| value.timestamp());
-    let pinned_at = instance.pinned_at.map(|value| value.timestamp());
+    let pinned_at = None::<i64>;
     let submitted_time_played = playtime_to_storage(
         instance.submitted_time_played,
         "submitted_time_played",
@@ -1252,24 +1363,24 @@ pub(crate) async fn update_instance(
 
     sqlx::query!(
         "
-		UPDATE instances
-		SET
-			path = ?,
-			applied_content_set_id = ?,
-			install_stage = ?,
-			launcher_feature_version = ?,
-			update_channel = ?,
-			name = ?,
-			icon_path = ?,
-			symlink_target = ?,
-			game_dir_override = ?,
-			modified = ?,
-			last_played = ?,
-			pinned_at = ?,
-			submitted_time_played = ?,
-			recent_time_played = ?
-		WHERE id = ?
-		",
+        UPDATE instances
+        SET
+            path = ?,
+            applied_content_set_id = ?,
+            install_stage = ?,
+            launcher_feature_version = ?,
+            update_channel = ?,
+            name = ?,
+            icon_path = ?,
+            symlink_target = ?,
+            game_dir_override = ?,
+            modified = ?,
+            last_played = ?,
+            pinned_at = ?,
+            submitted_time_played = ?,
+            recent_time_played = ?
+        WHERE id = ?
+        ",
         path,
         applied_content_set_id,
         install_stage,
@@ -1292,87 +1403,7 @@ pub(crate) async fn update_instance(
     Ok(())
 }
 
-pub(crate) async fn upsert_instance_link(
-    instance_id: &str,
-    link: &InstanceLink,
-    tx: &mut Transaction<'_, Sqlite>,
-) -> crate::Result<()> {
-    let columns = instance_link_columns(link)?;
-    if !matches!(link, InstanceLink::Unmanaged) {
-        sqlx::query("DELETE FROM resource_pack_unlinks WHERE instance_id = ?")
-            .bind(instance_id)
-            .execute(&mut **tx)
-            .await?;
-    }
-    let modrinth_project_id = columns.modrinth_project_id.as_deref();
-    let modrinth_version_id = columns.modrinth_version_id.as_deref();
-    let server_project_id = columns.server_project_id.as_deref();
-    let content_project_id = columns.content_project_id.as_deref();
-    let content_version_id = columns.content_version_id.as_deref();
-    let hosting_server_id = columns.hosting_server_id.as_deref();
-    let hosting_instance_ids = columns.hosting_instance_ids.as_deref();
-    let hosting_active_instance_id =
-        columns.hosting_active_instance_id.as_deref();
-    let shared_instance_id = columns.shared_instance_id.as_deref();
-    let imported_name = columns.imported_name.as_deref();
-    let imported_version_number = columns.imported_version_number.as_deref();
-    let imported_filename = columns.imported_filename.as_deref();
-
-    sqlx::query!(
-        "
-		INSERT INTO instance_links (
-			instance_id,
-			link_kind,
-			modrinth_project_id,
-			modrinth_version_id,
-			server_project_id,
-			content_project_id,
-			content_version_id,
-			hosting_server_id,
-			hosting_instance_ids,
-			hosting_active_instance_id,
-			shared_instance_id,
-			imported_name,
-			imported_version_number,
-			imported_filename
-		)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, jsonb(?), ?, ?, ?, ?, ?)
-		ON CONFLICT (instance_id) DO UPDATE SET
-			link_kind = excluded.link_kind,
-			modrinth_project_id = excluded.modrinth_project_id,
-			modrinth_version_id = excluded.modrinth_version_id,
-			server_project_id = excluded.server_project_id,
-			content_project_id = excluded.content_project_id,
-			content_version_id = excluded.content_version_id,
-			hosting_server_id = excluded.hosting_server_id,
-			hosting_instance_ids = excluded.hosting_instance_ids,
-			hosting_active_instance_id = excluded.hosting_active_instance_id,
-			shared_instance_id = excluded.shared_instance_id,
-			imported_name = excluded.imported_name,
-			imported_version_number = excluded.imported_version_number,
-			imported_filename = excluded.imported_filename
-		",
-        instance_id,
-        columns.link_kind,
-        modrinth_project_id,
-        modrinth_version_id,
-        server_project_id,
-        content_project_id,
-        content_version_id,
-        hosting_server_id,
-        hosting_instance_ids,
-        hosting_active_instance_id,
-        shared_instance_id,
-        imported_name,
-        imported_version_number,
-        imported_filename,
-    )
-    .execute(&mut **tx)
-    .await?;
-
-    Ok(())
-}
-
+#[cfg(test)]
 pub(crate) async fn replace_instance_groups(
     instance_id: &str,
     groups: &[String],
@@ -1380,9 +1411,9 @@ pub(crate) async fn replace_instance_groups(
 ) -> crate::Result<()> {
     sqlx::query!(
         "
-		DELETE FROM instance_groups
-		WHERE instance_id = ?
-		",
+        DELETE FROM instance_groups
+        WHERE instance_id = ?
+        ",
         instance_id,
     )
     .execute(&mut **tx)
@@ -1391,9 +1422,9 @@ pub(crate) async fn replace_instance_groups(
     for group in groups {
         sqlx::query!(
             "
-			INSERT OR IGNORE INTO instance_groups (instance_id, group_name)
-			VALUES (?, ?)
-			",
+            INSERT OR IGNORE INTO instance_groups (instance_id, group_name)
+            VALUES (?, ?)
+            ",
             instance_id,
             group,
         )
@@ -1408,20 +1439,64 @@ pub(crate) async fn upsert_instance_launch_overrides(
     overrides: &InstanceLaunchOverrides,
     tx: &mut Transaction<'_, Sqlite>,
 ) -> crate::Result<()> {
-    let overrides_data =
-        serde_json::to_string(&InstanceLaunchOverridesData::from(overrides))?;
     let instance_id = overrides.instance_id.as_str();
+    let stored: Option<String> = sqlx::query_scalar("SELECT json(overrides) FROM instance_launch_overrides WHERE instance_id=?")
+        .bind(instance_id).fetch_optional(&mut **tx).await?;
+    let mut merged = stored
+        .map(|value| serde_json::from_str::<serde_json::Value>(&value))
+        .transpose()?
+        .unwrap_or_else(|| serde_json::json!({}));
+    let current =
+        serde_json::to_value(InstanceLaunchOverridesData::from(overrides))?;
+    let fields = [
+        "java_path",
+        "extra_launch_args",
+        "custom_env_vars",
+        "memory",
+        "force_fullscreen",
+        "maximize_window",
+        "game_resolution",
+        "window_title",
+        "launch_preparation_timeout",
+        "hooks",
+    ];
+    if let (Some(stored), Some(current)) =
+        (merged.as_object_mut(), current.as_object())
+    {
+        for field in fields {
+            match current.get(field) {
+                Some(value) => {
+                    if let (Some(old), Some(new)) = (
+                        stored
+                            .get_mut(field)
+                            .and_then(serde_json::Value::as_object_mut),
+                        value.as_object(),
+                    ) {
+                        for (key, value) in new {
+                            old.insert(key.clone(), value.clone());
+                        }
+                    } else {
+                        stored.insert(field.into(), value.clone());
+                    }
+                }
+                None => {
+                    stored.remove(field);
+                }
+            }
+        }
+    }
+    let overrides_data = serde_json::to_string(&merged)?;
 
     sqlx::query!(
         "
-		INSERT INTO instance_launch_overrides (
-			instance_id,
-			overrides
-		)
-		VALUES (?, jsonb(?))
-		ON CONFLICT (instance_id) DO UPDATE SET
-			overrides = excluded.overrides
-		",
+        INSERT INTO instance_launch_overrides (
+            instance_id,
+            overrides
+        )
+        VALUES (?, jsonb(?))
+        ON CONFLICT (instance_id) DO UPDATE SET
+            overrides = excluded.overrides
+        ",
         instance_id,
         overrides_data,
     )
@@ -1434,17 +1509,37 @@ pub(crate) async fn upsert_instance_launch_overrides(
 pub(crate) async fn delete_instance_by_id(
     instance_id: &str,
     pool: &SqlitePool,
+    missing_managed_profile: bool,
 ) -> crate::Result<()> {
+    crate::state::store::recovery_documents::ensure_removal_supported(
+        pool,
+        instance_id,
+        missing_managed_profile,
+    )
+    .await?;
+    let handle = crate::state::store::Handle::new(pool.clone());
+    let mut unit = crate::state::store::atom(&handle).await?;
     sqlx::query!(
         "
-		DELETE FROM instances
-		WHERE id = ?
-		",
+        DELETE FROM instances
+        WHERE id = ?
+        ",
         instance_id,
     )
-    .execute(pool)
+    .execute(&mut **unit.transaction())
     .await?;
 
+    unit.commit().await?;
+    if core_root(pool.connect_options().get_filename()).is_some() {
+        if let Err(error)=crate::state::store::instance_sync_preferences::InstanceSyncPreferences::set_scoped(&handle,&instance_id.to_owned(),&[]).await {
+            tracing::warn!(instance_id,%error,"Deleted instance preference cleanup deferred");
+        }
+        crate::state::user_state::forget_instance(
+            &crate::state::store::persistence_for_pool(pool),
+            instance_id,
+        )
+        .await;
+    }
     Ok(())
 }
 
@@ -1454,30 +1549,31 @@ pub(crate) async fn set_instance_sync_preference(
     enabled: bool,
     pool: &SqlitePool,
 ) -> crate::Result<()> {
-    sqlx::query(
-        "INSERT INTO instance_sync_preferences (instance_id, feature, enabled)
-         VALUES (?, ?, ?)
-         ON CONFLICT(instance_id, feature) DO UPDATE SET enabled = excluded.enabled",
+    use crate::state::store::instance_sync_preferences::*;
+    InstanceSyncPreferences::set(
+        &crate::state::store::Handle::new(pool.clone()),
+        &InstancePreferenceKey {
+            instance_id: instance_id.into(),
+            feature: option.as_str().into(),
+        },
+        Some(&InstancePreferenceRecord { enabled }),
     )
-    .bind(instance_id)
-    .bind(option.as_str())
-    .bind(enabled)
-    .execute(pool)
-    .await?;
-    Ok(())
+    .await
 }
 
 pub(crate) async fn get_instance_synced_options(
     instance_id: &str,
     pool: &SqlitePool,
 ) -> crate::Result<crate::state::InstanceSyncedOptions> {
-    let rows = sqlx::query("SELECT feature, enabled FROM instance_sync_preferences WHERE instance_id = ?")
-        .bind(instance_id).fetch_all(pool).await?;
+    use crate::state::store::instance_sync_preferences::*;
+    let rows = InstanceSyncPreferences::get_scoped(
+        &crate::state::store::Handle::new(pool.clone()),
+        &instance_id.to_owned(),
+    )
+    .await?;
     let mut options = crate::state::InstanceSyncedOptions::default();
-    for row in rows {
-        let feature: String = sqlx::Row::get(&row, "feature");
-        let enabled: bool = sqlx::Row::get(&row, "enabled");
-        apply_sync_preference(&mut options, &feature, enabled);
+    for (key, record) in rows {
+        apply_sync_preference(&mut options, &key.feature, record.enabled);
     }
     Ok(options)
 }
@@ -1486,24 +1582,20 @@ pub(crate) async fn get_instance_synced_options_many(
     instance_ids: &[&str],
     pool: &SqlitePool,
 ) -> crate::Result<HashMap<String, crate::state::InstanceSyncedOptions>> {
-    use sqlx::Row;
-    let rows = sqlx::query(
-        "SELECT instance_id, feature, enabled FROM instance_sync_preferences
-         WHERE instance_id IN (SELECT value FROM json_each(?))",
+    use crate::state::store::instance_sync_preferences::*;
+    let rows = InstanceSyncPreferences::get_all(
+        &crate::state::store::Handle::new(pool.clone()),
     )
-    .bind(serde_json::to_string(instance_ids)?)
-    .fetch_all(pool)
     .await?;
     let mut grouped = HashMap::new();
-    for row in rows {
-        let id: String = row.try_get("instance_id")?;
-        let feature: String = row.try_get("feature")?;
-        let enabled: bool = row.try_get("enabled")?;
-        apply_sync_preference(
-            grouped.entry(id).or_default(),
-            &feature,
-            enabled,
-        );
+    for (key, record) in rows {
+        if instance_ids.contains(&key.instance_id.as_str()) {
+            apply_sync_preference(
+                grouped.entry(key.instance_id).or_default(),
+                &key.feature,
+                record.enabled,
+            );
+        }
     }
     Ok(grouped)
 }
@@ -1522,152 +1614,6 @@ fn apply_sync_preference(
         "resource_packs" => options.resource_packs = enabled,
         "data_packs" => options.data_packs = enabled,
         _ => {}
-    }
-}
-
-struct InstanceLinkColumns {
-    link_kind: &'static str,
-    modrinth_project_id: Option<String>,
-    modrinth_version_id: Option<String>,
-    server_project_id: Option<String>,
-    content_project_id: Option<String>,
-    content_version_id: Option<String>,
-    hosting_server_id: Option<String>,
-    hosting_instance_ids: Option<String>,
-    hosting_active_instance_id: Option<String>,
-    shared_instance_id: Option<String>,
-    imported_name: Option<String>,
-    imported_version_number: Option<String>,
-    imported_filename: Option<String>,
-}
-
-fn instance_link_columns(
-    link: &InstanceLink,
-) -> crate::Result<InstanceLinkColumns> {
-    match link {
-        InstanceLink::Unmanaged => Ok(InstanceLinkColumns {
-            link_kind: "unmanaged",
-            modrinth_project_id: None,
-            modrinth_version_id: None,
-            server_project_id: None,
-            content_project_id: None,
-            content_version_id: None,
-            hosting_server_id: None,
-            hosting_instance_ids: None,
-            hosting_active_instance_id: None,
-            shared_instance_id: None,
-            imported_name: None,
-            imported_version_number: None,
-            imported_filename: None,
-        }),
-        InstanceLink::ModrinthModpack {
-            project_id,
-            version_id,
-        } => Ok(InstanceLinkColumns {
-            link_kind: "modrinth_modpack",
-            modrinth_project_id: Some(project_id.clone()),
-            modrinth_version_id: Some(version_id.clone()),
-            server_project_id: None,
-            content_project_id: None,
-            content_version_id: None,
-            hosting_server_id: None,
-            hosting_instance_ids: None,
-            hosting_active_instance_id: None,
-            shared_instance_id: None,
-            imported_name: None,
-            imported_version_number: None,
-            imported_filename: None,
-        }),
-        InstanceLink::CurseForgeModpack {
-            project_id,
-            version_id,
-        } => Ok(InstanceLinkColumns {
-            link_kind: "curseforge_modpack",
-            modrinth_project_id: Some(project_id.clone()),
-            modrinth_version_id: Some(version_id.clone()),
-            server_project_id: None,
-            content_project_id: None,
-            content_version_id: None,
-            hosting_server_id: None,
-            hosting_instance_ids: None,
-            hosting_active_instance_id: None,
-            shared_instance_id: None,
-            imported_name: None,
-            imported_version_number: None,
-            imported_filename: None,
-        }),
-        InstanceLink::ServerProject { project_id } => Ok(InstanceLinkColumns {
-            link_kind: "server_project",
-            modrinth_project_id: None,
-            modrinth_version_id: None,
-            server_project_id: Some(project_id.clone()),
-            content_project_id: None,
-            content_version_id: None,
-            hosting_server_id: None,
-            hosting_instance_ids: None,
-            hosting_active_instance_id: None,
-            shared_instance_id: None,
-            imported_name: None,
-            imported_version_number: None,
-            imported_filename: None,
-        }),
-        InstanceLink::ServerProjectModpack {
-            server_project_id,
-            content_project_id,
-            content_version_id,
-        } => Ok(InstanceLinkColumns {
-            link_kind: "server_project_modpack",
-            modrinth_project_id: None,
-            modrinth_version_id: None,
-            server_project_id: Some(server_project_id.clone()),
-            content_project_id: Some(content_project_id.clone()),
-            content_version_id: Some(content_version_id.clone()),
-            hosting_server_id: None,
-            hosting_instance_ids: None,
-            hosting_active_instance_id: None,
-            shared_instance_id: None,
-            imported_name: None,
-            imported_version_number: None,
-            imported_filename: None,
-        }),
-        InstanceLink::ImportedModpack {
-            project_id,
-            version_id,
-            name,
-            version_number,
-            filename,
-        } => Ok(InstanceLinkColumns {
-            link_kind: "imported_modpack",
-            modrinth_project_id: project_id.clone(),
-            modrinth_version_id: version_id.clone(),
-            server_project_id: None,
-            content_project_id: None,
-            content_version_id: None,
-            hosting_server_id: None,
-            hosting_instance_ids: None,
-            hosting_active_instance_id: None,
-            shared_instance_id: None,
-            imported_name: name.clone(),
-            imported_version_number: version_number.clone(),
-            imported_filename: filename.clone(),
-        }),
-        InstanceLink::SharedInstance { shared_instance_id } => {
-            Ok(InstanceLinkColumns {
-                link_kind: "shared_instance",
-                modrinth_project_id: None,
-                modrinth_version_id: None,
-                server_project_id: None,
-                content_project_id: None,
-                content_version_id: None,
-                hosting_server_id: None,
-                hosting_instance_ids: None,
-                hosting_active_instance_id: None,
-                shared_instance_id: Some(shared_instance_id.to_string()),
-                imported_name: None,
-                imported_version_number: None,
-                imported_filename: None,
-            })
-        }
     }
 }
 
@@ -1720,62 +1666,14 @@ fn parse_uuid(value: Option<String>, column: &str) -> crate::Result<Uuid> {
     })
 }
 
-fn parse_optional_uuid(
-    value: Option<String>,
-    column: &str,
-) -> crate::Result<Option<Uuid>> {
-    value
-        .map(|value| {
-            value.parse().map_err(|err| {
-                crate::ErrorKind::InputError(format!("Invalid {column}: {err}"))
-                    .into()
-            })
-        })
-        .transpose()
-}
-
-fn parse_optional_json<T>(
-    value: Option<String>,
-    column: &str,
-) -> crate::Result<Option<T>>
-where
-    T: DeserializeOwned,
-{
-    let Some(value) = value else {
-        return Ok(None);
-    };
-
-    if value == "null" {
-        return Ok(None);
-    }
-
-    serde_json::from_str(&value).map(Some).map_err(|err| {
-        crate::ErrorKind::InputError(format!(
-            "Invalid launch override JSON in {column}: {err}"
-        ))
-        .into()
-    })
-}
-
-fn timestamp(value: i64) -> DateTime<Utc> {
-    Utc.timestamp_opt(value, 0)
-        .single()
-        .unwrap_or_else(Utc::now)
-}
-
-fn optional_timestamp(value: i64) -> Option<DateTime<Utc>> {
-    Utc.timestamp_opt(value, 0).single()
-}
-
-fn unsigned(value: i64, column: &str) -> crate::Result<u64> {
-    if value < 0 {
-        return Err(crate::ErrorKind::InputError(format!(
-            "Expected {column} to be non-negative"
-        ))
-        .into());
-    }
-
-    Ok(value as u64)
+/// Count stored identities, including rows this build cannot decode. Cleanup
+/// must not interpret a filtered instance list as the complete ownership set.
+pub(crate) async fn stored_instance_count(
+    pool: &SqlitePool,
+) -> crate::Result<i64> {
+    Ok(sqlx::query_scalar("SELECT COUNT(*) FROM instances")
+        .fetch_one(pool)
+        .await?)
 }
 
 #[cfg(test)]
@@ -1918,4 +1816,337 @@ mod tests {
             .unwrap();
         assert_eq!(launch.applied_content_set.revision, 5);
     }
+}
+
+/// Marks the install stage an instance reached.
+///
+/// An unknown instance is a no-op: the launch flow may race a deletion.
+pub(crate) async fn set_install_stage(
+    instance_id: &str,
+    install_stage: InstanceInstallStage,
+    modified: i64,
+    pool: &SqlitePool,
+) -> crate::Result<()> {
+    let (mut transaction, transaction_diagnostics) =
+        crate::state::store::lock_diagnostics::begin(pool, "BEGIN IMMEDIATE")
+            .await?;
+    let install_stage = install_stage.as_str();
+
+    sqlx::query!(
+        "
+        UPDATE instances
+        SET install_stage = ?, modified = ?
+        WHERE id = ?
+        ",
+        install_stage,
+        modified,
+        instance_id,
+    )
+    .execute(&mut *transaction)
+    .await?;
+    transaction_diagnostics
+        .observe(
+            "commit_wait",
+            crate::state::store::configuration::commit(transaction, pool),
+        )
+        .await?;
+    transaction_diagnostics.complete("committed");
+
+    Ok(())
+}
+
+/// Records when an instance was last launched.
+pub(crate) async fn set_last_played(
+    instance_id: &str,
+    last_played: DateTime<Utc>,
+    modified: i64,
+    pool: &SqlitePool,
+) -> crate::Result<()> {
+    let (mut transaction, transaction_diagnostics) =
+        crate::state::store::lock_diagnostics::begin(pool, "BEGIN IMMEDIATE")
+            .await?;
+    let last_played = last_played.timestamp();
+
+    sqlx::query!(
+        "
+        UPDATE instances
+        SET last_played = ?, modified = ?
+        WHERE id = ?
+        ",
+        last_played,
+        modified,
+        instance_id,
+    )
+    .execute(&mut *transaction)
+    .await?;
+    transaction_diagnostics
+        .observe(
+            "commit_wait",
+            crate::state::store::configuration::commit(transaction, pool),
+        )
+        .await?;
+    transaction_diagnostics.complete("committed");
+
+    Ok(())
+}
+
+/// Pins an instance to the top of the list, or unpins it.
+///
+/// Rejects an unknown instance.
+pub(crate) async fn set_pinned(
+    instance_id: &str,
+    pinned_at: Option<i64>,
+    modified: i64,
+    pool: &SqlitePool,
+) -> crate::Result<()> {
+    if core_root(pool.connect_options().get_filename()).is_some() {
+        crate::state::store::compatibility::ensure_instance_supported(
+            pool,
+            instance_id,
+        )
+        .await?;
+        get_instance_name(instance_id, pool).await?;
+        return crate::state::user_state::favorites::set_pin(
+            &crate::state::store::persistence_for_pool(pool),
+            instance_id,
+            pinned_at,
+        )
+        .await;
+    }
+    #[cfg(test)]
+    {
+        let (mut transaction, transaction_diagnostics) =
+            crate::state::store::lock_diagnostics::begin(
+                pool,
+                "BEGIN IMMEDIATE",
+            )
+            .await?;
+        let result = sqlx::query!(
+            "
+        UPDATE instances
+        SET pinned_at = ?, modified = ?
+        WHERE id = ?
+        ",
+            pinned_at,
+            modified,
+            instance_id,
+        )
+        .execute(&mut *transaction)
+        .await?;
+        transaction_diagnostics
+            .observe(
+                "commit_wait",
+                crate::state::store::configuration::commit(transaction, pool),
+            )
+            .await?;
+        transaction_diagnostics.complete("committed");
+
+        if result.rows_affected() == 0 {
+            return Err(crate::ErrorKind::InputError(
+                "Unknown instance".to_string(),
+            )
+            .into());
+        }
+
+        Ok(())
+    }
+    #[cfg(not(test))]
+    {
+        let _ = (instance_id, pinned_at, modified);
+        Err(crate::ErrorKind::InputError(
+            "Instance pins require the core data root".into(),
+        )
+        .into())
+    }
+}
+
+/// Narrows an instance to its display name.
+///
+/// Rejects an unknown instance.
+pub(crate) async fn get_instance_name<'e, E>(
+    instance_id: &str,
+    exec: E,
+) -> crate::Result<String>
+where
+    E: Executor<'e, Database = Sqlite>,
+{
+    sqlx::query_scalar!(
+        "
+        SELECT name
+        FROM instances
+        WHERE id = ?
+        ",
+        instance_id,
+    )
+    .fetch_optional(exec)
+    .await?
+    .ok_or_else(|| {
+        crate::ErrorKind::InputError("Unknown instance".to_string()).into()
+    })
+}
+
+/// One row of the install-candidate query: the instance and whether the
+/// project is already installed in it.
+#[derive(sqlx::FromRow)]
+pub(crate) struct InstanceInstallCandidateRow {
+    pub id: String,
+    pub name: String,
+    pub icon_path: Option<String>,
+    pub game_version: String,
+    pub loader: String,
+    pub installed: i64,
+}
+
+/// Reads the instances that can take a project, with the profile they run.
+pub(crate) async fn get_install_candidates(
+    project_id: &str,
+    pool: &SqlitePool,
+) -> crate::Result<Vec<InstanceInstallCandidateRow>> {
+    let rows = sqlx::query_as::<_, InstanceInstallCandidateRow>(
+        r#"
+        SELECT
+            i.id,
+            i.name,
+            i.icon_path,
+            cs.game_version,
+            cs.loader,
+            CASE
+                WHEN EXISTS (
+                    SELECT 1
+                    FROM instance_content_entries entry
+                    INNER JOIN instance_files file
+                        ON file.id = entry.file_id
+                    WHERE entry.content_set_id = cs.id
+                        AND EXISTS (
+                            SELECT 1
+                            FROM instance_content_provider_refs ref
+                            WHERE ref.content_entry_id = entry.id
+                                AND ref.provider = CASE
+                                    WHEN ? LIKE 'curseforge:%' THEN 'curseforge'
+                                    ELSE 'modrinth'
+                                END
+                                AND ref.provider_project_id = CASE
+                                    WHEN ? LIKE 'curseforge:%' THEN substr(?, 12)
+                                    ELSE ?
+                                    END
+                        )
+                        AND file.missing = 0
+                )
+                    THEN 1
+                ELSE 0
+            END AS installed
+        FROM instances i
+        INNER JOIN instance_content_sets cs
+            ON cs.id = i.applied_content_set_id
+        LEFT JOIN instance_links link
+            ON link.instance_id = i.id
+        WHERE COALESCE(link.link_kind, 'unmanaged') NOT IN (
+            'server_project',
+            'server_project_modpack'
+        )
+        ORDER BY i.name ASC
+        "#,
+    )
+    .bind(project_id)
+    .bind(project_id)
+    .bind(project_id)
+    .bind(project_id)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(rows)
+}
+
+/// Marks the install stage an instance reached inside the caller's unit,
+/// answering how many rows it reached so an unknown instance is visible.
+pub(crate) async fn set_install_stage_in_transaction(
+    instance_id: &str,
+    install_stage: InstanceInstallStage,
+    modified: i64,
+    tx: &mut Transaction<'_, Sqlite>,
+) -> crate::Result<u64> {
+    let result = sqlx::query(
+        "
+        UPDATE instances
+        SET install_stage = ?, modified = ?
+        WHERE id = ?
+        ",
+    )
+    .bind(install_stage.as_str())
+    .bind(modified)
+    .bind(instance_id)
+    .execute(&mut **tx)
+    .await?;
+
+    Ok(result.rows_affected())
+}
+
+/// The instance an id or a path names, preferring the id it matches.
+pub(crate) async fn find_id_by_id_or_path<'e, E>(
+    instance: &str,
+    exec: E,
+) -> crate::Result<Option<String>>
+where
+    E: Executor<'e, Database = Sqlite>,
+{
+    let id = sqlx::query_scalar(
+        "
+        SELECT id
+        FROM instances
+        WHERE id = ? OR path = ?
+        ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END
+        LIMIT 1
+        ",
+    )
+    .bind(instance)
+    .bind(instance)
+    .bind(instance)
+    .fetch_optional(exec)
+    .await?;
+
+    Ok(id)
+}
+
+/// What an instance id or path names, preferring the id it matches.
+#[derive(Debug, sqlx::FromRow)]
+pub(crate) struct InstanceIdentityRow {
+    pub id: String,
+    pub path: String,
+    pub game_dir_override: Option<String>,
+}
+
+/// Reads the instance an id or a path names, preferring the id it matches.
+pub(crate) async fn find_identity_by_id_or_path<'e, E>(
+    instance: &str,
+    exec: E,
+) -> crate::Result<Option<InstanceIdentityRow>>
+where
+    E: Executor<'e, Database = Sqlite>,
+{
+    let row = sqlx::query_as::<_, InstanceIdentityRow>(
+        "
+        SELECT id, path, game_dir_override
+        FROM instances
+        WHERE id = ? OR path = ?
+        ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END
+        LIMIT 1
+        ",
+    )
+    .bind(instance)
+    .bind(instance)
+    .bind(instance)
+    .fetch_optional(exec)
+    .await?;
+
+    Ok(row)
+}
+
+fn core_root(file: &std::path::Path) -> Option<std::path::PathBuf> {
+    (file.file_name().and_then(|name| name.to_str()) == Some("system.db"))
+        .then(|| {
+            file.parent()
+                .and_then(std::path::Path::parent)
+                .map(std::path::Path::to_owned)
+        })
+        .flatten()
 }

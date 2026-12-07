@@ -1,5 +1,9 @@
-import { invoke } from '@tauri-apps/api/core'
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import { ref } from 'vue'
+
+import { invoke } from '@/helpers/invoke'
 
 export type AIProtocol =
     | 'openai'
@@ -45,8 +49,6 @@ export interface AIProviderConfig {
     configured_credentials: string[]
     oauth_connected: boolean
     models: AIProviderModel[]
-    is_custom: boolean
-    import_source: string | null
 }
 
 export interface AIState {
@@ -68,28 +70,6 @@ export interface AIModelUpdate {
     model_id: string
     display_name: string
     enabled: boolean
-}
-
-export interface AICustomModelSeed {
-    model_id: string
-    display_name?: string
-}
-
-export interface AICustomProviderCreate {
-    name: string
-    protocol: AIProtocol
-    endpoint: string
-    api_key?: string
-    models?: AICustomModelSeed[]
-}
-
-export interface AICustomProviderCreated {
-    provider_id: string
-    name: string
-    protocol: AIProtocol
-    endpoint: string
-    has_api_key: boolean
-    models: AIProviderModel[]
 }
 
 export interface OAuthDeviceCode {
@@ -150,16 +130,6 @@ export async function fetchAIModels(providerId: string): Promise<AIProviderModel
 
 export async function testAIProvider(providerId: string, modelId: string): Promise<string> {
     return await invoke('plugin:ai|ai_test_provider', { providerId, modelId })
-}
-
-export async function getAISettingsDir(): Promise<string> {
-    return await invoke('plugin:ai|ai_settings_dir')
-}
-
-export async function createAICustomProvider(
-    create: AICustomProviderCreate,
-): Promise<AICustomProviderCreated> {
-    return await invoke('plugin:ai|ai_create_custom_provider', { create })
 }
 
 export async function beginAIOAuth(providerId: string): Promise<OAuthDeviceCode> {

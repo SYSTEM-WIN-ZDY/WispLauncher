@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import {
     ArchiveIcon,
     BotIcon,
@@ -12,6 +15,7 @@ import {
     LanguagesIcon,
     LayoutTemplateIcon,
     PaintbrushIcon,
+    PlugIcon,
     RefreshCwIcon,
     ShieldIcon,
     ToggleRightIcon,
@@ -56,6 +60,7 @@ const categoryContent: Record<SettingsCategoryId, Pick<SettingsCategory, 'icon' 
         content: defineAsyncComponent(() => import('./LanguageTranslationSettings.vue')),
     },
     ai: { icon: BotIcon, content: defineAsyncComponent(() => import('./AISettings.vue')) },
+    mcp: { icon: PlugIcon, content: defineAsyncComponent(() => import('./McpSettings.vue')) },
     'shortcut-settings': {
         icon: KeyboardIcon,
         content: defineAsyncComponent(() => import('./KeybindSettings.vue')),
@@ -88,6 +93,10 @@ const categoryContent: Record<SettingsCategoryId, Pick<SettingsCategory, 'icon' 
         icon: ArchiveIcon,
         content: defineAsyncComponent(() => import('./StorageBackupSettings.vue')),
     },
+    'third-party-accounts': {
+        icon: UsersIcon,
+        content: defineAsyncComponent(() => import('./ThirdPartyAccountsSettings.vue')),
+    },
     'privacy-data': {
         icon: ShieldIcon,
         content: defineAsyncComponent(() => import('./PrivacySettings.vue')),
@@ -101,6 +110,10 @@ const categoryContent: Record<SettingsCategoryId, Pick<SettingsCategory, 'icon' 
         content: defineAsyncComponent(() => import('./LogsSettings.vue')),
     },
     about: { icon: InfoIcon, content: defineAsyncComponent(() => import('./AboutSettings.vue')) },
+    'observability-mcp': {
+        icon: CpuIcon,
+        content: defineAsyncComponent(() => import('./ObservabilityMcpSettings.vue')),
+    },
     'feature-flags': {
         icon: ToggleRightIcon,
         content: defineAsyncComponent(() => import('./FeatureFlagSettings.vue')),

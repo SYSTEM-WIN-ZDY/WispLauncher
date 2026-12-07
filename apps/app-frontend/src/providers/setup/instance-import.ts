@@ -1,4 +1,8 @@
-import type { AbstractWebNotificationManager } from '@modrinth/ui'
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
+import type { AbstractWebNotificationManager, ImportableLauncher } from '@modrinth/ui'
 import { provideInstanceImport } from '@modrinth/ui'
 import { open } from '@tauri-apps/plugin-dialog'
 
@@ -14,45 +18,77 @@ import { wait_for_install_job } from '@/helpers/install'
 import { get_loader_versions } from '@/helpers/metadata.js'
 import { openPath } from '@/helpers/utils.js'
 
+const LAUNCHER_NAMES = [
+    'ModrinthApp',
+    'MultiMC',
+    'PCL2',
+    'PCL2CE',
+    'HMCL',
+    'GDLauncher',
+    'ATLauncher',
+    'Curseforge',
+    'PrismLauncher',
+    'Generic',
+]
+const DETECTION_CONCURRENCY = 3
+
 export function setupInstanceImportProvider(notificationManager: AbstractWebNotificationManager) {
     const { handleError } = notificationManager
 
     provideInstanceImport({
-        async getDetectedLaunchers() {
-            const launcherNames = [
-                'ModrinthApp',
-                'MultiMC',
-                'PCL2',
-                'PCL2CE',
-                'HMCL',
-                'GDLauncher',
-                'ATLauncher',
-                'Curseforge',
-                'PrismLauncher',
-                'Generic',
-            ]
-            const launchers = []
-            for (const name of launcherNames) {
-                try {
-                    const path = await get_default_launcher_path(name)
-                    if (!path) continue
-                    const instances = await get_importable_instances(name, path)
-                    if (instances?.length > 0) {
-                        launchers.push({ name, path, instances })
+        async getDetectedLaunchers(onLauncher) {
+            // Each launcher is checked on its own, a few at a time, so a slow or
+            // failing one holds back neither the others nor their results.
+            const found = new Map<string, ImportableLauncher>()
+            const pending = [...LAUNCHER_NAMES]
+            const detect = async () => {
+                for (let name = pending.shift(); name; name = pending.shift()) {
+                    try {
+                        const path = await get_default_launcher_path(name)
+                        if (!path) continue
+                        const instances = (await get_importable_instances(name, path)) ?? []
+                        if (instances.length > 0 || name === 'Generic') {
+                            const launcher =
+                                name === 'Generic'
+                                    ? {
+                                          name: 'MinecraftLauncher',
+                                          launcherType: 'Generic',
+                                          path,
+                                          instances,
+                                      }
+                                    : { name, path, instances }
+                            found.set(name, launcher)
+                            onLauncher?.(launcher)
+                        }
+                    } catch {
+                        // Skip launchers that fail detection
                     }
-                } catch {
-                    // Skip launchers that fail detection
                 }
             }
-            return launchers
+            await Promise.all(Array.from({ length: DETECTION_CONCURRENCY }, detect))
+            return LAUNCHER_NAMES.flatMap((name) => found.get(name) ?? [])
         },
         async getImportableInstances(launcherName: string, path: string) {
             return (await get_importable_instances(launcherName, path)) ?? []
         },
         async getLoaderVersions(loader: string, gameVersion: string) {
             const manifest = await get_loader_versions(loader, gameVersion)
-            const gameVersions = manifest?.gameVersions ?? manifest?.game_versions ?? []
-            const versionGroups = manifest?.versionGroups ?? manifest?.version_groups ?? []
+            type LoaderVersionEntry = {
+                id?: string
+                versionGroup?: string
+                loaders?: Array<string | { id?: string }>
+                loader_versions?: Array<string | { id?: string }>
+            }
+            type LoaderVersionGroup = {
+                id?: string
+                loaders?: Array<string | { id?: string }>
+            }
+            const gameVersions = (manifest?.gameVersions ??
+                manifest?.game_versions ??
+                []) as LoaderVersionEntry[]
+            const versionGroups = (manifest?.versionGroups ??
+                manifest?.version_groups ??
+                []) as LoaderVersionGroup[]
             const entry = gameVersions.find(
                 (version) =>
                     (version.id ?? '').replace('${modrinth.gameVersion}', gameVersion) ===
@@ -88,12 +124,12 @@ export function setupInstanceImportProvider(notificationManager: AbstractWebNoti
                             sel.launcherType ?? sel.launcher,
                             sel.path,
                             instanceName,
-                            sel.symlink ?? false,
+                            false,
                             instancePath,
-                            sel.gameVersion,
-                            sel.loader,
-                            sel.loaderVersion,
-                            sel.gameDirOverride ?? null,
+                            sel.gameVersion ?? undefined,
+                            sel.loader ?? undefined,
+                            sel.loaderVersion ?? undefined,
+                            null,
                         )
                         await wait_for_install_job(job.job_id)
                     } catch (error) {
@@ -109,8 +145,7 @@ export function setupInstanceImportProvider(notificationManager: AbstractWebNoti
         async selectDirectories() {
             const result = await open({ multiple: true, directory: true })
             if (!result) return null
-            if (Array.isArray(result)) return result.map((p) => p.toString())
-            return [result.toString()]
+            return (Array.isArray(result) ? result : [result]).map((p) => p.toString())
         },
     })
 }

@@ -66,7 +66,7 @@
     "message": "Gelişmiş işleme"
   },
   "app.appearance-settings.color-theme.description": {
-    "message": "WispLauncher için tercih ettiğiniz temayı seçin."
+    "message": "Axolotl Launcher için tercih ettiğiniz temayı seçin."
   },
   "app.appearance-settings.color-theme.title": {
     "message": "Tema Rengi"
@@ -169,9 +169,6 @@
   },
   "app.browse.server-instance-content-warning": {
     "message": "Yeni bir içerik eklemek sunucuya girerkenki uyumluluğu bozabilir. Herhangi eklenmiş içerik ise sunucu kurulumunu güncellemeye çalıştığınızda kaybolacaktır."
-  },
-  "app.browse.server.installing": {
-    "message": "Yükleniyor"
   },
   "app.content-install.no-compatible-versions": {
     "message": "Kullanılabilir sürümler {compatibilityLabel} ile eşleşmiyor. Yine de kurulacak bir sürüm seçin. Bağımlılıklar otomatik olarak yüklenmeyecektir."
@@ -486,10 +483,10 @@
     "message": "Giriş Yap"
   },
   "app.skins.sign-in.description": {
-    "message": "WispLauncher'daki skin yönetim özelliklerini kullanmak için lütfen Minecraft hesabınıza giriş yapın."
+    "message": "Axolotl Launcher'daki skin yönetim özelliklerini kullanmak için lütfen Minecraft hesabınıza giriş yapın."
   },
-  "app.skins.sign-in.wisp-alt": {
-    "message": "WispLauncher"
+  "app.skins.sign-in.axolotl-alt": {
+    "message": "Axolotl Launcher"
   },
   "app.skins.sign-in.title": {
     "message": "Lütfen giriş yapın"
@@ -498,10 +495,10 @@
     "message": "Skin seçici"
   },
   "app.update-popup.body.download-complete": {
-    "message": "WispLauncher v{version} indirildi. Güncellemek için yeniden başlatın veya WispLauncher’i kapattığınızda otomatik olarak güncellenecektir."
+    "message": "Axolotl Launcher v{version} indirildi. Güncellemek için yeniden başlatın veya Axolotl Launcher’i kapattığınızda otomatik olarak güncellenecektir."
   },
   "app.update-popup.body.metered": {
-    "message": "WispLauncher v{version} mevcut! Kısıtlı bağlantıda olduğunuzdan otomatik olarak indirmedik."
+    "message": "Axolotl Launcher v{version} mevcut! Kısıtlı bağlantıda olduğunuzdan otomatik olarak indirmedik."
   },
   "app.update-popup.changelog": {
     "message": "Yama Notları"
@@ -541,69 +538,6 @@
   },
   "app.world.world-item.players-online": {
     "message": "{count} çevrimiçi"
-  },
-  "friends.action.add-friend": {
-    "message": "Bir arkadaş ekle"
-  },
-  "friends.action.view-friend-requests": {
-    "message": "{count} arkadaşlık isteği"
-  },
-  "friends.add-friend.submit": {
-    "message": "Arkadaşlık isteği gönder"
-  },
-  "friends.add-friend.title": {
-    "message": "Arkadaş ekleme"
-  },
-  "friends.add-friend.username.description": {
-    "message": "Minecraft kullanıcı adıyla aynı olmayabilir!"
-  },
-  "friends.add-friend.username.placeholder": {
-    "message": "Modrinth kullanıcı adını girin..."
-  },
-  "friends.add-friend.username.title": {
-    "message": "Arkadaşının Modrinth kullanıcı adı nedir?"
-  },
-  "friends.add-friends-to-share": {
-    "message": "<link>Arkadaş ekleyerek</link> ne oynadıklarını gör!"
-  },
-  "friends.friend.cancel-request": {
-    "message": "İsteği iptal et"
-  },
-  "friends.friend.remove-friend": {
-    "message": "Arkadaşı çıkar"
-  },
-  "friends.friend.request-sent": {
-    "message": "Arkadaşlık isteği gönderildi"
-  },
-  "friends.friend.view-profile": {
-    "message": "Profili görüntüle"
-  },
-  "friends.heading": {
-    "message": "Arkadaşlar"
-  },
-  "friends.heading.active": {
-    "message": "Çevrimiçi"
-  },
-  "friends.heading.offline": {
-    "message": "Çevrimdışı"
-  },
-  "friends.heading.online": {
-    "message": "Çevrim içi"
-  },
-  "friends.heading.pending": {
-    "message": "Bekleniyor"
-  },
-  "friends.no-friends-match": {
-    "message": "''{query}'' ile eşleşen arkadaş yok"
-  },
-  "friends.search-friends-placeholder": {
-    "message": "Arkadaşları ara..."
-  },
-  "friends.section.heading": {
-    "message": "{title} - {count}"
-  },
-  "friends.sign-in-to-add-friends": {
-    "message": "Arkadaş eklemek ve ne oynadıklarını görmek için bir <link>Modrinth hesabına giriş yap</link>!"
   },
   "instance.add-server.add-and-play": {
     "message": "Ekle ve oyna"

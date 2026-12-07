@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import type { AppSettings } from './settings'
 
 export type PrivilegedSettingChange = { key: string; value: string }
@@ -91,6 +94,7 @@ const abilities: Record<string, SettingAbility> = {
     collapsed_navigation: bool('collapsed_navigation'),
     toggle_sidebar: bool('toggle_sidebar'),
     hide_nametag_skins_page: bool('hide_nametag_skins_page'),
+    nametag_uses_app_font: bool('nametag_uses_app_font'),
     advanced_rendering: bool('advanced_rendering'),
     native_decorations: bool('native_decorations'),
     auto_hide_downloads_button: bool('auto_hide_downloads_button'),
@@ -104,6 +108,7 @@ const abilities: Record<string, SettingAbility> = {
     show_skin_selector_in_sidebar: bool('show_skin_selector_in_sidebar'),
     custom_window_title_enabled: bool('custom_window_title_enabled'),
     default_window_title: text('default_window_title'),
+    default_game_language: text('default_game_language'),
     transparent_background: bool('transparent_background'),
     transparent_background_blur: bool('transparent_background_blur'),
     transparent_background_opacity: int('transparent_background_opacity'),
@@ -125,6 +130,8 @@ const abilities: Record<string, SettingAbility> = {
     max_concurrent_downloads: int('max_concurrent_downloads'),
     max_concurrent_writes: int('max_concurrent_writes'),
     auto_concurrent_downloads: bool('auto_concurrent_downloads'),
+    force_multiconnection_downloads: bool('force_multiconnection_downloads'),
+    forced_max_concurrent_downloads: int('forced_max_concurrent_downloads'),
     bypass_curseforge_download_restrictions: bool('bypass_curseforge_download_restrictions'),
     ignore_ssl_errors: bool('ignore_ssl_errors'),
     memory_max: memoryMax,

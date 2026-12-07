@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <template>
     <section class="flex flex-col gap-6 py-2">
         <header>
@@ -366,7 +369,7 @@ const messages = defineMessages({
     title: { id: 'instance.upgrade.customize.title', defaultMessage: 'Upgrade strategy' },
     description: {
         id: 'instance.upgrade.customize.description',
-        defaultMessage: 'Choose how aggressively Wisp should update content in this instance.',
+        defaultMessage: 'Choose how aggressively Axolotl should update content in this instance.',
     },
     newestTitle: {
         id: 'instance.upgrade.customize.newest.title',
@@ -390,7 +393,7 @@ const messages = defineMessages({
     customDescription: {
         id: 'instance.upgrade.customize.custom.description',
         defaultMessage:
-            'Fix exact versions for selected content and let Wisp solve the remaining dependency graph.',
+            'Fix exact versions for selected content and let Axolotl solve the remaining dependency graph.',
     },
     customConstraintCount: {
         id: 'instance.upgrade.customize.custom.constraint-count',
@@ -467,7 +470,7 @@ const messages = defineMessages({
     searchLimitBody: {
         id: 'instance.upgrade.customize.search-limit.body',
         defaultMessage:
-            "Wisp couldn't find a solution within the search limit. Try relaxing one of your custom choices.",
+            "Axolotl couldn't find a solution within the search limit. Try relaxing one of your custom choices.",
     },
     conflictTitle: {
         id: 'instance.upgrade.customize.conflict.title',
@@ -574,11 +577,13 @@ const router = useRouter()
 const { formatMessage } = useVIntl()
 const plan = computed(() => flow.plan.value!)
 const activeStrategy = ref<InstanceUpgradeSolutionKind>(
-    initialCustomizeStrategy(
-        flow.customizeActiveStrategy.value,
-        plan.value.selectedSolution?.kind,
-        'custom',
-    ),
+    plan.value.blockingIssues.length > 0
+        ? 'custom'
+        : initialCustomizeStrategy(
+              flow.customizeActiveStrategy.value,
+              plan.value.selectedSolution?.kind,
+              'custom',
+          ),
 )
 flow.customizeActiveStrategy.value = activeStrategy.value
 const draftConstraints = ref<InstanceUpgradeFixedConstraint[]>(
@@ -684,7 +689,7 @@ const canApplyCustom = computed(
     () =>
         activeStrategy.value === 'custom' &&
         !requestBusy.value &&
-        (customDraftDirty.value || !customWasResolved.value),
+        (customDraftDirty.value || (!plan.value.blockingIssues.length && !customWasResolved.value)),
 )
 const canContinue = computed(
     () =>
@@ -867,7 +872,10 @@ function constraintOptions(item: InstanceUpgradePlanItem): string[] {
     const selected = draftChoice(item.contentId)
     return [
         AUTOMATIC,
-        ...new Set([...item.candidateReleaseIds, ...(selected === AUTOMATIC ? [] : [selected])]),
+        ...new Set([
+            ...(item.resolution.action === 'upgrade' ? item.candidateReleaseIds : []),
+            ...(selected === AUTOMATIC ? [] : [selected]),
+        ]),
     ]
 }
 

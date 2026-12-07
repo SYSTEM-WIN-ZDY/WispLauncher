@@ -1,3 +1,7 @@
+<!-- SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors -->
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup lang="ts">
 import { LinkIcon, UnknownIcon, UnlinkIcon } from '@modrinth/assets'
 import {
@@ -18,6 +22,7 @@ import type {
     GameOptionCanonicalValue,
     GameSettingLocaleLabel,
 } from '@/helpers/game-options'
+import { minecraftLanguageOptions } from '@/helpers/minecraft-languages'
 
 import GameSettingBooleanControl from './boolean-control.vue'
 import {
@@ -29,7 +34,6 @@ import {
     settingCanBeEnabled,
 } from './editors'
 import GameKeybindInput from './keybind-input.vue'
-import { minecraftLanguageOptions } from './languages'
 import {
     formatGameSettingChoice,
     formatGameSettingDescription,
@@ -288,7 +292,7 @@ function updateValue(value: string | number | boolean | undefined) {
             <Slider
                 v-if="isSlider"
                 size="standard"
-                :model-value="sliderValue"
+                :model-value="sliderValue ?? undefined"
                 :min="inputMin ?? 0"
                 :max="inputMax ?? 100"
                 :step="inputStep ?? 1"

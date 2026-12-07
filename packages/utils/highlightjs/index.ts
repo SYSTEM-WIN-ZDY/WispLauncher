@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import hljs from 'highlight.js/lib/core'
 // Configs
 import gradle from 'highlight.js/lib/languages/gradle'
@@ -57,10 +61,10 @@ hljs.registerAliases(['html', 'htm', 'xhtml', 'mcui', 'fxml'], { languageName: '
 
 export { hljs }
 
-export const renderHighlightedString = (string) =>
+export const renderHighlightedString = (string: string) =>
     configuredXss.process(
         md({
-            highlight(str, lang) {
+            highlight(str: string, lang: string | undefined) {
                 if (lang && hljs.getLanguage(lang)) {
                     try {
                         return hljs.highlight(str, { language: lang }).value

@@ -1,3 +1,7 @@
+<!-- SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors -->
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup lang="ts">
 import { PlayIcon, PlusIcon, XIcon } from '@modrinth/assets'
 import {
@@ -54,6 +58,7 @@ async function addServer(play: boolean) {
             index,
             address: address.value,
             pack_status: resourcePackStatus,
+            display_status: 'normal',
         },
         play,
     )

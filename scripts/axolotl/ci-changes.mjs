@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import { pathToFileURL } from 'node:url'
@@ -56,8 +59,7 @@ export function detectChanges({ env = process.env, run = command, log = console.
                 shared(name) ||
                 /^(apps\/(app|app-frontend|installer-ui)\/|third-party\/|\.gitmodules$)/.test(name),
         )
-    const website = !names || names.some((name) => shared(name) || name.startsWith('apps/website/'))
-    return { desktop, website, frontend: desktop || website }
+    return { desktop, frontend: desktop }
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {

@@ -1,9 +1,19 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import { createContext } from './create-context.ts'
 
 export interface ImportableLauncher {
     name: string
     path: string
-    instances: { name: string; path: string }[]
+    instances: {
+        name: string
+        path: string
+        /** Shared game directories keep each version's metadata path separately. */
+        version_path?: string | null
+        compatible_mode?: boolean
+    }[]
     launcherType?: string
 }
 
@@ -148,13 +158,18 @@ export interface SymlinkMethodChoice {
 }
 
 export interface InstanceImportProvider {
-    /** Returns launchers with instances already populated (one round trip on mount) */
-    getDetectedLaunchers: () => Promise<ImportableLauncher[]>
+    /**
+     * Returns launchers with instances already populated. `onLauncher` receives
+     * each launcher as soon as it has been found, before the slowest one finishes.
+     */
+    getDetectedLaunchers: (
+        onLauncher?: (launcher: ImportableLauncher) => void,
+    ) => Promise<ImportableLauncher[]>
     /** Only needed for manually-added launcher paths */
     getImportableInstances: (
         launcherName: string,
         path: string,
-    ) => Promise<{ name: string; path: string }[]>
+    ) => Promise<ImportableLauncher['instances']>
     /** Resolve available loader version ids for a loader and game version */
     getLoaderVersions: (loader: string, gameVersion: string) => Promise<string[]>
     /** Open a filesystem path in the platform file manager */

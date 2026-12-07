@@ -1,3 +1,7 @@
+<!-- SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors -->
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup lang="ts">
 import { CompassIcon, GitGraphIcon, RefreshCwIcon, SearchIcon } from '@modrinth/assets'
 
@@ -34,6 +38,7 @@ const props = withDefaults(
         disableAddContent?: boolean
         disableAddContentTooltip?: string
         refreshing?: boolean
+        refreshStatus?: string | null
         viewDependencies?: boolean
     }>(),
     {
@@ -42,6 +47,7 @@ const props = withDefaults(
         disableAddContent: false,
         disableAddContentTooltip: undefined,
         refreshing: false,
+        refreshStatus: null,
         viewDependencies: false,
     },
 )
@@ -92,7 +98,6 @@ const emit = defineEmits<{
             </Button>
             <Button
                 v-if="props.viewDependencies"
-                v-tooltip="formatMessage(messages.viewDependencies)"
                 type="outlined"
                 :disabled="props.busy"
                 class="!h-10 flex items-center gap-2"
@@ -105,9 +110,12 @@ const emit = defineEmits<{
                 type="outlined"
                 :disabled="props.refreshing"
                 class="!h-10"
+                :aria-busy="props.refreshing"
                 @click="emit('refresh')"
-                ><RefreshCwIcon :class="['size-5', { 'animate-spin': props.refreshing }]" />
-                {{ formatMessage(commonMessages.refreshButton) }}
+                ><RefreshCwIcon class="size-5" />
+                <span aria-live="polite">{{
+                    props.refreshStatus ?? formatMessage(commonMessages.refreshButton)
+                }}</span>
             </Button>
         </div>
         <slot name="actions" />

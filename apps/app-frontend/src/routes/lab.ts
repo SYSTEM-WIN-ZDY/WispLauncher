@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import './meta'
 
 import type { RouteRecordRaw } from 'vue-router'
@@ -23,6 +26,15 @@ export const labRoutes: RouteRecordRaw[] = [
         meta: {
             breadcrumb: [{ name: 'Lab', link: '/lab' }, { name: 'Skin editor' }],
             discordActivity: 'Editing a skin...',
+        },
+    },
+    {
+        path: '/lab/stronghold',
+        name: 'StrongholdLocator',
+        component: () => import('@/pages/LabStronghold.vue'),
+        meta: {
+            breadcrumb: [{ name: 'Lab', link: '/lab' }, { name: 'Stronghold locator' }],
+            discordActivity: 'Locating a stronghold...',
         },
     },
     {
@@ -77,6 +89,15 @@ export const labRoutes: RouteRecordRaw[] = [
         meta: {
             breadcrumb: [{ name: 'Lab', link: '/lab' }, { name: 'Command generator' }],
             discordActivity: 'Generating a command...',
+        },
+    },
+    {
+        path: '/lab/banner-designer',
+        name: 'BannerDesigner',
+        component: () => import('@/pages/LabBannerDesigner.vue'),
+        meta: {
+            breadcrumb: [{ name: 'Lab', link: '/lab' }, { name: 'Banner designer' }],
+            discordActivity: 'Designing a banner...',
         },
     },
 ]

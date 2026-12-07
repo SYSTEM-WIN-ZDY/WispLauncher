@@ -1,3 +1,7 @@
+<!-- SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors -->
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <template>
     <div class="flex min-w-0 gap-2 items-center">
         <PopoutMenu
@@ -313,6 +317,7 @@ import { useRoute, useRouter } from 'vue-router'
 import AppUpdateButton from '@/components/ui/app-update-button/index.vue'
 import DownloadCenterButton from '@/components/ui/DownloadCenterButton.vue'
 import { useInstallJobNotifications } from '@/composables/browse/install-job-notifications'
+import { useScopedEventListeners } from '@/composables/use-scoped-event-listeners'
 import { useNetworkStatus } from '@/composables/useNetworkStatus'
 import { trackEvent } from '@/helpers/analytics'
 import { loading_listener, process_listener } from '@/helpers/events'
@@ -432,6 +437,7 @@ async function runNotificationAction(item: NotificationHistoryItem) {
 }
 
 function clearNotificationHistory() {
+    installJobNotifications.clearFinishedJobs()
     const progressItems = buildDownloadItems()
     // Clearing the history has to drop the remembered dismissal as well, even
     // when there is currently nothing on the list.
@@ -676,16 +682,18 @@ function backupOperationTitle(operation: BackupOperation): string {
 
 function backupOperationProgress(operation: BackupOperation): string {
     if (!operation.total_bytes) {
-        const stageMessage =
-            {
-                queued: messages.stageQueued,
-                scanning: messages.stageScanning,
-                hashing: messages.stageHashing,
-                saving: messages.stageSaving,
-                validating: messages.stageValidating,
-                materializing: messages.stageMaterializing,
-                applying: messages.stageApplying,
-            }[operation.state] ?? messages.backupStage
+        const stageMessages: Partial<
+            Record<BackupOperation['state'], typeof messages.stageQueued>
+        > = {
+            queued: messages.stageQueued,
+            scanning: messages.stageScanning,
+            hashing: messages.stageHashing,
+            saving: messages.stageSaving,
+            validating: messages.stageValidating,
+            materializing: messages.stageMaterializing,
+            applying: messages.stageApplying,
+        }
+        const stageMessage = stageMessages[operation.state] ?? messages.backupStage
         return formatMessage(
             stageMessage,
             stageMessage === messages.backupStage ? { stage: operation.state } : undefined,
@@ -783,8 +791,10 @@ function applyBackupProgress(event: BackupProgressEvent) {
         void refreshBackupOperations()
         return
     }
-    const state: BackupOperation['state'] =
+    // Delete operations are filtered out above, so the `deleting` stage cannot reach this branch.
+    const state = (
         event.stage === 'copying' || event.stage === 'restoring' ? 'materializing' : event.stage
+    ) as BackupOperation['state']
     eventActiveBackupOperations.add(event.operationId)
     const existing = activeBackupOperations.value.find(
         (operation) => operation.id === event.operationId,
@@ -838,15 +848,14 @@ const refresh = async () => {
     }
 }
 
-const unlistenBackup = await listenBackupProgress(applyBackupProgress)
+const { subscribe, addCleanup, isDisposed } = useScopedEventListeners()
+await subscribe(listenBackupProgress, applyBackupProgress)
 await refresh()
 await refreshBackupOperations()
 
 const { offline } = useNetworkStatus()
 
-const unlistenProcess = await process_listener(async () => {
-    await refresh()
-})
+await subscribe(process_listener, refresh)
 
 const stop = async (process: RunningProcess) => {
     try {
@@ -878,7 +887,7 @@ const notificationId = ref<string | number | null>(null)
 // Dismissing the download notification has to survive a restart: the jobs it
 // describes (such as an install interrupted by closing the launcher) are still
 // stored, so the notification would otherwise be rebuilt on every launch.
-const DISMISSED_DOWNLOAD_NOTIFICATION_KEY = 'wisp:dismissed-download-notification-v1'
+const DISMISSED_DOWNLOAD_NOTIFICATION_KEY = 'axolotl:dismissed-download-notification-v1'
 
 function loadDismissedDownloadSignature(): string | null {
     try {
@@ -965,7 +974,7 @@ function removeNotification(markDismissed = true): void {
 function buildDownloadItems(): PopupNotificationProgressItem[] {
     return [
         ...installJobNotifications.progressItems.value,
-        ...currentLoadingBars.value.map((bar) => {
+        ...currentLoadingBars.value.map((bar): PopupNotificationProgressItem => {
             const isPackDownload = bar.bar_type?.type === 'pack_download'
             return {
                 id: getLoadingBarKey(bar),
@@ -1001,6 +1010,7 @@ function buildDownloadSignature(items: PopupNotificationProgressItem[]): string 
 }
 
 function updateNotification(resummon = false): void {
+    if (isDisposed()) return
     const shouldResummon = resummon && !isDownloadsPage.value
     if (shouldResummon) {
         dismissed.value = false
@@ -1209,14 +1219,33 @@ const installJobNotifications = await useInstallJobNotifications({
     manager: downloadManager,
     handleError,
     onChange: updateNotification,
+    onFinishedJobExpired: () => {
+        if (isDisposed()) return
+        // The signature changes, but a popup the user closed should stay closed.
+        if (dismissed.value) {
+            dismissedDownloadSignature.value = buildDownloadSignature(buildDownloadItems())
+            persistDismissedDownloadSignature(dismissedDownloadSignature.value)
+        }
+        updateNotification()
+    },
 })
-
-await refreshLoadingBars()
+addCleanup(installJobNotifications.dispose)
 
 let newBarDuringWindow = false
 let loadingNotificationTimer: ReturnType<typeof setTimeout> | null = null
+addCleanup(() => {
+    if (loadingNotificationTimer !== null) {
+        clearTimeout(loadingNotificationTimer)
+        loadingNotificationTimer = null
+    }
+    removeNotification(false)
+    dismissed.value = false
+    dismissedDownloadSignature.value = null
+})
 
-const unlistenLoading = await loading_listener((payload: LoadingEventPayload) => {
+if (!isDisposed()) await refreshLoadingBars()
+
+await subscribe(loading_listener, (payload: LoadingEventPayload) => {
     const isNewBar = applyLoadingEvent(payload)
     if (isNewBar) {
         newBarDuringWindow = true
@@ -1244,15 +1273,17 @@ function goToDownloads() {
     router.push('/downloads')
 }
 
-watch(
-    () => route.path,
-    () => {
-        if (isDownloadsPage.value) {
-            collapseNotification()
-        }
-        updateNotification()
-    },
-)
+if (!isDisposed()) {
+    watch(
+        () => route.path,
+        () => {
+            if (isDownloadsPage.value) {
+                collapseNotification()
+            }
+            updateNotification()
+        },
+    )
+}
 
 function runPopoutAction(hide: () => void, action: () => void) {
     action()
@@ -1262,18 +1293,4 @@ function runPopoutAction(hide: () => void, action: () => void) {
 function selectProcess(process: RunningProcess) {
     selectedProcess.value = process
 }
-
-onBeforeUnmount(() => {
-    if (loadingNotificationTimer !== null) {
-        clearTimeout(loadingNotificationTimer)
-        loadingNotificationTimer = null
-    }
-    removeNotification(false)
-    dismissed.value = false
-    dismissedDownloadSignature.value = null
-    unlistenProcess()
-    unlistenLoading()
-    unlistenBackup()
-    installJobNotifications.dispose()
-})
 </script>

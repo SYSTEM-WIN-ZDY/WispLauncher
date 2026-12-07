@@ -1,3 +1,7 @@
+<!-- SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors -->
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <template>
     <!-- Tres* tags are resolved by the TresJS Vite plugin, not package exports. -->
     <!-- eslint-disable-next-line vue/no-undef-components -->
@@ -42,7 +46,16 @@
             >
                 <slot name="nametag-badge" />
             </div>
-            <div v-if="nametag" class="px-3 py-1 rounded-md font-minecraft text-gray nametag-bg">
+            <!-- The pixel font is deliberate: the nametag previews how the name
+                 renders in-game, so it must not follow the launcher UI font. A
+                 caller may opt in to an override by passing nametagFontFamily,
+                 which replaces the pixel font with the family it supplies. -->
+            <div
+                v-if="nametag"
+                class="px-3 py-1 rounded-md text-gray nametag-bg"
+                :class="{ 'font-minecraft': !nametagFontFamily }"
+                :style="nametagFontFamily ? { fontFamily: nametagFontFamily } : undefined"
+            >
                 {{ nametagText }}
             </div>
         </div>
@@ -78,9 +91,9 @@
 
             <Suspense>
                 <TresMesh
-                    :position="spotlightPosition"
+                    :position="spotlightPositionVector"
                     :rotation="[-Math.PI / 2, 0, 0]"
-                    :scale="spotlightScale"
+                    :scale="spotlightScaleVector"
                 >
                     <TresCircleGeometry :args="[1, 128]" />
                     <TresShaderMaterial v-bind="radialSpotlightShader" />
@@ -90,12 +103,12 @@
             <TresPerspectiveCamera
                 :make-default.camel="true"
                 :fov="cameraConfig.fov"
-                :position="cameraConfig.position"
+                :position="cameraPositionVector"
                 :look-at="cameraConfig.target"
             />
 
             <TresAmbientLight :intensity="2" />
-            <TresDirectionalLight :position="[-3, 4, -2]" :intensity="1.2" />
+            <TresDirectionalLight :position="directionalLightPosition" :intensity="1.2" />
         </TresCanvas>
 
         <div v-if="showLoading" class="absolute inset-0 flex items-center justify-center">
@@ -156,6 +169,11 @@ const props = withDefaults(
         capeSrc?: string
         variant?: 'SLIM' | 'CLASSIC' | 'UNKNOWN'
         nametag?: string
+        /**
+         * CSS font-family for the nametag. Omit to keep the Minecraft pixel font
+         * that previews how the name renders in-game.
+         */
+        nametagFontFamily?: string
         fit?: boolean
         lockFit?: boolean
         framing?: SkinPreviewFraming
@@ -179,6 +197,7 @@ const props = withDefaults(
         capeSrc: undefined,
         initialRotation: 15.75,
         nametag: undefined,
+        nametagFontFamily: undefined,
         fit: undefined,
         lockFit: true,
         framing: 'page',
@@ -358,6 +377,12 @@ const radialSpotlightShader = createRadialSpotlightShader(isDarkPreviewTheme.val
 const isReady = computed(() => isModelLoaded.value && isTextureLoaded.value && hasResolvedFit.value)
 const { isPreviewVisible, showLoading } = useSkinPreviewLoading(isReady)
 
+// TresJS types its transform props as three.js vectors rather than tuples.
+const spotlightPositionVector = computed(() => new THREE.Vector3(...spotlightPosition.value))
+const spotlightScaleVector = computed(() => new THREE.Vector3(...spotlightScale.value))
+const cameraPositionVector = computed(() => new THREE.Vector3(...cameraConfig.value.position))
+const directionalLightPosition = new THREE.Vector3(-3, 4, -2)
+
 onMounted(() => {
     observeSubtitleElement()
     if (typeof MutationObserver === 'undefined') return
@@ -389,7 +414,7 @@ const { fontSize: nametagFontSize } = useDynamicFontSize({
     minFontSize: 1.25,
     maxFontSize: 2,
     padding: 24,
-    fontFamily: 'inherit',
+    fontFamily: "'bundled-minecraft-font-mrapp', monospace",
 })
 
 const nametagStyle = computed(() => ({

@@ -1,3 +1,7 @@
+<!-- SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors -->
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <template>
     <MultiStageModal
         ref="modal"
@@ -32,7 +36,6 @@ const props = withDefaults(
         availableLoaders?: string[]
         showSnapshotToggle?: boolean
         disableClose?: boolean
-        isInitialSetup?: boolean
         initialLoader?: string
         initialGameVersion?: string
         fetchExistingInstanceNames?: () => Promise<string[]>
@@ -56,7 +59,6 @@ const props = withDefaults(
         availableLoaders: () => ['fabric', 'neoforge', 'forge', 'quilt'],
         showSnapshotToggle: false,
         disableClose: false,
-        isInitialSetup: false,
         initialLoader: undefined,
         initialGameVersion: undefined,
         fetchExistingInstanceNames: undefined,
@@ -82,7 +84,6 @@ const ctx = createCreationFlowContext(
         availableLoaders: props.availableLoaders,
         showSnapshotToggle: props.showSnapshotToggle,
         disableClose: props.disableClose,
-        isInitialSetup: props.isInitialSetup,
         initialLoader: props.initialLoader,
         initialGameVersion: props.initialGameVersion,
         fetchExistingInstanceNames: props.fetchExistingInstanceNames,

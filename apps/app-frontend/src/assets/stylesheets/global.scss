@@ -1,3 +1,10 @@
+/*
+ * SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+ * SPDX-FileCopyrightText: 2026 Axolotl Team
+ * SPDX-FileCopyrightText: 2011-2023 The Bootstrap Authors
+ * SPDX-License-Identifier: GPL-3.0-only AND MIT
+ */
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -9,7 +16,7 @@
     font-style: normal;
     font-display: swap;
     font-weight: 400;
-    src: url('https://cdn-raw.modrinth.com/fonts/minecraft/regular.otf') format('opentype');
+    src: url('../font/minecraft_font.ttf') format('truetype');
 }
 
 @font-face {
@@ -590,7 +597,6 @@ a {
 }
 
 * {
-    scrollbar-width: auto;
     scrollbar-color: var(--color-scrollbar) var(--color-bg);
 }
 
@@ -623,27 +629,24 @@ textarea:placeholder-shown {
     user-select: none;
 }
 
-/* Chrome, Edge, and Safari */
-*::-webkit-scrollbar {
-    width: 16px;
-    border: 3px solid transparent;
-    opacity: 0.5;
-    transition: opacity 0.2s ease-in-out;
-}
+// WebKit before Safari 18.2 ignores the standard properties above. Keep the
+// prefixed fallback, but only where the standard ones are unsupported: styling
+// these pseudo-elements in newer WebKit disables the native overlay scrollbar.
+@supports not (scrollbar-color: auto) {
+    *::-webkit-scrollbar {
+        width: 12px;
+    }
 
-*::-webkit-scrollbar:hover {
-    opacity: 1;
-}
+    *::-webkit-scrollbar-track {
+        background: transparent;
+    }
 
-*::-webkit-scrollbar-track {
-    background: transparent;
-}
-
-*::-webkit-scrollbar-thumb {
-    background-color: var(--color-scrollbar);
-    border-radius: var(--radius-lg);
-    border: 5px solid transparent;
-    background-clip: content-box;
+    *::-webkit-scrollbar-thumb {
+        background-color: var(--color-scrollbar);
+        border-radius: var(--radius-lg);
+        border: 3px solid transparent;
+        background-clip: content-box;
+    }
 }
 
 .highlighted {

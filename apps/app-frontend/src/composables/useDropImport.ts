@@ -1,23 +1,27 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 /**
  * Composable encapsulating the entire drag-and-drop import system.
  *
  * Handles single-file drops, batch drops, launcher instance imports,
  * modpack installs, content installation, and all related UI flows.
  */
-
 import type {
     BatchDropGroup,
     BatchDropItem,
     BatchDropPhase,
+    ClassificationChoice,
     ClassificationResult,
+    FileDropProvider,
     SymlinkMethodChoice,
+    SymlinkMethodInstance,
 } from '@modrinth/ui'
 import { useDebugLogger, useGlobalDrop, useInstanceContext, useVIntl } from '@modrinth/ui'
 import { join } from '@tauri-apps/api/path'
 import { computed, type ComputedRef, nextTick, ref } from 'vue'
 import type { Router } from 'vue-router'
 
-import { syncConfiguredDirectLinks } from '@/helpers/direct-link-sync'
 import {
     classifyDroppedItem,
     classifyDroppedItemWithExtraction,
@@ -27,10 +31,10 @@ import {
     lookupModHash,
     type ModrinthLookupResult,
     removeTempDir,
-    resolveGamedirs,
     scanLauncherInstances,
     type ScanResult,
 } from '@/helpers/drop'
+import { errorText } from '@/helpers/error-text'
 import { import_instance } from '@/helpers/import.js'
 import {
     install_create_modpack_instance,
@@ -39,13 +43,13 @@ import {
 } from '@/helpers/install'
 import {
     add_project_from_path,
-    check_symlink_capability,
     get as getInstance,
     import_world_save,
     install_datapack_to_world,
     list as listInstances,
 } from '@/helpers/instance'
 import { getDisplayInstanceIcon } from '@/helpers/instance-icons'
+import { addMinecraftRoot } from '@/helpers/minecraft-roots'
 import { assessLocalModCompatibility } from '@/helpers/version-compatibility'
 import type { AppNotificationManager } from '@/providers/app-notifications'
 import type { AppPopupNotificationManager } from '@/providers/app-popup-notifications'
@@ -106,11 +110,11 @@ export interface DropImportOptions {
         path: string,
         name: string,
         options: { persistUntilDone: boolean },
-    ) => Promise<void>
+    ) => Promise<boolean>
     /** Content install provider functions */
     contentInstall: ContentInstallContext
     /** File drop handler from providers */
-    fileDrop: (paths: string[]) => void
+    fileDrop: FileDropProvider
     /** Whether currently on skins page */
     onSkinsPage: ComputedRef<boolean>
     /** Whether currently on schematic workshop page */
@@ -174,7 +178,7 @@ export function useDropImport(options: DropImportOptions) {
     const { isInInstance, instanceId } = useInstanceContext()
 
     // ── Modal refs (to be bound externally) ──────────────────────────────
-    const confirmDropModal = ref<{ show: () => void; hide: () => void } | null>(null)
+    const confirmDropModal = ref<{ show: () => void; hide: () => Promise<void> } | null>(null)
     const genericInstallModal = ref<{
         show: (options: {
             contentType: string
@@ -195,8 +199,8 @@ export function useDropImport(options: DropImportOptions) {
                 launcherType?: string
                 basePath?: string
                 compatibleMode?: boolean
+                versionPath?: string
             }>
-            symlinkCapable: string
         }) => void
         hide: () => void
     } | null>(null)
@@ -221,6 +225,12 @@ export function useDropImport(options: DropImportOptions) {
     const dropFileName = ref('')
     const dropFilePath = ref('')
     const lastDroppedPath = ref('')
+    const pendingModpackConfirmation = ref<{ classification: ClassificationResult | null } | null>(
+        null,
+    )
+    const confirmingDroppedModpack = computed(
+        () => pendingModpackConfirmation.value?.classification === dropClassification.value,
+    )
     const scanningInstances = ref(false)
     const pendingInstall = ref<PendingInstall | null>(null)
     const pendingDropIncompatibility = ref<PendingDropIncompatibility | null>(null)
@@ -313,6 +323,15 @@ export function useDropImport(options: DropImportOptions) {
             id: 'app.drop.error.unknown-text',
             defaultMessage: 'Could not determine what kind of file this is.',
         },
+        dropInvalidFolderText: {
+            id: 'app.drop.error.invalid-folder-text',
+            defaultMessage:
+                'No valid game instance or supported content was found in this folder. Choose another folder.',
+        },
+        dropInvalidFolderTitle: {
+            id: 'app.drop.error.invalid-folder-title',
+            defaultMessage: 'Cannot import folder',
+        },
         dropUnknownDepthText: {
             id: 'app.drop.error.unknown-depth-text',
             defaultMessage:
@@ -378,6 +397,15 @@ export function useDropImport(options: DropImportOptions) {
         dropNoInstances: {
             id: 'app.drop.no-instances',
             defaultMessage: 'No instances found',
+        },
+        dropNoInstancesText: {
+            id: 'app.drop.no-instances-text',
+            defaultMessage:
+                'No valid game instance was found in this folder. Choose a launcher folder or a .minecraft folder containing a game version.',
+        },
+        dropMinecraftAdded: {
+            id: 'app.drop.minecraft-root-added',
+            defaultMessage: 'Minecraft folder added',
         },
         dropScanning: {
             id: 'app.drop.scanning',
@@ -526,8 +554,19 @@ export function useDropImport(options: DropImportOptions) {
         return /\.zip$/i.test(path)
     }
 
+    function unknownTitleMessage(reason: string | undefined): string {
+        return formatMessage(
+            reason === 'folder_has_no_importable_content'
+                ? messages.dropInvalidFolderTitle
+                : messages.dropUnknownTitle,
+        )
+    }
+
     function unknownReasonMessage(reason: string | undefined): string {
         const normalized = reason?.toLowerCase() ?? ''
+        if (normalized === 'folder_has_no_importable_content') {
+            return formatMessage(messages.dropInvalidFolderText)
+        }
         if (normalized.includes('too deep') || normalized.includes('nesting')) {
             return formatMessage(messages.dropUnknownDepthText)
         }
@@ -633,46 +672,43 @@ export function useDropImport(options: DropImportOptions) {
                     launcherType,
                     basePath: gameDir,
                     name: versionName,
-                    path: gameDir,
+                    path: single.versionPath,
                     compatibleMode: true,
                     versionPath: single.versionPath,
                 },
             ]
-            const cap = await check_symlink_capability()
             symlinkCardsModal.value?.show({
                 instances: [
                     {
                         name: versionName,
-                        path: gameDir,
+                        path: single.versionPath,
                         launcherType,
                         basePath: gameDir,
                         compatibleMode: true,
                         versionPath: single.versionPath,
                     },
                 ],
-                symlinkCapable: cap,
             })
         } else if (choice === 'old-way') {
             const single = scanResults![0].instances[0]
+            const instancePath = single.versionPath ?? single.path
             selectedInstances.value = [
                 {
                     launcherType,
                     basePath: gameDir,
                     name: versionName,
-                    path: single.path,
+                    path: instancePath,
                 },
             ]
-            const cap = await check_symlink_capability()
             symlinkCardsModal.value?.show({
                 instances: [
                     {
                         name: versionName,
-                        path: single.path,
+                        path: instancePath,
                         launcherType,
                         basePath: gameDir,
                     },
                 ],
-                symlinkCapable: cap,
             })
         }
     }
@@ -694,14 +730,46 @@ export function useDropImport(options: DropImportOptions) {
         handleDropCancel()
     }
 
-    async function handleConfirmDropConfirm(type: string, innerBase?: string) {
+    async function confirmDroppedModpack(
+        filePath: string,
+        fileName: string,
+        classification: ClassificationResult | null,
+    ) {
+        if (confirmingDroppedModpack.value) return
+        clearDropProcessingNotification()
+        const sourcePath = dropFilePath.value
+        pendingModpackConfirmation.value = { classification }
+        const confirmation = pendingModpackConfirmation.value
+        let accepted: boolean
+        try {
+            accepted = await installModpackFromPath(filePath, fileName, {
+                persistUntilDone: true,
+            })
+        } finally {
+            if (pendingModpackConfirmation.value === confirmation) {
+                pendingModpackConfirmation.value = null
+            }
+        }
+        if (dropFilePath.value !== sourcePath || dropClassification.value !== classification) return
+        if (!accepted) return
+        dropClassification.value = null
+        await confirmDropModal.value?.hide()
+        trackEvent('InstanceCreate', { source: 'DropConfirmModpack' })
+        await router.push('/library')
+    }
+
+    async function handleConfirmDropConfirm(
+        type: string,
+        innerBase?: string,
+        candidatePath?: string,
+    ) {
         if (batchGroupMode) {
             batchGroupMode = false
             confirmDropModal.value?.hide()
-            onBatchGroupConfirm(type)
+            onBatchGroupConfirm(type, innerBase, candidatePath)
             return
         }
-        await handleDropConfirm(type, innerBase)
+        await handleDropConfirm(type, innerBase, candidatePath)
     }
 
     async function handleConfirmDropHelp() {
@@ -713,43 +781,29 @@ export function useDropImport(options: DropImportOptions) {
         await handleDropHelp()
     }
 
-    async function routeToGamedirFlow(paths: string[]) {
-        dropDebug('gamedir flow: attempting direct-link sync', { paths })
-        const roots = paths
-            .filter((path) => path.trim())
-            .map((path) => ({ path: path.trim(), mode: 'automatic' as const }))
-        if (roots.length === 0) return false
-        try {
-            const raw = localStorage.getItem('wisp-minecraft-directories')
-            const existing = raw ? JSON.parse(raw) : []
-            const merged = [...(Array.isArray(existing) ? existing : []), ...roots]
-            const unique = [...new Map(merged.map((root) => [root.path, root])).values()]
-            localStorage.setItem('wisp-minecraft-directories', JSON.stringify(unique))
-            const report = await syncConfiguredDirectLinks(unique)
-            dropDebug('gamedir flow: direct-link sync completed', { roots: unique, report })
-            if (report.errors.length > 0) {
-                throw new Error(report.errors.join('\n'))
-            }
-            addNotification({
-                title: formatMessage(messages.dropInstanceImportedTitle),
-                text: formatMessage(messages.dropInstanceImportedText, { name: paths.join(', ') }),
-                type: 'success',
-            })
-            return true
-        } catch (error) {
-            addNotification({
-                title: formatMessage(messages.dropScanFailed),
-                text: error instanceof Error ? error.message : String(error),
-                type: 'error',
-            })
-            return false
-        }
-    }
-
-    async function handleDropConfirm(type: string, innerBase?: string) {
+    async function handleDropConfirm(type: string, innerBase?: string, candidatePath?: string) {
+        if (confirmingDroppedModpack.value) return
         const classification = dropClassification.value
+        const filePath = candidatePath ?? classification?.file_path ?? dropFilePath.value
+        const fileName =
+            filePath?.split(/[/\\]/).pop() ??
+            classification?.base_path?.split(/[/\\]/).pop() ??
+            'file'
+
+        if (type === 'modpack') {
+            if (filePath) {
+                await confirmDroppedModpack(filePath, fileName, classification)
+            } else {
+                addNotification({
+                    title: formatMessage(messages.dropModpackInstallFailed),
+                    type: 'error',
+                })
+            }
+            return
+        }
+
         dropClassification.value = null
-        confirmDropModal.value?.hide()
+        void confirmDropModal.value?.hide()
 
         dropDebug('handleDropConfirm: entry', {
             type,
@@ -761,18 +815,13 @@ export function useDropImport(options: DropImportOptions) {
             classification?.item_type === 'launcher' ||
             classification?.item_type === 'hmcl_launcher'
 
-        if (!isLauncherImport && !classification?.file_path && !dropFilePath.value) {
+        if (!isLauncherImport && !filePath) {
             dropDebug(
                 'handleDropConfirm: no filePath available (classification and dropFilePath both empty), aborting',
             )
             return
         }
 
-        const filePath = classification?.file_path ?? dropFilePath.value
-        const fileName =
-            filePath?.split(/[/\\]/).pop() ??
-            classification?.base_path?.split(/[/\\]/).pop() ??
-            'file'
         dropDebug('handleDropConfirm: routing decision', {
             type,
             isLauncherImport,
@@ -780,51 +829,45 @@ export function useDropImport(options: DropImportOptions) {
         })
 
         if (type === 'dot_minecraft') {
-            await routeToGamedirFlow([dropFilePath.value ?? ''])
+            clearDropProcessingNotification()
+            scanningInstances.value = true
+            try {
+                const path = (classification?.base_path ?? filePath).trim()
+                const { report, kept } = await addMinecraftRoot(
+                    path,
+                    (result) => !result.errors.length && !result.missing,
+                )
+                if (!kept) {
+                    throw new Error(
+                        report.errors.join('\n') || formatMessage(messages.dropNoInstances),
+                    )
+                }
+                addNotification({
+                    title: formatMessage(messages.dropMinecraftAdded),
+                    type: 'success',
+                })
+            } catch (error) {
+                addNotification({
+                    title: formatMessage(messages.dropScanFailed),
+                    text: errorText(error),
+                    type: 'error',
+                })
+            } finally {
+                scanningInstances.value = false
+            }
             return
         }
 
-        if (isLauncherImport && type === 'instance') {
+        if (type === 'instance') {
             const launcherType =
-                classification!.item_type === 'hmcl_launcher'
+                classification?.item_type === 'hmcl_launcher'
                     ? 'HMCL'
-                    : classification!.launcher_type!
+                    : (classification?.launcher_type ?? 'Generic')
             const basePath =
-                classification!.item_type === 'hmcl_launcher'
+                classification?.item_type === 'hmcl_launcher'
                     ? classification!.launcher_dir!
-                    : classification!.base_path!
+                    : (classification?.base_path ?? filePath!)
             dropDebug('handleDropConfirm: launcher import branch', { launcherType, basePath })
-            dropDebug('handleDropConfirm: launcher classified for gamedir routing', {
-                launcherType,
-                basePath,
-                configPath:
-                    launcherType === 'HMCL'
-                        ? `${basePath}/.hmcl/hmcl.json`
-                        : 'PCL global registry / PCL-CE config',
-            })
-            if (['Generic', 'PCL2', 'PCL2CE', 'HMCL'].includes(launcherType)) {
-                try {
-                    const resolved = await resolveGamedirs(
-                        launcherType,
-                        classification!.base_path ?? classification!.launcher_dir ?? filePath!,
-                    )
-                    dropDebug('handleDropConfirm: resolved launcher gamedirs', {
-                        launcherType,
-                        resolved,
-                    })
-                    if (resolved.length === 0) {
-                        throw new Error(formatMessage(messages.dropNoInstances))
-                    }
-                    await routeToGamedirFlow(resolved.map((entry) => entry.path))
-                } catch (error) {
-                    addNotification({
-                        title: formatMessage(messages.dropScanFailed),
-                        text: error instanceof Error ? error.message : String(error),
-                        type: 'error',
-                    })
-                }
-                return
-            }
 
             let scanBasePath = basePath
             if (isZipPath(basePath)) {
@@ -832,17 +875,16 @@ export function useDropImport(options: DropImportOptions) {
                 try {
                     const tempDir = await extractZipToTemp(basePath)
                     launcherZipTempDir.value = tempDir
-                    scanBasePath = classification!.innerBase
-                        ? await join(tempDir, classification!.innerBase)
-                        : tempDir
+                    const archiveBase = innerBase ?? classification?.innerBase
+                    scanBasePath = archiveBase ? await join(tempDir, archiveBase) : tempDir
                     dropDebug('handleDropConfirm: extracted launcher zip', {
                         tempDir,
-                        innerBase: classification!.innerBase,
+                        innerBase: classification?.innerBase,
                         scanBasePath,
                     })
                 } catch (error) {
                     launcherZipTempDir.value = null
-                    const errorDetail = error instanceof Error ? error.message : String(error)
+                    const errorDetail = errorText(error)
                     console.error(
                         '[DropFlow] launcher zip extraction failed:',
                         errorDetail,
@@ -868,7 +910,11 @@ export function useDropImport(options: DropImportOptions) {
             } catch (error) {
                 currentImportContext.value = null
                 dropDebug('handleDropConfirm: launcher scan failed', error)
-                addNotification({ title: formatMessage(messages.dropScanFailed), type: 'error' })
+                addNotification({
+                    title: formatMessage(messages.dropScanFailed),
+                    text: errorText(error),
+                    type: 'error',
+                })
                 cleanupLauncherZipTemp()
                 return
             } finally {
@@ -880,7 +926,11 @@ export function useDropImport(options: DropImportOptions) {
             if (totalInstances === 0) {
                 currentImportContext.value = null
                 dropDebug('handleDropConfirm: no instances found')
-                addNotification({ title: formatMessage(messages.dropNoInstances), type: 'warning' })
+                addNotification({
+                    title: formatMessage(messages.dropNoInstances),
+                    text: formatMessage(messages.dropNoInstancesText),
+                    type: 'warning',
+                })
                 cleanupLauncherZipTemp()
                 return
             }
@@ -908,7 +958,6 @@ export function useDropImport(options: DropImportOptions) {
                     await onSymlinkMethodConfirmed(false)
                     return
                 }
-                const cap = await check_symlink_capability()
                 symlinkCardsModal.value?.show({
                     instances: [
                         {
@@ -922,32 +971,12 @@ export function useDropImport(options: DropImportOptions) {
                             versionPath: single.versionPath,
                         },
                     ],
-                    symlinkCapable: cap,
                 })
                 return
             }
 
             dropDebug('handleDropConfirm: multiple instances, showing launcher import modal')
             launcherImportModal.value?.show(results)
-            return
-        }
-
-        if (type === 'modpack') {
-            dropDebug('handleDropConfirm: modpack branch', { filePath, fileName })
-
-            if (!filePath) {
-                dropDebug('handleDropConfirm: modpack — no filePath, aborting')
-                addNotification({
-                    title: formatMessage(messages.dropModpackInstallFailed),
-                    type: 'error',
-                })
-                return
-            }
-
-            clearDropProcessingNotification()
-            await installModpackFromPath(filePath, fileName, { persistUntilDone: true })
-            trackEvent('InstanceCreate', { source: 'DropConfirmModpack' })
-            await router.push('/library')
             return
         }
 
@@ -1094,8 +1123,8 @@ export function useDropImport(options: DropImportOptions) {
                     const modLoader = meta?.loader
 
                     const assessment = assessLocalModCompatibility(meta, inst)
-                    const versionMismatch = assessment.gameVersion !== 'compatible'
-                    const loaderMismatch = assessment.loader !== 'compatible'
+                    const versionMismatch = assessment.gameVersion === 'incompatible'
+                    const loaderMismatch = assessment.loader === 'incompatible'
 
                     dropDebug('installContentDirectly: compatibility check', {
                         versionMismatch,
@@ -1234,7 +1263,7 @@ export function useDropImport(options: DropImportOptions) {
                             notificationManager.removeNotification(analyzingNotification.id)
                             addNotification({
                                 title: formatMessage(messages.dropUnknownForceAnalysisFailedTitle),
-                                text: e instanceof Error ? e.message : String(e),
+                                text: errorText(e),
                                 type: 'error',
                             })
                         }
@@ -1251,7 +1280,7 @@ export function useDropImport(options: DropImportOptions) {
     ) {
         if (result.item_type === 'unknown') {
             addNotification({
-                title: formatMessage(messages.dropUnknownTitle),
+                title: unknownTitleMessage(result.reason),
                 text: unknownReasonMessage(result.reason),
                 type: 'error',
             })
@@ -1273,6 +1302,18 @@ export function useDropImport(options: DropImportOptions) {
                 break
             case 'launcher':
             case 'hmcl_launcher':
+                if (
+                    result.item_type === 'launcher' &&
+                    result.launcher_type === 'Generic' &&
+                    (result.base_path ?? result.file_path ?? '')
+                        .split(/[\\/]/)
+                        .filter(Boolean)
+                        .at(-1)
+                        ?.toLowerCase() === '.minecraft'
+                ) {
+                    confirmDropModal.value?.show()
+                    return
+                }
                 await handleDropConfirm('instance')
                 break
             default:
@@ -1317,7 +1358,7 @@ export function useDropImport(options: DropImportOptions) {
                         } catch (e) {
                             addNotification({
                                 title: formatMessage(messages.dropProcessFailedTitle),
-                                text: e instanceof Error ? e.message : String(e),
+                                text: errorText(e),
                                 type: 'error',
                             })
                         }
@@ -1407,14 +1448,12 @@ export function useDropImport(options: DropImportOptions) {
     }
 
     function chooseImportMethod(options: {
-        instanceNames: string[]
-        symlinkCapable: 'supported' | 'requires_admin' | 'unsupported'
+        instances: SymlinkMethodInstance[]
     }): Promise<SymlinkMethodChoice[]> {
         return new Promise((resolve) => {
             symlinkChoiceResolve = resolve
             symlinkCardsModal.value?.show({
-                instances: options.instanceNames.map((name) => ({ name })),
-                symlinkCapable: options.symlinkCapable,
+                instances: options.instances,
             })
         })
     }
@@ -1454,8 +1493,6 @@ export function useDropImport(options: DropImportOptions) {
             await onSymlinkMethodConfirmed(false)
             return
         }
-
-        const cap = await check_symlink_capability()
         symlinkCardsModal.value?.show({
             instances: allSelected.map((i) => ({
                 name: i.name,
@@ -1465,7 +1502,6 @@ export function useDropImport(options: DropImportOptions) {
                 compatibleMode: i.compatibleMode,
                 versionPath: i.versionPath,
             })),
-            symlinkCapable: cap,
         })
     }
 
@@ -1483,12 +1519,8 @@ export function useDropImport(options: DropImportOptions) {
         cleanupLauncherZipTemp()
     }
 
-    function resolvedInstancePath(
-        inst: SelectedInstance,
-        _ctx: ImportContext | null,
-    ): string | undefined {
-        if (inst.compatibleMode) return inst.versionPath
-        return inst.path
+    function resolvedInstancePath(inst: SelectedInstance): string {
+        return inst.versionPath ?? inst.path
     }
 
     async function onSymlinkMethodConfirmed(choices: SymlinkMethodChoice[] | boolean) {
@@ -1511,11 +1543,11 @@ export function useDropImport(options: DropImportOptions) {
                             (c.instancePath ?? undefined) === (item.instancePath ?? undefined),
                     )
                     if (choice) {
-                        item.symlink = choice.symlink
+                        item.symlink = false
                         item.gameVersion = choice.gameVersion
                         item.loader = choice.loader
                         item.loaderVersion = choice.loaderVersion
-                        item.gameDirOverride = choice.gameDirOverride
+                        item.gameDirOverride = null
                     }
                 }
             }
@@ -1547,12 +1579,12 @@ export function useDropImport(options: DropImportOptions) {
                     ctx?.launcherType ?? inst.launcherType,
                     inst.compatibleMode ? inst.basePath : (ctx?.basePath ?? inst.path),
                     inst.name,
-                    choice?.symlink ?? (Array.isArray(choices) ? false : choices),
+                    false,
                     resolvedInstancePath(inst),
                     inst.compatibleMode ? undefined : (choice?.gameVersion ?? undefined),
                     inst.compatibleMode ? undefined : (choice?.loader ?? undefined),
                     inst.compatibleMode ? undefined : (choice?.loaderVersion ?? undefined),
-                    choice?.gameDirOverride ?? null,
+                    null,
                 )
                 await wait_for_install_job(job.job_id)
                 addNotification({
@@ -1612,12 +1644,12 @@ export function useDropImport(options: DropImportOptions) {
                     ctx?.launcherType ?? inst.launcherType,
                     inst.compatibleMode ? inst.basePath : (ctx?.basePath ?? inst.path),
                     inst.name,
-                    choice?.symlink ?? (Array.isArray(choices) ? false : choices),
+                    false,
                     resolvedInstancePath(inst),
                     inst.compatibleMode ? undefined : (choice?.gameVersion ?? undefined),
                     inst.compatibleMode ? undefined : (choice?.loader ?? undefined),
                     inst.compatibleMode ? undefined : (choice?.loaderVersion ?? undefined),
-                    choice?.gameDirOverride ?? null,
+                    null,
                 )
                 await wait_for_install_job(job.job_id)
                 completed++
@@ -1716,7 +1748,7 @@ export function useDropImport(options: DropImportOptions) {
                     )
                 } catch (error) {
                     item.scanState = 'error'
-                    item.reason = error instanceof Error ? error.message : String(error)
+                    item.reason = errorText(error)
                     console.log(`[BatchDrop] scan ERROR idx=${index}`, error)
                 } finally {
                     batchScanDone.value++
@@ -1740,27 +1772,14 @@ export function useDropImport(options: DropImportOptions) {
         )
         if (resolved.item_type === 'unknown') {
             item.scanState = 'skipped'
-            item.reason = resolved.reason ?? 'unknown'
+            item.reason =
+                resolved.reason === 'folder_has_no_importable_content'
+                    ? unknownReasonMessage(resolved.reason)
+                    : (resolved.reason ?? 'unknown')
             return
         }
 
         if (resolved.item_type === 'launcher' || resolved.item_type === 'hmcl_launcher') {
-            const launcherType =
-                resolved.item_type === 'hmcl_launcher'
-                    ? 'HMCL'
-                    : ((resolved as { launcher_type?: string }).launcher_type ?? 'Generic')
-            if (['Generic', 'PCL2', 'PCL2CE', 'HMCL'].includes(launcherType)) {
-                const basePath =
-                    resolved.item_type === 'hmcl_launcher'
-                        ? ((resolved as { launcher_dir?: string }).launcher_dir ?? '')
-                        : ((resolved as { base_path?: string }).base_path ?? '')
-                const resolvedDirs = await resolveGamedirs(launcherType, basePath)
-                item.scanState = 'done'
-                item.itemType = 'gamedir'
-                item.basePath = resolvedDirs.map((entry) => entry.path).join('|')
-                if (resolvedDirs.length === 0) item.reason = 'No game directories found'
-                return
-            }
             await expandBatchLauncher(item, resolved)
             return
         }
@@ -1778,6 +1797,7 @@ export function useDropImport(options: DropImportOptions) {
                 break
             case 'modpack':
                 item.itemType = 'modpack'
+                item.sourcePath = resolved.file_path ?? item.sourcePath
                 break
             case 'resource_pack': {
                 const candidates = (resolved as { candidates?: string[] }).candidates ?? []
@@ -1793,12 +1813,10 @@ export function useDropImport(options: DropImportOptions) {
             }
             case 'multiple':
                 item.itemType = 'ambiguous'
-                item.choices = (resolved as { choices?: Array<{ itemType: string }> }).choices
+                item.choices = resolved.choices
                 item.candidates = [
                     ...new Set(
-                        ((resolved as { choices?: Array<{ itemType: string }> }).choices ?? [])
-                            .map((choice) => choice.itemType)
-                            .filter(Boolean),
+                        (resolved.choices ?? []).map((choice) => choice.itemType).filter(Boolean),
                     ),
                 ]
                 break
@@ -1831,7 +1849,7 @@ export function useDropImport(options: DropImportOptions) {
                 scanBasePath = innerBase ? await join(tempDir, innerBase) : tempDir
             } catch (error) {
                 item.scanState = 'error'
-                item.reason = error instanceof Error ? error.message : String(error)
+                item.reason = errorText(error)
                 return
             }
         }
@@ -1844,7 +1862,7 @@ export function useDropImport(options: DropImportOptions) {
             )
             if (instances.length === 0) {
                 item.scanState = 'skipped'
-                item.reason = 'No importable instances found'
+                item.reason = formatMessage(messages.dropNoInstancesText)
                 return
             }
             item.scanState = 'done'
@@ -1868,7 +1886,7 @@ export function useDropImport(options: DropImportOptions) {
             }
         } catch (error) {
             item.scanState = 'error'
-            item.reason = error instanceof Error ? error.message : String(error)
+            item.reason = errorText(error)
         }
     }
 
@@ -1999,26 +2017,21 @@ export function useDropImport(options: DropImportOptions) {
             'litematic',
             'data_pack',
             'instance',
-            'gamedir',
         ]
         const byType = new Map<string, BatchDropItem[]>()
         for (const item of batchItems.value) {
             if (item.selected === false || !item.itemType || item.itemType === 'launcher_container')
                 continue
             if (item.scanState !== 'done') continue
-            const groupKey =
-                item.itemType === 'ambiguous'
-                    ? `${item.itemType}:${[
-                          ...new Set(
-                              (
-                                  item.choices ??
-                                  (item.candidates ?? []).map((itemType) => ({ itemType }))
-                              ).map(({ itemType }) => itemType),
-                          ),
-                      ]
-                          .sort()
-                          .join(',')}`
-                    : item.itemType
+            let groupKey = item.itemType
+            if (item.itemType === 'ambiguous') {
+                const types = item.choices?.map(({ itemType }) => itemType) ?? item.candidates ?? []
+                const uniqueTypes = [...new Set(types)].sort()
+                groupKey =
+                    uniqueTypes.length < types.length
+                        ? item.id
+                        : `${item.itemType}:${uniqueTypes.join(',')}`
+            }
             const list = byType.get(groupKey) ?? []
             list.push(item)
             byType.set(groupKey, list)
@@ -2059,7 +2072,6 @@ export function useDropImport(options: DropImportOptions) {
                     await showNextBatchGroup()
                     return
                 }
-                const cap = await check_symlink_capability()
                 batchSymlinkMode = true
                 symlinkCardsModal.value?.show({
                     instances: group.items.map((item) => ({
@@ -2068,14 +2080,7 @@ export function useDropImport(options: DropImportOptions) {
                         launcherType: item.launcherType,
                         basePath: item.basePath,
                     })),
-                    symlinkCapable: cap,
                 })
-            } else if (group.type === 'gamedir') {
-                await routeToGamedirFlow(
-                    group.items.flatMap((item) => (item.basePath ?? '').split('|')),
-                )
-                batchConfirmIndex++
-                await showNextBatchGroup()
             } else {
                 await showBatchGroupConfirmModal(group)
             }
@@ -2090,21 +2095,25 @@ export function useDropImport(options: DropImportOptions) {
 
         let classification: ClassificationResult
         if (group.type === 'ambiguous') {
-            const choices = group.items
-                .flatMap((item) =>
-                    item.choices?.length
-                        ? item.choices
-                        : (item.candidates ?? []).map((candidate) => ({ itemType: candidate })),
-                )
-                .filter(
-                    (choice, index, all) =>
-                        all.findIndex((c) => c.itemType === choice.itemType) === index,
-                )
+            const choices = group.items.flatMap<ClassificationChoice>((item) =>
+                item.choices?.length
+                    ? item.choices
+                    : (item.candidates ?? []).map((candidate) => ({ itemType: candidate })),
+            )
             classification = {
                 item_type: 'multiple',
                 file_path: group.items[0]?.sourcePath,
-                choices,
-            } as unknown as ClassificationResult
+                choices:
+                    group.items.length === 1
+                        ? choices
+                        : choices
+                              .filter(
+                                  (choice, index, all) =>
+                                      all.findIndex((c) => c.itemType === choice.itemType) ===
+                                      index,
+                              )
+                              .map(({ itemType, candidates }) => ({ itemType, candidates })),
+            }
         } else {
             classification = { item_type: group.type } as unknown as ClassificationResult
         }
@@ -2117,7 +2126,7 @@ export function useDropImport(options: DropImportOptions) {
         confirmDropModal.value?.show()
     }
 
-    function onBatchGroupConfirm(type: string) {
+    function onBatchGroupConfirm(type: string, innerBase?: string, candidatePath?: string) {
         const group = batchCurrentGroup.value
         if (!group) return
         console.log('[BatchDrop] onBatchGroupConfirm group=', group.type, 'type=', type)
@@ -2125,8 +2134,15 @@ export function useDropImport(options: DropImportOptions) {
             item.selected = true
             item.confirmedType = type
             item.itemType = type
-            const choice = item.choices?.find((c) => c.itemType === type)
-            if (choice?.innerBase !== undefined) {
+            const choice = item.choices?.find(
+                (candidate) =>
+                    (candidate.itemType === type || candidate.candidates?.includes(type)) &&
+                    (!candidatePath ||
+                        (candidate.filePath === candidatePath &&
+                            candidate.innerBase === innerBase)),
+            )
+            if (choice) {
+                item.sourcePath = choice.filePath ?? item.sourcePath
                 item.innerBase = choice.innerBase
             }
         }
@@ -2200,7 +2216,7 @@ export function useDropImport(options: DropImportOptions) {
         console.error('[BatchDrop] batch failed', error)
         addNotification({
             title: formatMessage(messages.dropImportFailedTitle),
-            text: error instanceof Error ? error.message : String(error),
+            text: errorText(error),
             type: 'error',
         })
         batchPhase.value = 'idle'
@@ -2368,12 +2384,12 @@ export function useDropImport(options: DropImportOptions) {
                     item.launcherType,
                     item.basePath,
                     item.instanceFolder,
-                    item.symlink ?? false,
+                    false,
                     item.instancePath,
                     item.gameVersion ?? undefined,
                     item.loader ?? undefined,
                     item.loaderVersion ?? undefined,
-                    item.gameDirOverride ?? null,
+                    null,
                 )
                 batchCurrentInstallJobId = job.job_id
                 try {
@@ -2551,7 +2567,7 @@ export function useDropImport(options: DropImportOptions) {
                         })
                     } else {
                         addNotification({
-                            title: formatMessage(messages.dropUnknownTitle),
+                            title: unknownTitleMessage(classification?.reason),
                             text: unknownReasonMessage(classification?.reason),
                             type: 'error',
                         })
@@ -2604,6 +2620,7 @@ export function useDropImport(options: DropImportOptions) {
         // State
         isDragging,
         isProcessing,
+        confirmingDroppedModpack,
         batchActive,
         batchPhase,
         batchItems,
@@ -2674,6 +2691,7 @@ export function useDropImport(options: DropImportOptions) {
         clearDropProcessingNotification,
         showNestedUnpackPrompt,
         showForceAnalysisPrompt,
+        unknownTitleMessage,
         unknownReasonMessage,
     }
 }

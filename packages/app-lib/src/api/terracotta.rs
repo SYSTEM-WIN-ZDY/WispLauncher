@@ -1,10 +1,13 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 use eyre::{Context, bail};
 use flate2::read::GzDecoder;
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha512};
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, LazyLock};
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
@@ -710,7 +713,7 @@ pub async fn update_terracotta() -> eyre::Result<TerracottaUpdate> {
 
 fn terracotta_client() -> &'static reqwest::Client {
     static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
-        reqwest::Client::builder()
+        crate::util::http::client_builder()
             .no_proxy()
             .connect_timeout(std::time::Duration::from_secs(2))
             .timeout(TERRACOTTA_REQUEST_TIMEOUT)
@@ -749,7 +752,13 @@ async fn terracotta_get<T: serde::de::DeserializeOwned>(
 }
 
 fn terracotta_server_port(url: Option<&str>) -> Option<u16> {
-    url?.parse::<std::net::SocketAddr>()
+    let address = url?;
+    // Terracotta omits Minecraft's default port in guest-ok responses.
+    if address == "127.0.0.1" {
+        return Some(25565);
+    }
+    address
+        .parse::<std::net::SocketAddr>()
         .ok()
         .map(|url| url.port())
 }
@@ -885,7 +894,7 @@ pub async fn get_meta() -> eyre::Result<TerracottaMeta> {
 
 pub async fn get_player_name() -> String {
     match crate::State::get_if_initialized() {
-        Some(state_ref) => match Credentials::get_active(&state_ref.pool).await
+        Some(state_ref) => match Credentials::get_active(&state_ref.data).await
         {
             Ok(Some(creds)) => creds.offline_profile.name,
             _ => "Anonymous".to_string(),
@@ -902,6 +911,28 @@ struct TerracottaPortInfo {
 fn terracotta_port_file() -> PathBuf {
     std::env::temp_dir()
         .join(format!("terracotta_port_{}.json", std::process::id()))
+}
+
+fn terracotta_launch_command(
+    binary: &Path,
+    port_file: &Path,
+) -> eyre::Result<Command> {
+    #[cfg(target_os = "windows")]
+    let binary = std::path::absolute(binary)
+        .wrap_err("failed to resolve the Terracotta executable path")?;
+
+    let mut command = Command::new(&binary);
+    #[cfg(target_os = "windows")]
+    command.current_dir(binary.parent().ok_or_else(|| {
+        eyre::eyre!("Terracotta executable has no parent directory")
+    })?);
+
+    if cfg!(target_os = "macos") {
+        command.arg("--daemon");
+    } else {
+        command.arg("--hmcl").arg(port_file);
+    }
+    Ok(command)
 }
 
 pub async fn start_terracotta(
@@ -955,15 +986,13 @@ pub async fn start_terracotta(
     }
 
     let port_file = terracotta_port_file();
+    #[cfg(target_os = "windows")]
+    let port_file = std::path::absolute(port_file)
+        .wrap_err("failed to resolve the Terracotta port file path")?;
     let _ = std::fs::remove_file(&port_file);
 
     let is_macos = cfg!(target_os = "macos");
-    let mut command = Command::new(&final_path);
-    if is_macos {
-        command.arg("--daemon");
-    } else {
-        command.arg("--hmcl").arg(&port_file);
-    }
+    let mut command = terracotta_launch_command(&final_path, &port_file)?;
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -972,9 +1001,18 @@ pub async fn start_terracotta(
         .spawn()
         .wrap_err_with(|| {
             let mode = if is_macos { "daemon" } else { "--hmcl" };
+            let command = command.as_std();
+            let binary = Path::new(command.get_program());
+            if let Some(directory) = command.get_current_dir() {
+                return format!(
+                    "failed to start terracotta {mode} at {} with working directory {}",
+                    binary.display(),
+                    directory.display()
+                );
+            }
             format!(
                 "failed to start terracotta {mode} at {}",
-                final_path.display()
+                binary.display()
             )
         })?;
 
@@ -1428,7 +1466,23 @@ pub async fn get_diagnostic_report() -> eyre::Result<String> {
 ))]
 mod tests {
     use super::*;
-    use std::path::Path;
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_launch_uses_the_binary_directory_and_an_absolute_port_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path().join("自定义 terracotta");
+        let binary = directory.join("terracotta.exe");
+        let port_file = temp.path().join("port.json");
+        let command = terracotta_launch_command(&binary, &port_file).unwrap();
+        let command = command.as_std();
+        assert_eq!(command.get_program(), binary.as_os_str());
+        assert_eq!(command.get_current_dir(), Some(directory.as_path()));
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            [std::ffi::OsStr::new("--hmcl"), port_file.as_os_str()]
+        );
+    }
 
     fn executable_magic() -> [u8; 4] {
         #[cfg(target_os = "macos")]
@@ -1597,11 +1651,13 @@ mod tests {
 
     #[test]
     fn parses_guest_server_port() {
+        assert_eq!(terracotta_server_port(Some("127.0.0.1")), Some(25565));
         assert_eq!(
             terracotta_server_port(Some("127.0.0.1:38449")),
             Some(38449)
         );
         assert_eq!(terracotta_server_port(Some("invalid")), None);
+        assert_eq!(terracotta_server_port(Some("")), None);
         assert_eq!(terracotta_server_port(None), None);
     }
 

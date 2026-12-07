@@ -1,13 +1,293 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 use super::{identity::LocalArtifactIdentity, *};
+use crate::state::store::Collection as _;
+use crate::state::store::Handle;
+use crate::state::store::resource_entry_graphs::ResourceEntryGraphs;
+use crate::state::store::resource_installed_artifacts::{
+    ResourceInstalledArtifactRecord, ResourceInstalledArtifacts,
+};
 use tokio_util::sync::CancellationToken;
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct InstalledArtifactRecord {
     #[serde(flatten)]
     pub artifact: ResourceArtifact,
     #[serde(default)]
     pub declared_compatibility: Option<ReleaseCompatibility>,
+}
+
+pub(super) fn legacy_modrinth_project(project: &SourceProjectRef) -> bool {
+    project.source == SourceId::modrinth()
+        && !providers::stable_modrinth_id(project.project_id.as_str())
+}
+
+pub(super) enum LegacyModrinthIdentity {
+    Recorded {
+        project: String,
+        release: Option<String>,
+    },
+    Ambiguous,
+}
+
+pub(super) fn legacy_modrinth_artifact(
+    service: &ResourceService,
+    artifact: &SourceArtifactRef,
+) -> bool {
+    let release = &artifact.release;
+    release.project.source == SourceId::modrinth()
+        && service.rejects_modrinth_identity(
+            release.project.project_id.as_str(),
+            Some(release.release_id.as_str()),
+        )
+}
+
+pub(super) fn legacy_modrinth_identity(
+    service: &ResourceService,
+    existing: Option<&SourceArtifactRef>,
+    refs: &[crate::state::ContentProviderRef],
+    origin: Option<&SourceId>,
+) -> Option<LegacyModrinthIdentity> {
+    if let Some(existing) = existing {
+        return legacy_modrinth_artifact(service, existing).then(|| {
+            LegacyModrinthIdentity::Recorded {
+                project: existing
+                    .release
+                    .project
+                    .project_id
+                    .as_str()
+                    .to_owned(),
+                release: Some(existing.release.release_id.as_str().to_owned()),
+            }
+        });
+    }
+    let refs = refs.iter().filter(|reference| {
+        origin.is_none_or(|source| {
+            source.as_str() == reference.provider().as_str()
+        })
+    });
+    let (project, release) = refs.clone().find_map(|reference| {
+        if reference.provider() != crate::state::ContentProvider::Modrinth {
+            return None;
+        }
+        let project = reference.database_project_id();
+        let release = reference.database_release_id();
+        service
+            .rejects_modrinth_identity(&project, release.as_deref())
+            .then_some((project, release))
+    })?;
+    Some(if refs.count() == 1 {
+        LegacyModrinthIdentity::Recorded { project, release }
+    } else {
+        LegacyModrinthIdentity::Ambiguous
+    })
+}
+
+impl LegacyModrinthIdentity {
+    pub(super) async fn verify(
+        &self,
+        service: &std::sync::Arc<ResourceService>,
+        local: &LocalArtifactIdentity,
+        policy: CachePolicy,
+        cancel: &CancellationToken,
+    ) -> ResourceResult<ResourceArtifact> {
+        let unverifiable = || {
+            ResourceError::InvalidResponse(
+                "cannot verify the recorded Modrinth identity against the installed file".into(),
+            )
+        };
+        let Self::Recorded { project, release } = self else {
+            return Err(unverifiable());
+        };
+        let source = SourceId::modrinth();
+        let release_id = release
+            .as_deref()
+            .filter(|id| providers::stable_modrinth_id(id));
+        let project = if providers::stable_modrinth_id(project) {
+            providers::source_project(source.clone(), project.as_str())?
+        } else {
+            if release_id.is_none()
+                || project.is_empty()
+                || !project.bytes().all(|byte| {
+                    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')
+                })
+            {
+                return Err(unverifiable());
+            }
+            let document = service
+                .locate_with_policy(&source, project.clone(), cancel, policy)
+                .await?;
+            if document.metadata.project.source != source
+                || !document
+                    .metadata
+                    .slug
+                    .as_ref()
+                    .is_some_and(|slug| slug.eq_ignore_ascii_case(project))
+                || legacy_modrinth_project(&document.metadata.project)
+            {
+                return Err(unverifiable());
+            }
+            document.metadata.project
+        };
+        let artifacts = if let Some(release_id) = release_id {
+            let reference =
+                providers::release_ref(project.clone(), release_id)?;
+            service
+                .release_with_policy(&reference, None, cancel, policy)
+                .await?
+                .artifacts
+        } else {
+            let mut recognized = service
+                .identify_many(
+                    &[source],
+                    std::slice::from_ref(local),
+                    policy,
+                    cancel,
+                )
+                .await;
+            let recognition = recognized.pop().ok_or_else(unverifiable)?;
+            if let Some((_, error)) = recognition.failures.into_iter().next() {
+                return Err(error);
+            }
+            recognition.matches
+        };
+        let mut exact = artifacts.into_iter().filter(|artifact| {
+            artifact.role == ArtifactRole::Primary
+                && artifact.reference.release.project == project
+                && providers::stable_modrinth_id(
+                    artifact.reference.release.release_id.as_str(),
+                )
+                && super::valid_artifact(artifact)
+                && identity::exact_integrity(
+                    &local.integrity,
+                    &artifact.integrity,
+                )
+        });
+        let artifact = exact.next().ok_or_else(unverifiable)?;
+        if exact.any(|other| other.reference != artifact.reference) {
+            return Err(unverifiable());
+        }
+        Ok(artifact)
+    }
+}
+
+/// The artifact payload stored for an entry, as written, so a caller can
+/// compare integrity before replacing it.
+pub(crate) async fn installed_artifact_payload(
+    entry_id: &str,
+    conn: &mut sqlx::SqliteConnection,
+) -> crate::Result<Option<String>> {
+    let key = entry_id.to_owned();
+    Ok(ResourceInstalledArtifacts::read(conn, &key)
+        .await?
+        .map(|record| record.artifact))
+}
+
+/// Records the artifact an entry installs, replacing what it held before.
+pub(crate) async fn set_installed_artifact<T>(
+    entry_id: &str,
+    payload: &T,
+    scope: &InstallScope,
+    conn: &mut sqlx::SqliteConnection,
+) -> crate::Result<()>
+where
+    T: serde::Serialize + ?Sized,
+{
+    let key = entry_id.to_owned();
+    let previous = ResourceInstalledArtifacts::read(conn, &key).await?;
+    let mut artifact = serde_json::to_value(payload)?;
+    let mut scope_value = serde_json::to_value(scope)?;
+    if let Some(previous) = previous {
+        let old: InstalledArtifactRecord =
+            crate::state::store::compatibility::decode_payload(
+                &previous.artifact,
+            )?;
+        let current: InstalledArtifactRecord =
+            serde_json::from_value(artifact.clone())?;
+        if old.artifact.reference == current.artifact.reference
+            && identity::exact_integrity(
+                &old.artifact.integrity,
+                &current.artifact.integrity,
+            )
+        {
+            let mut raw: serde_json::Value =
+                serde_json::from_str(&previous.artifact)?;
+            patch_known_fields(
+                &mut raw,
+                &serde_json::to_value(&old)?,
+                &artifact,
+            );
+            artifact = raw;
+            let old_scope: InstallScope =
+                crate::state::store::compatibility::decode_payload(
+                    &previous.scope,
+                )?;
+            let mut raw_scope: serde_json::Value =
+                serde_json::from_str(&previous.scope)?;
+            patch_known_fields(
+                &mut raw_scope,
+                &serde_json::to_value(old_scope)?,
+                &scope_value,
+            );
+            scope_value = raw_scope;
+        }
+    }
+    let record = ResourceInstalledArtifactRecord {
+        artifact: serde_json::to_string(&artifact)?,
+        scope: serde_json::to_string(&scope_value)?,
+    };
+
+    let key = entry_id.to_owned();
+    ResourceInstalledArtifacts::write(conn, &key, Some(&record)).await
+}
+
+/// Leave raw values untouched when their known interpretation did not change.
+/// This also retains unknown fields inside arrays and nested records.
+fn patch_known_fields(
+    raw: &mut serde_json::Value,
+    before: &serde_json::Value,
+    after: &serde_json::Value,
+) {
+    if before == after {
+        return;
+    }
+    if let (Some(raw), Some(before), Some(after)) =
+        (raw.as_object_mut(), before.as_object(), after.as_object())
+    {
+        for (key, value) in after {
+            match (raw.get_mut(key), before.get(key)) {
+                (Some(raw), Some(before)) => {
+                    patch_known_fields(raw, before, value)
+                }
+                _ => {
+                    raw.insert(key.clone(), value.clone());
+                }
+            }
+        }
+    } else {
+        *raw = after.clone();
+    }
+}
+
+/// Drops the artifact an entry no longer installs.
+pub(crate) async fn delete_installed_artifact(
+    entry_id: &str,
+    conn: &mut sqlx::SqliteConnection,
+) -> crate::Result<()> {
+    let key = entry_id.to_owned();
+    ResourceInstalledArtifacts::write(conn, &key, None).await
+}
+
+/// Drops every resource row an entry leaves behind when it goes away.
+pub(crate) async fn delete_entry_resource_traces(
+    entry_id: &str,
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+) -> crate::Result<()> {
+    delete_installed_artifact(entry_id, tx).await?;
+    let key = entry_id.to_owned();
+    ResourceEntryGraphs::delete_in(tx, &key).await
 }
 
 pub(crate) async fn attach_compatibility(
@@ -18,9 +298,18 @@ pub(crate) async fn attach_compatibility(
     items: &mut [crate::state::instances::InstanceContentSnapshotItem],
     service: Option<&std::sync::Arc<ResourceService>>,
 ) -> crate::Result<()> {
-    let rows: Vec<(String, String, i64, Option<String>, Option<String>)> = sqlx::query_as(
-        "SELECT entry.id, file.sha1, file.size, file.local_mod_data, exact.artifact FROM instance_content_entries entry JOIN instance_files file ON file.id = entry.file_id LEFT JOIN resource_installed_artifacts exact ON exact.entry_id = entry.id WHERE entry.instance_id = ? AND file.missing = 0"
-    ).bind(instance_id).fetch_all(pool).await?;
+    let rows = ResourceInstalledArtifacts::with_file_state(
+        &Handle::new(pool.clone()),
+        instance_id,
+    )
+    .await?;
+    let mut parsed = crate::state::store::content_evidence::parsed_for_entries(
+        pool,
+        instance_id,
+    )
+    .await?
+    .into_iter()
+    .collect::<std::collections::HashMap<_, _>>();
     let target = ipc::ResourceTarget {
         game_versions: vec![game_version.into()],
         loaders: vec![loader.into()],
@@ -33,10 +322,18 @@ pub(crate) async fn attach_compatibility(
         .collect();
     let rows: Vec<_> = rows
         .into_iter()
-        .map(|(id, sha1, size, local, artifact)| {
-            let record = artifact.and_then(|payload| {
-                serde_json::from_str::<InstalledArtifactRecord>(&payload).ok()
-            });
+        .map(|(id, sha1, size, _legacy_local, artifact)| {
+            let record = artifact
+                .and_then(|payload| {
+                    serde_json::from_str::<InstalledArtifactRecord>(&payload)
+                        .ok()
+                })
+                .filter(|record| {
+                    !legacy_modrinth_project(
+                        &record.artifact.reference.release.project,
+                    )
+                });
+            let local = parsed.remove(&id);
             (id, sha1, size, local, record)
         })
         .collect();
@@ -145,9 +442,8 @@ pub(crate) async fn attach_compatibility(
         })
         .collect::<Vec<_>>();
     let identities = crate::state::resources::ResourceStore::new(pool.clone())
-        .lookup_many(&projects)
-        .await
-        .map_err(|error| crate::ErrorKind::OtherError(error.to_string()))?;
+        .enrich_many(&projects)
+        .await;
     for ((id, sha1, size, local, artifact), cached) in
         rows.into_iter().zip(cached)
     {
@@ -173,7 +469,8 @@ pub(crate) async fn attach_compatibility(
                     && item.materialization_state
                         == crate::state::PackMemberMaterializationState::Present
                 {
-                    item.capabilities.can_change_version = true;
+                    item.capabilities.can_change_version = item.project_type
+                        != crate::state::ProjectType::Schematic;
                 }
                 if item.resource_id.is_none() {
                     item.resource_id = identities
@@ -205,8 +502,13 @@ pub(crate) async fn attach_compatibility(
             >(local.as_deref()?)
             .ok()?;
             Some(ReleaseCompatibility {
-                game_versions: metadata.minecraft_version.into_iter().collect(),
-                loaders: metadata.loader.into_iter().collect(),
+                game_versions: metadata
+                    .for_loader(loader)
+                    .minecraft_version
+                    .clone()
+                    .into_iter()
+                    .collect(),
+                loaders: metadata.supported_loaders(),
             })
         })();
         let mut remote = exact.and_then(|record| record.declared_compatibility);
@@ -353,8 +655,18 @@ pub(crate) async fn refresh_snapshot(
     state: &crate::State,
     instance_id: &str,
     cancel: &CancellationToken,
+) -> ResourceResult<bool> {
+    refresh_snapshot_with_consistency(state, instance_id, cancel, true).await
+}
+
+pub(crate) async fn refresh_operation_snapshot(
+    state: &crate::State,
+    instance_id: &str,
+    cancel: &CancellationToken,
 ) -> ResourceResult<()> {
-    refresh_snapshot_with_verification(state, instance_id, cancel, true).await
+    refresh_snapshot_with_consistency(state, instance_id, cancel, false)
+        .await
+        .map(|_| ())
 }
 
 pub(crate) async fn refresh_install_snapshot(
@@ -362,28 +674,30 @@ pub(crate) async fn refresh_install_snapshot(
     instance_id: &str,
     cancel: &CancellationToken,
 ) -> ResourceResult<()> {
-    refresh_snapshot_with_verification(state, instance_id, cancel, false).await
+    refresh_snapshot_with_consistency(state, instance_id, cancel, false)
+        .await
+        .map(|_| ())
 }
 
-async fn refresh_snapshot_with_verification(
+async fn refresh_snapshot_with_consistency(
     state: &crate::State,
     instance_id: &str,
     cancel: &CancellationToken,
-    verify_all: bool,
-) -> ResourceResult<()> {
-    use crate::state::instances::adapters::sqlite::content_rows;
-    use crate::state::{
-        ContentOwnershipKind, ContentRequirement, ContentSourceKind,
-    };
+    allow_committed_snapshot: bool,
+) -> ResourceResult<bool> {
     if cancel.is_cancelled() {
         return Err(ResourceError::Canceled);
     }
-    if verify_all {
-        crate::state::instances::commands::sync_content_files_for_operation(
-            instance_id,
-            state,
-        )
-        .await?;
+    if allow_committed_snapshot {
+        let outcome =
+            crate::state::instances::commands::sync_content_files_for_display(
+                instance_id,
+                state,
+            )
+            .await?;
+        if !outcome.stable {
+            return Ok(false);
+        }
     } else {
         crate::state::instances::commands::sync_content_files(
             instance_id,
@@ -393,60 +707,12 @@ async fn refresh_snapshot_with_verification(
     }
     let _writer = state.acquire_install_db_permit().await?;
     let _lock = state.lock_instance_content_exclusive(instance_id).await;
-    let scope = crate::state::instances::commands::resolve_content_scope(
+    crate::state::store::instance_content_files::set_discovered_entries(
+        &state.data,
         instance_id,
-        None,
-        state,
     )
     .await?;
-    let mut tx = state.pool.begin().await.map_err(plans::db)?;
-    let rows: Vec<(String, String, i64)> = sqlx::query_as(
-        "SELECT file.id, file.relative_path, file.enabled FROM instance_files file WHERE file.instance_id = ? AND file.missing = 0 AND NOT EXISTS (SELECT 1 FROM instance_content_entries entry WHERE entry.content_set_id = ? AND entry.file_id = file.id)"
-    ).bind(instance_id).bind(&scope.content_set_id).fetch_all(&mut *tx).await.map_err(plans::db)?;
-    let mut changed = false;
-    for (id, path, enabled) in rows {
-        let Some(kind) = crate::state::instances::adapters::filesystem::project_type_from_relative_path(&path) else { continue };
-        if !matches!(
-            kind,
-            crate::state::ProjectType::Mod
-                | crate::state::ProjectType::ResourcePack
-                | crate::state::ProjectType::ShaderPack
-                | crate::state::ProjectType::DataPack
-        ) {
-            continue;
-        }
-        content_rows::upsert_content_entry_from_parts_in_transaction(
-            content_rows::UpsertContentEntry {
-                instance_id,
-                content_set_id: &scope.content_set_id,
-                file_id: Some(&id),
-                project_type: kind,
-                source_kind: ContentSourceKind::Local,
-                ownership_kind: ContentOwnershipKind::UserAdded,
-                auto_dependency: false,
-                server_requirement: ContentRequirement::Unknown,
-                client_requirement: ContentRequirement::Unknown,
-                enabled: enabled != 0,
-            },
-            &mut tx,
-        )
-        .await?;
-        changed = true;
-    }
-    changed |= content_rows::repair_pack_members_in_transaction(
-        &scope.content_set_id,
-        &mut tx,
-    )
-    .await?;
-    if changed {
-        content_rows::bump_content_set_revision_in_transaction(
-            &scope.content_set_id,
-            &mut tx,
-        )
-        .await?;
-    }
-    tx.commit().await.map_err(plans::db)?;
-    Ok(())
+    Ok(true)
 }
 
 pub(crate) async fn hydrate(
@@ -469,7 +735,7 @@ pub(crate) async fn hydrate_with_failures(
     instance_id: &str,
     cancel: &CancellationToken,
 ) -> ResourceResult<HydratedInstalled> {
-    refresh_snapshot(state, instance_id, cancel).await?;
+    refresh_operation_snapshot(state, instance_id, cancel).await?;
     hydrate_selected(state, instance_id, cancel, None).await
 }
 
@@ -491,6 +757,100 @@ pub(crate) async fn hydrate_selected_with_service(
     selected: Option<&[InstalledEntryId]>,
     service: &std::sync::Arc<ResourceService>,
 ) -> ResourceResult<HydratedInstalled> {
+    hydrate_entries_with_service(
+        state,
+        instance_id,
+        cancel,
+        selected,
+        false,
+        service,
+    )
+    .await
+}
+
+pub(crate) async fn hydrate_update_batch_with_service(
+    state: &crate::State,
+    instance_id: &str,
+    cancel: &CancellationToken,
+    entry_ids: &[InstalledEntryId],
+    service: &std::sync::Arc<ResourceService>,
+) -> ResourceResult<HydratedInstalled> {
+    hydrate_entries_with_service(
+        state,
+        instance_id,
+        cancel,
+        Some(entry_ids),
+        true,
+        service,
+    )
+    .await
+}
+
+pub(super) async fn installed_file_identity(
+    state: &crate::State,
+    instance_id: &str,
+    root: &std::path::Path,
+    entry: &InstalledResource,
+    cache: &super::cache::ResourceCache,
+    reuse: bool,
+    cancel: &CancellationToken,
+) -> ResourceResult<LocalArtifactIdentity> {
+    use crate::state::store::content_file_fingerprints::ContentFileFingerprints;
+
+    let generation = cache.generation().await;
+    let content_generation =
+        if std::ptr::eq(cache, state.resource_cache().as_ref()) {
+            generation
+        } else {
+            state.resource_cache().generation().await
+        };
+    let previous = ContentFileFingerprints::get_current(
+        &state.data,
+        instance_id,
+        &entry.relative_path,
+    )
+    .await?;
+    let result = state
+        .file_fingerprints
+        .resolve(
+            root,
+            &entry.relative_path,
+            previous.as_ref(),
+            !reuse,
+            cancel,
+        )
+        .await?;
+    if !identity::exact_integrity(&entry.integrity, &result.identity.integrity)
+    {
+        return Err(ResourceError::InvalidRequest(
+            "installed files changed; refresh content first".into(),
+        ));
+    }
+    if let Some(record) = &result.record {
+        ContentFileFingerprints::set_current_at(
+            &state.data,
+            instance_id,
+            record,
+            content_generation,
+        )
+        .await?;
+    }
+    cache
+        .store_local_identity(&result.identity, generation)
+        .await;
+    Ok(result.identity)
+}
+
+async fn hydrate_entries_with_service(
+    state: &crate::State,
+    instance_id: &str,
+    cancel: &CancellationToken,
+    selected: Option<&[InstalledEntryId]>,
+    only_selected: bool,
+    service: &std::sync::Arc<ResourceService>,
+) -> ResourceResult<HydratedInstalled> {
+    use crate::state::instances::adapters::sqlite::content_entries;
+
     let revision = plans::instance_revision(&state.pool, instance_id).await?;
     let scope = crate::state::instances::commands::resolve_content_scope(
         instance_id,
@@ -504,13 +864,24 @@ pub(crate) async fn hydrate_selected_with_service(
     )
     .map_err(|error| ResourceError::InvalidRequest(error.to_string()))?;
     let mut entries = plans::installed(&state.pool, instance_id).await?;
+    if only_selected {
+        entries.retain(|entry| {
+            selected.is_some_and(|ids| ids.contains(&entry.entry_id))
+        });
+    }
     let mut identities = Vec::new();
     let mut indices = Vec::new();
     let mut failures = Vec::new();
     let mut persisted = Vec::new();
     let mut verified = std::collections::HashMap::new();
-    let saved_records: std::collections::HashMap<String, String> = sqlx::query_as::<_, (String, String)>("SELECT exact.entry_id, exact.artifact FROM resource_installed_artifacts exact JOIN instance_content_entries entry ON entry.id = exact.entry_id WHERE entry.instance_id = ?")
-        .bind(instance_id).fetch_all(&state.pool).await.map_err(plans::db)?.into_iter().collect();
+    let saved_records: std::collections::HashMap<String, String> =
+        ResourceInstalledArtifacts::payloads_for_instance(
+            &state.data,
+            instance_id,
+        )
+        .await?
+        .into_iter()
+        .collect();
     for (index, entry) in entries
         .iter()
         .enumerate()
@@ -519,7 +890,8 @@ pub(crate) async fn hydrate_selected_with_service(
         if cancel.is_cancelled() {
             return Err(ResourceError::Canceled);
         }
-        if selected.is_none_or(|ids| !ids.contains(&entry.entry_id))
+        if (only_selected
+            || selected.is_none_or(|ids| !ids.contains(&entry.entry_id)))
             && saved_records
                 .get(entry.entry_id.as_str())
                 .and_then(|payload| {
@@ -527,6 +899,10 @@ pub(crate) async fn hydrate_selected_with_service(
                 })
                 .is_some_and(|artifact| {
                     super::valid_artifact(&artifact)
+                        && !legacy_modrinth_artifact(
+                            service,
+                            &artifact.reference,
+                        )
                         && identity::exact_integrity(
                             &entry.integrity,
                             &artifact.integrity,
@@ -539,15 +915,21 @@ pub(crate) async fn hydrate_selected_with_service(
             // probe its counterpart on another source.
             continue;
         }
-        let bytes =
-            match super::execution::checked_path(&root, &entry.relative_path) {
-                Ok(path) => tokio::select! { biased; _ = cancel.cancelled() => return Err(ResourceError::Canceled), bytes = tokio::fs::read(path) => bytes }
-                    .map(bytes::Bytes::from)
-                    .map_err(|error| error.to_string()),
-                Err(error) => Err(error.to_string()),
-            };
-        let bytes = match bytes {
-            Ok(bytes) => bytes,
+        let local = match installed_file_identity(
+            state,
+            instance_id,
+            &root,
+            entry,
+            service.cache(),
+            true,
+            cancel,
+        )
+        .await
+        {
+            Ok(identity) => identity,
+            Err(ResourceError::Canceled) => {
+                return Err(ResourceError::Canceled);
+            }
             Err(error) => {
                 failures.push((
                     entry.entry_id.clone(),
@@ -556,61 +938,6 @@ pub(crate) async fn hydrate_selected_with_service(
                 continue;
             }
         };
-        let hash_bytes = bytes.clone();
-        let hash_cancel = cancel.clone();
-        let (mut hashes, sha1, fingerprint) =
-            tokio::task::spawn_blocking(move || {
-                use sha2::Digest;
-                let mut sha512 = sha2::Sha512::new();
-                let mut sha256 = sha2::Sha256::new();
-                let mut sha1 = sha1_smol::Sha1::new();
-                for part in hash_bytes.chunks(256 * 1024) {
-                    if hash_cancel.is_cancelled() {
-                        return Err(ResourceError::Canceled);
-                    }
-                    sha512.update(part);
-                    sha256.update(part);
-                    sha1.update(part);
-                }
-                let hashes = vec![
-                    ContentHash {
-                        algorithm: HashAlgorithm::Sha512,
-                        value: format!("{:x}", sha512.finalize()),
-                    },
-                    ContentHash {
-                        algorithm: HashAlgorithm::Sha256,
-                        value: format!("{:x}", sha256.finalize()),
-                    },
-                ];
-                Ok((
-                    hashes,
-                    sha1.digest().to_string(),
-                    crate::api::curseforge::compute_fingerprint(&hash_bytes),
-                ))
-            })
-            .await
-            .map_err(|error| {
-                ResourceError::InvalidRequest(error.to_string())
-            })??;
-        if entry.integrity.size != Some(bytes.len() as u64)
-            || !entry.integrity.hashes.iter().any(|hash| {
-                hash.algorithm == HashAlgorithm::Sha1
-                    && hash.value.eq_ignore_ascii_case(&sha1)
-            })
-        {
-            failures.push((
-                entry.entry_id.clone(),
-                format!(
-                    "{}: installed files changed; refresh content first",
-                    entry.relative_path
-                ),
-            ));
-            continue;
-        }
-        hashes.push(ContentHash {
-            algorithm: HashAlgorithm::Sha1,
-            value: sha1,
-        });
         let saved = saved_records.get(entry.entry_id.as_str()).cloned();
         if let Some(artifact) = saved
             .and_then(|value| {
@@ -618,24 +945,16 @@ pub(crate) async fn hydrate_selected_with_service(
             })
             .filter(|artifact| {
                 super::valid_artifact(artifact)
+                    && !legacy_modrinth_artifact(service, &artifact.reference)
                     && identity::exact_integrity(
-                        &ArtifactIntegrity {
-                            size: Some(bytes.len() as u64),
-                            hashes: hashes.clone(),
-                        },
+                        &local.integrity,
                         &artifact.integrity,
                     )
             })
         {
             verified.insert(index, artifact);
         }
-        identities.push(LocalArtifactIdentity {
-            integrity: ArtifactIntegrity {
-                size: Some(bytes.len() as u64),
-                hashes,
-            },
-            fingerprint: Some(fingerprint),
-        });
+        identities.push(local);
         indices.push(index);
     }
     let sources: Vec<_> = service
@@ -677,32 +996,90 @@ pub(crate) async fn hydrate_selected_with_service(
             .query_many(source, queries, CachePolicy::UseFresh, cancel)
             .await;
     }
+    let preferred = service.preferred_source().await?;
     for ((index, local), recognition) in
         indices.into_iter().zip(identities).zip(recognized)
     {
         let entry = &mut entries[index];
-        let refs = crate::state::instances::adapters::sqlite::content_rows::get_content_provider_refs(entry.entry_id.as_str(), &state.pool).await?;
-        let origin = crate::state::instances::adapters::sqlite::content_rows::get_content_origin_provider(entry.entry_id.as_str(), &state.pool).await?;
+        let refs = match content_entries::get_content_provider_refs(
+            entry.entry_id.as_str(),
+            &state.pool,
+        )
+        .await
+        .map_err(ResourceError::from)
+        {
+            Ok(refs) => refs,
+            Err(error @ ResourceError::InvalidRequest(_)) => {
+                failures.push((
+                    entry.entry_id.clone(),
+                    format!("{}: {error}", entry.relative_path),
+                ));
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        let origin = content_entries::get_content_origin_provider(
+            entry.entry_id.as_str(),
+            &state.pool,
+        )
+        .await?;
+        let origin = origin
+            .as_ref()
+            .map(|origin| SourceId::new(origin.as_str()))
+            .transpose()?;
+        let legacy = legacy_modrinth_identity(
+            service,
+            entry.artifact.as_ref(),
+            &refs,
+            origin.as_ref(),
+        );
+        let mut pinned = entry.artifact.clone();
+        let mut ambiguous = recognition.ambiguous;
         let mut matches = recognition.matches;
-        if let Some(artifact) = verified.remove(&index)
+        if let Some(legacy) = &legacy {
+            match legacy
+                .verify(service, &local, CachePolicy::UseFresh, cancel)
+                .await
+            {
+                Ok(artifact) => {
+                    pinned = Some(artifact.reference.clone());
+                    matches = vec![artifact];
+                    ambiguous = false;
+                }
+                Err(
+                    error @ (ResourceError::Canceled
+                    | ResourceError::Database(_)),
+                ) => return Err(error),
+                Err(error) => {
+                    failures.push((
+                        entry.entry_id.clone(),
+                        format!("{}: {error}", entry.relative_path),
+                    ));
+                    continue;
+                }
+            }
+        }
+        if legacy.is_none()
+            && let Some(artifact) = verified.remove(&index)
             && !matches
                 .iter()
                 .any(|other| other.reference == artifact.reference)
         {
             matches.push(artifact);
         }
+        let failure_count = failures.len();
         // Exact legacy release references can corroborate files absent from a
         // hash index. They must agree with current local bytes.
-        for reference in &refs {
+        for reference in refs.iter().filter(|_| legacy.is_none()) {
             if let Some(release_id) = reference.database_release_id() {
-                let release_ref = SourceReleaseRef {
-                    project: SourceProjectRef {
-                        source: SourceId::new(reference.provider().as_str())?,
-                        project_id: SourceProjectId::new(
-                            reference.database_project_id(),
-                        )?,
-                    },
-                    release_id: SourceReleaseId::new(release_id)?,
+                let Ok(release_ref) = providers::source_project(
+                    SourceId::new(reference.provider().as_str())?,
+                    reference.database_project_id(),
+                )
+                .and_then(|project| {
+                    providers::release_ref(project, release_id)
+                }) else {
+                    continue;
                 };
                 if matches
                     .iter()
@@ -735,36 +1112,41 @@ pub(crate) async fn hydrate_selected_with_service(
         if cancel.is_cancelled() {
             return Err(ResourceError::Canceled);
         }
-        let selected = entry
-            .artifact
-            .as_ref()
-            .and_then(|reference| {
-                matches
-                    .iter()
-                    .find(|artifact| &artifact.reference == reference)
-            })
-            .or_else(|| {
-                let origin_matches: Vec<_> = matches
-                    .iter()
-                    .filter(|artifact| {
-                        origin.is_some_and(|origin| {
-                            artifact.reference.release.project.source.as_str()
-                                == origin.as_str()
-                        })
-                    })
-                    .collect();
-                if origin_matches.len() == 1 {
-                    Some(origin_matches[0])
-                } else if origin.is_none() && !recognition.ambiguous {
-                    matches.first()
-                } else {
-                    None
-                }
-            })
-            .cloned();
+        let selected = match service
+            .select_recognized_artifact(
+                &matches,
+                pinned.as_ref(),
+                origin.as_ref(),
+                &preferred,
+                entry.resource_type,
+                ambiguous,
+                CachePolicy::UseFresh,
+                cancel,
+            )
+            .await
+        {
+            Ok(selected) => selected,
+            Err(error) if identity::recognition_source_failure(&error) => {
+                failures.push((
+                    entry.entry_id.clone(),
+                    format!("{}: {error}", entry.relative_path),
+                ));
+                None
+            }
+            Err(error) => return Err(error),
+        };
         if selected.is_none() {
             entry.artifact = None;
             entry.known_artifacts.clear();
+            if legacy.is_some() {
+                if failures.len() == failure_count {
+                    failures.push((
+                        entry.entry_id.clone(),
+                        format!("{}: cannot verify the recorded Modrinth project for this content type", entry.relative_path),
+                    ));
+                }
+                continue;
+            }
             for (source, error) in recognition.failures {
                 failures.push((
                     entry.entry_id.clone(),
@@ -777,7 +1159,7 @@ pub(crate) async fn hydrate_selected_with_service(
             }
             continue;
         }
-        let mut selected = selected.unwrap();
+        let (mut selected, metadata) = selected.unwrap();
         if !selected
             .integrity
             .hashes
@@ -793,35 +1175,12 @@ pub(crate) async fn hydrate_selected_with_service(
                     .cloned(),
             );
         }
-        let metadata = match service
-            .project_document(&selected.reference.release.project, None, cancel)
-            .await
-        {
-            Ok(document) => document.metadata,
-            Err(ResourceError::Canceled) => {
-                return Err(ResourceError::Canceled);
-            }
-            Err(error) => {
-                failures.push((
-                    entry.entry_id.clone(),
-                    format!("{}: {error}", entry.relative_path),
-                ));
-                entry.artifact = None;
-                continue;
-            }
-        };
-        // Hash matches below can confirm counterparts without a separate
-        // project-history probe for every file in the instance.
-        if !metadata.types.contains(&entry.resource_type) {
-            entry.artifact = None;
-            continue;
-        }
         if let Some(store) = service.store() {
             let id = store
                 .ensure_project(&metadata.project, &metadata.types)
                 .await?;
             entry.resource_id = Some(id);
-            for matched in matches.iter().filter(|_| !recognition.ambiguous) {
+            for matched in matches.iter().filter(|_| !ambiguous) {
                 if matched.reference.release.project != metadata.project
                     && store.lookup(&matched.reference.release.project).await?
                         != entry.resource_id
@@ -835,27 +1194,41 @@ pub(crate) async fn hydrate_selected_with_service(
                         .await
                     {
                         Ok(document) => document.metadata,
-                        Err(ResourceError::Canceled) => {
-                            return Err(ResourceError::Canceled);
-                        }
+                        Err(
+                            error @ (ResourceError::Canceled
+                            | ResourceError::Database(_)),
+                        ) => return Err(error),
                         Err(_) => continue,
                     };
-                    store
-                        .confirm_projects(&metadata, &other, &selected, matched)
-                        .await?;
+                    identity::try_confirm_projects(
+                        store, &metadata, &other, &selected, matched, cancel,
+                    )
+                    .await?;
                 }
             }
             entry.resource_id = store.lookup(&metadata.project).await?;
         }
         entry.artifact = Some(selected.reference.clone());
-        entry.known_artifacts = matches
-            .iter()
-            .filter(|artifact| {
-                !recognition.ambiguous
-                    || artifact.reference == selected.reference
-            })
-            .map(|artifact| artifact.reference.clone())
-            .collect();
+        // Planning uses known artifacts as project identity, not just byte
+        // evidence. An unconfirmed counterpart must not satisfy dependencies.
+        entry.known_artifacts = vec![selected.reference.clone()];
+        for artifact in &matches {
+            if ambiguous || artifact.reference == selected.reference {
+                continue;
+            }
+            let same_project =
+                artifact.reference.release.project == metadata.project;
+            let confirmed = if let Some(store) = service.store() {
+                entry.resource_id.is_some()
+                    && store.lookup(&artifact.reference.release.project).await?
+                        == entry.resource_id
+            } else {
+                false
+            };
+            if same_project || confirmed {
+                entry.known_artifacts.push(artifact.reference.clone());
+            }
+        }
         entry.integrity = local.integrity;
         entry.original_file_name = selected.file_name.clone();
         persisted.push((entry.entry_id.clone(), selected, entry.scope.clone()));
@@ -878,9 +1251,15 @@ pub(crate) async fn hydrate_selected_with_service(
             "instance changed while verifying installed resources".into(),
         ));
     }
-    let mut tx = state.pool.begin().await.map_err(plans::db)?;
+    let (mut tx, tx_diagnostics) =
+        crate::state::store::lock_diagnostics::begin(
+            &state.pool,
+            "BEGIN IMMEDIATE",
+        )
+        .await
+        .map_err(plans::db)?;
     for (id, artifact, scope) in persisted {
-        let previous: Option<String> = sqlx::query_scalar("SELECT artifact FROM resource_installed_artifacts WHERE entry_id = ?").bind(id.as_str()).fetch_optional(&mut *tx).await.map_err(plans::db)?;
+        let previous = installed_artifact_payload(id.as_str(), &mut tx).await?;
         let declared_compatibility = previous
             .and_then(|payload| {
                 serde_json::from_str::<InstalledArtifactRecord>(&payload).ok()
@@ -897,9 +1276,13 @@ pub(crate) async fn hydrate_selected_with_service(
             artifact,
             declared_compatibility,
         };
-        sqlx::query("INSERT INTO resource_installed_artifacts(entry_id, artifact, scope) VALUES (?, ?, ?) ON CONFLICT(entry_id) DO UPDATE SET artifact = excluded.artifact, scope = excluded.scope").bind(id.as_str()).bind(serde_json::to_string(&record)?).bind(serde_json::to_string(&scope)?).execute(&mut *tx).await.map_err(plans::db)?;
+        set_installed_artifact(id.as_str(), &record, &scope, &mut tx).await?;
     }
-    tx.commit().await.map_err(plans::db)?;
+    tx_diagnostics
+        .observe("commit_wait", tx.commit())
+        .await
+        .map_err(plans::db)?;
+    tx_diagnostics.complete("committed");
     Ok(HydratedInstalled { entries, failures })
 }
 
@@ -942,13 +1325,51 @@ pub async fn prepare_entries_with_progress(
     progress: plans::OperationProgress<'_>,
     resolve_dependencies: bool,
 ) -> ResourceResult<ResourceOperationPlan> {
+    plans::bounded_preparation(
+        cancel,
+        std::time::Duration::from_secs(15 * 60),
+        |cancel| async move {
+            prepare_entries_inner(
+                instance_id,
+                intent,
+                entry_ids,
+                release,
+                install_dependencies,
+                &cancel,
+                progress,
+                resolve_dependencies,
+            )
+            .await
+        },
+    )
+    .await
+}
+
+async fn prepare_entries_inner(
+    instance_id: String,
+    intent: ResourceOperationIntent,
+    entry_ids: Vec<InstalledEntryId>,
+    release: Option<SourceReleaseRef>,
+    install_dependencies: bool,
+    cancel: &CancellationToken,
+    progress: plans::OperationProgress<'_>,
+    resolve_dependencies: bool,
+) -> ResourceResult<ResourceOperationPlan> {
     if intent == ResourceOperationIntent::Install || entry_ids.is_empty() {
         return Err(ResourceError::InvalidRequest(
             "select installed entries to change".into(),
         ));
     }
     let state = crate::State::get().await?;
-    refresh_snapshot(&state, &instance_id, cancel).await?;
+    plans::report_phase(
+        progress,
+        plans::ResourceOperationPhase::RefreshingContent,
+    );
+    refresh_operation_snapshot(&state, &instance_id, cancel).await?;
+    plans::report_phase(
+        progress,
+        plans::ResourceOperationPhase::IdentifyingInstalled,
+    );
     let hydrated =
         hydrate_selected(&state, &instance_id, cancel, Some(&entry_ids))
             .await?;

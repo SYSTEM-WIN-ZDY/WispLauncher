@@ -1,12 +1,18 @@
+<!-- SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors -->
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup lang="ts">
 import type { Labrinth } from '@modrinth/api-client'
 import {
+    BoxesIcon,
     ChevronRightIcon,
     CodeIcon,
     CoffeeIcon,
     FileArchiveIcon,
     InfoIcon,
     MonitorIcon,
+    RefreshCwIcon,
     WrenchIcon,
 } from '@modrinth/assets'
 import {
@@ -116,7 +122,7 @@ const tabs = computed<TabbedModalTab[]>(() => [
             id: 'instance.settings.tabs.sync',
             defaultMessage: 'Synchronization',
         }),
-        icon: WrenchIcon,
+        icon: RefreshCwIcon,
         content: SyncSettings,
     },
     {
@@ -128,12 +134,11 @@ const tabs = computed<TabbedModalTab[]>(() => [
         content: BackupSettings,
     },
     {
-        // Core component editing is instance-specific and advanced, so it is intentionally excluded from first-run onboarding.
         name: defineMessage({
             id: 'instance.settings.tabs.core-components',
             defaultMessage: 'Core components',
         }),
-        icon: FileArchiveIcon,
+        icon: BoxesIcon,
         content: CoreComponentsSettings,
     },
     {

@@ -1,5 +1,7 @@
-import assert from 'node:assert/strict'
-import test from 'node:test'
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
+import { expect, it } from 'vitest'
 
 import {
     getLastBrowseContentDisplayMode,
@@ -7,12 +9,18 @@ import {
     setLastBrowseContentDisplayMode,
     setLastBrowseContentProjectType,
 } from './browse-display-mode.ts'
-import { getLastLibraryDisplayMode, setLastLibraryDisplayMode } from './library-display-mode.ts'
+import {
+    getLastInstanceLibraryDisplayMode,
+    getLastLibraryDisplayMode,
+    setLastInstanceLibraryDisplayMode,
+    setLastLibraryDisplayMode,
+} from './library-display-mode.ts'
 import { getSidebarExpanded, setSidebarExpanded } from './sidebar-state.ts'
 
 const storageKey = 'axolotl-browse-content-display-mode'
 const projectTypeStorageKey = 'axolotl-browse-content-project-type'
 const libraryDisplayModeStorageKey = 'axolotl-library-display-mode'
+const instanceLibraryDisplayModeStorageKey = 'axolotl-instance-library-display-mode'
 const sidebarStorageKey = 'axolotl-right-sidebar-expanded'
 const originalStorageDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
 
@@ -36,74 +44,98 @@ function restoreStorage() {
     }
 }
 
-test('browse display mode persists valid values and falls back to the list', () => {
+it('browse display mode persists valid values and falls back to the list', () => {
     const values = installMemoryStorage()
 
     try {
-        assert.equal(getLastBrowseContentDisplayMode(), 'list')
+        expect(getLastBrowseContentDisplayMode()).toBe('list')
 
         setLastBrowseContentDisplayMode('compact')
-        assert.equal(getLastBrowseContentDisplayMode(), 'compact')
+        expect(getLastBrowseContentDisplayMode()).toBe('compact')
 
         setLastBrowseContentDisplayMode('grid')
-        assert.equal(getLastBrowseContentDisplayMode(), 'grid')
+        expect(getLastBrowseContentDisplayMode()).toBe('grid')
 
         values.set(storageKey, 'invalid')
-        assert.equal(getLastBrowseContentDisplayMode(), 'list')
+        expect(getLastBrowseContentDisplayMode()).toBe('list')
     } finally {
         restoreStorage()
     }
 })
 
-test('browse project type persists content types and rejects non-content routes', () => {
+it('browse project type persists content types and rejects non-content routes', () => {
     const values = installMemoryStorage()
 
     try {
-        assert.equal(getLastBrowseContentProjectType(), 'modpack')
+        expect(getLastBrowseContentProjectType()).toBe('modpack')
 
         setLastBrowseContentProjectType('mod')
-        assert.equal(getLastBrowseContentProjectType(), 'mod')
+        expect(getLastBrowseContentProjectType()).toBe('mod')
 
         setLastBrowseContentProjectType('world')
-        assert.equal(getLastBrowseContentProjectType(), 'world')
+        expect(getLastBrowseContentProjectType()).toBe('world')
 
         values.set(projectTypeStorageKey, 'server')
-        assert.equal(getLastBrowseContentProjectType(), 'modpack')
+        expect(getLastBrowseContentProjectType()).toBe('modpack')
     } finally {
         restoreStorage()
     }
 })
 
-test('library display mode persists cards and falls back to the standard grid', () => {
+it('library display mode persists cards and falls back to the standard grid', () => {
     const values = installMemoryStorage()
 
     try {
-        assert.equal(getLastLibraryDisplayMode(), 'standard')
+        expect(getLastLibraryDisplayMode()).toBe('standard')
 
         setLastLibraryDisplayMode('cards')
-        assert.equal(getLastLibraryDisplayMode(), 'cards')
+        expect(getLastLibraryDisplayMode()).toBe('cards')
 
         values.set(libraryDisplayModeStorageKey, 'invalid')
-        assert.equal(getLastLibraryDisplayMode(), 'standard')
+        expect(getLastLibraryDisplayMode()).toBe('standard')
     } finally {
         restoreStorage()
     }
 })
 
-test('right sidebar expansion persists and defaults to expanded', () => {
+it('instance library display mode persists the list and keeps the old preference', () => {
     const values = installMemoryStorage()
 
     try {
-        assert.equal(getSidebarExpanded(), true)
+        expect(getLastInstanceLibraryDisplayMode()).toBe('standard')
+
+        values.set(libraryDisplayModeStorageKey, 'cards')
+        expect(getLastInstanceLibraryDisplayMode()).toBe('cards')
+
+        setLastInstanceLibraryDisplayMode('list')
+        expect(getLastInstanceLibraryDisplayMode()).toBe('list')
+        expect(values.get(instanceLibraryDisplayModeStorageKey)).toBe('list')
+
+        setLastInstanceLibraryDisplayMode('standard')
+        expect(getLastInstanceLibraryDisplayMode()).toBe('standard')
+        expect(values.get(libraryDisplayModeStorageKey)).toBe('cards')
+
+        values.set(instanceLibraryDisplayModeStorageKey, 'invalid')
+        expect(getLastInstanceLibraryDisplayMode()).toBe('cards')
+    } finally {
+        restoreStorage()
+    }
+})
+
+it('right sidebar expansion persists and defaults to expanded', () => {
+    const values = installMemoryStorage()
+
+    try {
+        expect(getSidebarExpanded()).toBe(true)
 
         setSidebarExpanded(false)
-        assert.equal(getSidebarExpanded(), false)
+        expect(getSidebarExpanded()).toBe(false)
 
         setSidebarExpanded(true)
-        assert.equal(getSidebarExpanded(), true)
+        expect(getSidebarExpanded()).toBe(true)
 
         values.set(sidebarStorageKey, 'invalid')
-        assert.equal(getSidebarExpanded(), true)
+        expect(getSidebarExpanded()).toBe(true)
     } finally {
         restoreStorage()
     }

@@ -1,10 +1,15 @@
-import { afterEach, expect, it, vi } from 'vitest'
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import { page } from 'vitest/browser'
 import { computed, defineComponent, h, ref, shallowRef } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 
 import Button from '../components/base/buttons/Button.vue'
 import PopoutMenu from '../components/base/PopoutMenu.vue'
+import ScrollToTopButton from '../components/base/ScrollToTopButton.vue'
+import ProjectCardSkeleton from '../components/project/ProjectCardSkeleton.vue'
 import BrowsePageLayout from '../layouts/shared/browse-tab/layout.vue'
 import {
     type BrowseManagerContext,
@@ -20,7 +25,7 @@ afterEach(() =>
         .forEach((fn) => fn()),
 )
 
-async function mountBrowseToolbar() {
+async function mountBrowseToolbar(reserveScrollToTopSpace = false) {
     const debug = vi.spyOn(console, 'debug').mockImplementation(() => {})
     cleanup.push(() => debug.mockRestore())
     const teleports = document.createElement('div')
@@ -34,6 +39,7 @@ async function mountBrowseToolbar() {
     document.body.append(host)
     cleanup.push(() => host.remove())
     const query = ref('')
+    const filtersReady = ref(true)
     const translate = vi.fn()
     const chooseInstance = vi.fn()
     const source = ref('All sources')
@@ -43,6 +49,7 @@ async function mountBrowseToolbar() {
         tags: ref({ gameVersions: [], loaders: [], categories: [] }),
         projectType: ref('mod'),
         query,
+        filtersReady,
         filters: computed(() => []),
         currentFilters: ref([]),
         toggledGroups: ref([]),
@@ -53,6 +60,7 @@ async function mountBrowseToolbar() {
         effectiveSortTypes: computed(() => [sort]),
         effectiveCurrentSortType: ref(sort),
         loading: ref(false),
+        committed: shallowRef(null),
         projectHits: shallowRef([]),
         serverHits: shallowRef([]),
         totalHits: ref(0),
@@ -85,7 +93,7 @@ async function mountBrowseToolbar() {
             return () =>
                 h(
                     BrowsePageLayout,
-                    {},
+                    { reserveScrollToTopSpace },
                     {
                         'nav-tabs-actions': () =>
                             h(
@@ -159,8 +167,95 @@ async function mountBrowseToolbar() {
         global: { plugins: [router], stubs: { SearchFilterControl: true } },
     })
     cleanup.push(() => wrapper.unmount())
-    return { wrapper, host, query, translate, chooseInstance }
+    return { wrapper, host, query, translate, chooseInstance, context, filtersReady }
 }
+
+it('keeps the search input editable while filter controls are disabled', async () => {
+    const { wrapper, query, filtersReady } = await mountBrowseToolbar()
+    const input = wrapper.get<HTMLInputElement>('input[type="text"]')
+    filtersReady.value = false
+    await wrapper.vm.$nextTick()
+    expect(input.element.disabled).toBe(false)
+    expect(wrapper.findAll('[data-combobox] [aria-disabled="true"]')).toHaveLength(2)
+
+    await page.elementLocator(input.element).fill('Sodium')
+    filtersReady.value = true
+    await wrapper.vm.$nextTick()
+    expect(document.activeElement).toBe(input.element)
+    expect(input.element.value).toBe('Sodium')
+    expect(query.value).toBe('Sodium')
+})
+
+it('uses skeletons exclusively during both initial loading and replacement searches', async () => {
+    const { wrapper, context } = await mountBrowseToolbar()
+    context.loading.value = true
+    await wrapper.vm.$nextTick()
+    expect(wrapper.findAllComponents(ProjectCardSkeleton)).toHaveLength(8)
+    expect(wrapper.text()).not.toContain('No results found')
+
+    context.committed!.value = {
+        projectType: 'mod',
+        sortType: { name: 'relevance', display: 'Relevance' },
+        page: 1,
+        maxResults: 20,
+        deprioritizedTags: [],
+        excludeLoaders: false,
+        response: { projectHits: [], serverHits: [], total_hits: 0, per_page: 20 },
+    }
+    await wrapper.vm.$nextTick()
+    expect(wrapper.findAllComponents(ProjectCardSkeleton)).toHaveLength(8)
+    expect(wrapper.text()).not.toContain('Loading results')
+    expect(wrapper.text()).not.toContain('No results found')
+
+    context.loading.value = false
+    await wrapper.vm.$nextTick()
+    expect(wrapper.findAllComponents(ProjectCardSkeleton)).toHaveLength(0)
+    expect(wrapper.text()).toContain('No results found')
+})
+
+it('uses the full footer width when the scroll-to-top button is disabled', async () => {
+    const { wrapper } = await mountBrowseToolbar()
+    const pagination = wrapper.get('.pagination-after').element
+    expect(pagination.getBoundingClientRect().right).toBeCloseTo(
+        pagination.parentElement!.getBoundingClientRect().right,
+        0,
+    )
+})
+
+it('keeps footer pagination clickable beside the floating scroll-to-top button', async () => {
+    const originalViewport = { width: window.innerWidth, height: window.innerHeight }
+    onTestFinished(() => page.viewport(originalViewport.width, originalViewport.height))
+    await page.viewport(1100, 700)
+
+    const { wrapper, host, context } = await mountBrowseToolbar(true)
+    host.classList.add('app-viewport')
+    host.style.height = 'calc(100vh - 48px)'
+    host.style.overflow = 'auto'
+    host.style.scrollbarGutter = 'stable'
+    host.style.setProperty('--right-bar-width', '300px')
+    const resultsSpacer = document.createElement('div')
+    resultsSpacer.style.height = '1000px'
+    host.prepend(resultsSpacer)
+
+    const floatingControl = await mountThemed(ScrollToTopButton, {}, 'light', { attachTo: host })
+    cleanup.push(() => floatingControl.unmount())
+    host.scrollTop = host.scrollHeight
+    const scrollToTop = page.getByRole('button', { name: 'Scroll to top' })
+    await expect.element(scrollToTop).toBeVisible()
+
+    const footer = page.elementLocator(wrapper.get('.pagination-after').element)
+    const jumpInput = footer.getByRole('spinbutton', { name: 'Go to page' })
+    const floatingBounds = scrollToTop.element().getBoundingClientRect()
+    const jumpBounds = jumpInput.element().getBoundingClientRect()
+    expect(jumpBounds.bottom).toBeGreaterThan(floatingBounds.top)
+    expect(jumpBounds.top).toBeLessThan(floatingBounds.bottom)
+    expect(jumpBounds.right).toBeLessThan(floatingBounds.left)
+
+    await jumpInput.click()
+    await expect.element(jumpInput).toHaveFocus()
+    await footer.getByRole('button', { name: 'Next Page' }).click()
+    expect(context.setPage).toHaveBeenCalledWith(2)
+})
 
 it('keeps browsing controls usable when the content column shrinks and expands', async () => {
     const { wrapper, host, query, translate, chooseInstance } = await mountBrowseToolbar()

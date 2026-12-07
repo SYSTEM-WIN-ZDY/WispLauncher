@@ -1,5 +1,9 @@
-import { invoke } from '@tauri-apps/api/core'
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+
+import { invoke } from '@/helpers/invoke'
 
 export function readStudioText(instanceId: string, filePath: string): Promise<string> {
     return invoke('plugin:files|studio_read_text', { instanceId, filePath })

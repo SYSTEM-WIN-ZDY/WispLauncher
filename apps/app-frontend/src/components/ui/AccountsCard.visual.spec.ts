@@ -1,8 +1,15 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { defineComponent, h, Suspense } from 'vue'
+import Draggable from 'vuedraggable'
 
 import { useNetworkStatus } from '@/composables/useNetworkStatus'
+import { ACCOUNT_ORDER_STORAGE_KEY, readAccountOrder } from '@/helpers/account-order'
+import { notifyAccountSelectionChanged } from '@/helpers/account-state'
+import { login, set_default_user } from '@/helpers/auth'
 
 import AccountsCard from './AccountsCard.vue'
 
@@ -12,6 +19,7 @@ const backend = vi.hoisted(() => ({
     heads: vi.fn(),
     skins: vi.fn(),
     error: vi.fn(),
+    notification: vi.fn(),
 }))
 
 vi.mock('@/helpers/auth', () => ({
@@ -22,6 +30,8 @@ vi.mock('@/helpers/auth', () => ({
     delete_yggdrasil_password: vi.fn(),
     finish_yggdrasil_login: vi.fn(),
     get_yggdrasil_password: vi.fn(),
+    isSessionOnlyAccount: (account: { credential_persistence?: string }) =>
+        account.credential_persistence === 'session_only',
     list_yggdrasil_saved_logins: vi.fn(),
     login: vi.fn(),
     remove_user: vi.fn(),
@@ -74,7 +84,10 @@ vi.mock('@modrinth/ui', async () => {
         StyledInput: container,
         commonMessages: {},
         defineMessages: (messages: unknown) => messages,
-        injectNotificationManager: () => ({ handleError: backend.error }),
+        injectNotificationManager: () => ({
+            handleError: backend.error,
+            addNotification: backend.notification,
+        }),
         useVIntl: () => ({
             formatMessage: (message: { defaultMessage: string }) => message?.defaultMessage,
         }),
@@ -91,12 +104,12 @@ function deferred<T>() {
     return { promise, resolve, reject }
 }
 
-function account(name: string) {
+function account(name: string, accountId = 'microsoft:saved-id', profileId = 'saved-id') {
     return {
-        account_id: 'microsoft:saved-id',
+        account_id: accountId,
         account_type: 'microsoft',
         profile: {
-            id: 'saved-id',
+            id: profileId,
             name,
             skins: [
                 { state: 'ACTIVE', url: 'https://example.test/skin', textureKey: 'saved-skin' },
@@ -108,6 +121,7 @@ function account(name: string) {
 const cleanup: (() => void)[] = []
 beforeEach(() => {
     vi.resetAllMocks()
+    localStorage.removeItem(ACCOUNT_ORDER_STORAGE_KEY)
     useNetworkStatus().setBrowserOffline(false)
     useNetworkStatus().markBrowserOnline()
     backend.defaultUser.mockResolvedValue('microsoft:saved-id')
@@ -130,6 +144,70 @@ function mountCard() {
     cleanup.push(() => wrapper.unmount())
     return wrapper
 }
+
+it.each(['session_only', 'keyring'] as const)(
+    'only warns about restarting after a %s login',
+    async (persistence) => {
+        const signedIn = { ...account('Player'), credential_persistence: persistence }
+        backend.users.mockResolvedValue([signedIn])
+        backend.heads.mockResolvedValue('data:image/png;base64,avatar')
+        vi.mocked(login).mockResolvedValue(signedIn)
+        const wrapper = mountCard()
+        await flushPromises()
+
+        await wrapper.findComponent(AccountsCard).vm.login()
+        await flushPromises()
+
+        if (persistence === 'session_only') {
+            expect(backend.notification).toHaveBeenCalledWith({
+                title: 'Signed in for this session',
+                text: 'Your login could not be saved. Sign in again after restarting the launcher.',
+                type: 'warning',
+            })
+        } else {
+            expect(backend.notification).not.toHaveBeenCalled()
+        }
+    },
+)
+
+it('shows an account selected outside the card without a restart', async () => {
+    backend.defaultUser.mockResolvedValue(null)
+    backend.users.mockResolvedValue([])
+    backend.heads.mockResolvedValue('data:image/png;base64,avatar')
+    const wrapper = mountCard()
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('SignedInElsewhere')
+
+    backend.defaultUser.mockResolvedValue('microsoft:saved-id')
+    backend.users.mockResolvedValue([account('SignedInElsewhere')])
+    notifyAccountSelectionChanged()
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('SignedInElsewhere')
+})
+
+it('picks up an outside selection that lands during its own failed write', async () => {
+    backend.users.mockResolvedValue([account('BeforeOutsideChange')])
+    backend.heads.mockResolvedValue('data:image/png;base64,avatar')
+    const write = deferred<void>()
+    vi.mocked(set_default_user).mockReturnValue(write.promise)
+    const wrapper = mountCard()
+    await flushPromises()
+
+    await wrapper
+        .findAll('button')
+        .find((button) => button.text().includes('BeforeOutsideChange'))!
+        .trigger('click')
+    await flushPromises()
+    expect(set_default_user).toHaveBeenCalledOnce()
+
+    backend.users.mockResolvedValue([account('AfterOutsideChange')])
+    notifyAccountSelectionChanged()
+    write.reject(new Error('write failed'))
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('AfterOutsideChange')
+})
 
 it('shows saved accounts while online profiles and head rendering are still pending', async () => {
     const online = deferred<ReturnType<typeof account>[]>()
@@ -192,4 +270,85 @@ it('does not let a late cached head overwrite the refreshed skin', async () => {
     await flushPromises()
     expect(wrapper.text()).toContain('UpdatedPlayer')
     expect(wrapper.find('img').attributes('src')).toBe('data:image/png;base64,new-avatar')
+})
+
+it('renders accounts in the order saved between starts', async () => {
+    localStorage.setItem(
+        ACCOUNT_ORDER_STORAGE_KEY,
+        JSON.stringify(['microsoft:two', 'microsoft:one']),
+    )
+    backend.defaultUser.mockResolvedValue('microsoft:one')
+    backend.users.mockResolvedValue([
+        account('Alpha', 'microsoft:one', 'one'),
+        account('Beta', 'microsoft:two', 'two'),
+    ])
+    backend.heads.mockResolvedValue('data:image/png;base64,avatar')
+    const wrapper = mountCard()
+    await flushPromises()
+
+    const names = wrapper
+        .findAll('p')
+        .map((paragraph) => paragraph.text())
+        .filter((text) => text === 'Alpha' || text === 'Beta')
+    expect(names).toEqual(['Beta', 'Alpha'])
+})
+
+it('moves an account with the keyboard handle', async () => {
+    backend.defaultUser.mockResolvedValue('microsoft:one')
+    backend.users.mockResolvedValue([
+        account('Alpha', 'microsoft:one', 'one'),
+        account('Beta', 'microsoft:two', 'two'),
+    ])
+    backend.heads.mockResolvedValue('data:image/png;base64,avatar')
+    const wrapper = mountCard()
+    await flushPromises()
+
+    const row = wrapper.findAll('button').find((button) => button.text().includes('Alpha'))!
+    await row.trigger('keydown', { key: 'ArrowDown', altKey: true })
+    await flushPromises()
+
+    expect(readAccountOrder()).toEqual(['microsoft:two', 'microsoft:one'])
+    expect(set_default_user).not.toHaveBeenCalled()
+})
+
+it('persists the order a drag leaves behind without selecting an account', async () => {
+    backend.defaultUser.mockResolvedValue('microsoft:one')
+    backend.users.mockResolvedValue([
+        account('Alpha', 'microsoft:one', 'one'),
+        account('Beta', 'microsoft:two', 'two'),
+    ])
+    backend.heads.mockResolvedValue('data:image/png;base64,avatar')
+    const wrapper = mountCard()
+    await flushPromises()
+
+    const draggable = wrapper.findComponent(Draggable)
+    const list = draggable.props('list') as Array<{ account_id: string }>
+    expect(list.map((entry) => entry.account_id)).toEqual(['microsoft:one', 'microsoft:two'])
+
+    draggable.vm.$emit('start')
+    const [moved] = list.splice(0, 1)
+    list.splice(1, 0, moved)
+    draggable.vm.$emit('end')
+    await flushPromises()
+
+    expect(readAccountOrder()).toEqual(['microsoft:two', 'microsoft:one'])
+    expect(set_default_user).not.toHaveBeenCalled()
+})
+
+it('does not pin the default order when a drag lands where it started', async () => {
+    backend.defaultUser.mockResolvedValue('microsoft:one')
+    backend.users.mockResolvedValue([
+        account('Alpha', 'microsoft:one', 'one'),
+        account('Beta', 'microsoft:two', 'two'),
+    ])
+    backend.heads.mockResolvedValue('data:image/png;base64,avatar')
+    const wrapper = mountCard()
+    await flushPromises()
+
+    const draggable = wrapper.findComponent(Draggable)
+    draggable.vm.$emit('start')
+    draggable.vm.$emit('end')
+    await flushPromises()
+
+    expect(readAccountOrder()).toEqual([])
 })

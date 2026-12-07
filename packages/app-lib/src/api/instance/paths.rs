@@ -1,9 +1,13 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 use crate::launcher::instance_runtime::InstanceRuntimeAdapter;
-use crate::state::State;
+use crate::state::{DirectoryInfo, Instance, State};
 use crate::util::io;
 use std::path::PathBuf;
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn get_full_path(instance_id: &str) -> crate::Result<PathBuf> {
     let state = State::get().await?;
     let instance = crate::state::get_instance(instance_id, &state.pool)
@@ -11,21 +15,34 @@ pub async fn get_full_path(instance_id: &str) -> crate::Result<PathBuf> {
         .ok_or_else(|| {
             crate::ErrorKind::InputError("Unknown instance".to_string())
         })?;
+    full_path_for_instance(&instance.instance, &state.directories)
+}
 
+/// Resolve an already loaded instance without requerying its metadata.
+pub fn full_path_for_instance(
+    instance: &Instance,
+    directories: &DirectoryInfo,
+) -> crate::Result<PathBuf> {
     // Directly associated instances never have a profile directory under
     // `profiles`; interactive APIs (open folder, worlds, servers, ...) must
     // operate on the linked `.minecraft` instead.
-    let adapter = InstanceRuntimeAdapter::for_instance(
-        &instance.instance,
-        &state.directories,
-    )?;
-    Ok(io::canonicalize(adapter.game_dir())?)
-
-    // `instance_game_dir` honours a per-instance `game_dir_override` before
-    // falling back to the profile directory.
+    let adapter = InstanceRuntimeAdapter::for_instance(instance, directories)?;
+    let game_dir = adapter.game_dir();
+    match io::canonicalize(&game_dir) {
+        Err(error)
+            if adapter.direct_link().is_some()
+                && error.kind() == std::io::ErrorKind::NotFound =>
+        {
+            Err(crate::ErrorKind::InputError(format!(
+                "The linked Minecraft directory at {} is unavailable. Restore the folder or update its location in the launcher settings.",
+                game_dir.display(),
+            )).into())
+        }
+        result => Ok(result?),
+    }
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn get_mod_full_path(
     instance_id: &str,
     project_path: &str,
@@ -93,6 +110,35 @@ mod tests {
             .unwrap()
             .expect("metadata for created fixture");
         (minecraft, metadata)
+    }
+
+    #[tokio::test]
+    async fn missing_external_directory_explains_where_to_restore_it() {
+        let state = global_state().await;
+        let label = "paths missing directory";
+        let (minecraft, mut metadata) =
+            create_direct_link_fixture("paths-unavailable").await;
+        metadata.instance.linked_launcher = Some("pcl".into());
+        metadata.instance.linked_version_id = Some(label.into());
+        let folder = minecraft.path().join("versions").join(label);
+        metadata.instance.linked_version_json_path = Some(
+            folder
+                .join("paths-unavailable.json")
+                .to_string_lossy()
+                .into_owned(),
+        );
+        let reason =
+            full_path_for_instance(&metadata.instance, &state.directories)
+                .unwrap_err()
+                .to_string();
+        assert!(reason.contains(label), "{reason}");
+        assert!(reason.contains("Restore the folder"), "{reason}");
+        std::fs::create_dir(&folder).unwrap();
+        assert_eq!(
+            full_path_for_instance(&metadata.instance, &state.directories)
+                .unwrap(),
+            io::canonicalize(folder).unwrap(),
+        );
     }
 
     #[tokio::test]

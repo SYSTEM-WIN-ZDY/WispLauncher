@@ -1,7 +1,12 @@
-<script setup lang="ts">
-import { configuredXss, renderHighlightedString } from '@modrinth/utils'
-import { computed } from 'vue'
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
 
+<script setup lang="ts">
+import { ProjectPageSkeleton } from '@modrinth/ui'
+import { configuredXss, renderHighlightedString } from '@modrinth/utils'
+import { computed, type ObjectDirective, onScopeDispose, ref, watch } from 'vue'
+
+import { runAfterPageTransitionSettle } from '@/helpers/page-transition'
 import {
     prepareDescription,
     renderTranslatedDescription,
@@ -18,18 +23,81 @@ const props = defineProps<{
     format?: 'markdown' | 'html'
 }>()
 
-const renderedDescription = computed(() => {
-    if (!props.active) {
-        return props.format === 'html'
-            ? configuredXss.process(props.description ?? '')
-            : renderHighlightedString(props.description ?? '')
+// Retain unchanged nodes so new batches cannot restart their animations or images.
+function updateDescription(element: HTMLElement, html: string) {
+    const template = document.createElement('template')
+    template.innerHTML = html
+    let cursor: ChildNode | null = element.firstChild
+    for (const next of Array.from(template.content.childNodes)) {
+        let matching = cursor
+        while (matching && !matching.isEqualNode(next)) matching = matching.nextSibling
+        if (matching) {
+            while (cursor && cursor !== matching) {
+                const obsolete = cursor
+                cursor = cursor.nextSibling
+                obsolete.remove()
+            }
+            cursor = matching.nextSibling
+        } else {
+            element.insertBefore(next, cursor)
+        }
     }
-    return renderTranslatedDescription(
-        prepareDescription(props.description, props.format),
+    while (cursor) {
+        const obsolete = cursor
+        cursor = cursor.nextSibling
+        obsolete.remove()
+    }
+}
+
+const vDescriptionHtml: ObjectDirective<HTMLElement, string> = {
+    mounted: (element, binding) => updateDescription(element, binding.value),
+    updated: (element, binding) => {
+        if (binding.value !== binding.oldValue) updateDescription(element, binding.value)
+    },
+}
+
+const renderedDescription = ref<string | null>(null)
+let renderVersion = 0
+watch(
+    () => [
+        props.description,
+        props.format,
+        props.active,
         props.translations,
         props.mode,
         props.style,
-    )
+    ],
+    (values, previous) => {
+        const version = ++renderVersion
+        if (!previous || values[0] !== previous[0] || values[1] !== previous[1])
+            renderedDescription.value = null
+        const { description, format, active, translations, mode, style } = props
+        runAfterPageTransitionSettle(() => {
+            if (version !== renderVersion) return
+            const rendered = !active
+                ? format === 'html'
+                    ? configuredXss.process(description ?? '')
+                    : renderHighlightedString(description ?? '')
+                : renderTranslatedDescription(
+                      prepareDescription(description, format),
+                      translations,
+                      mode,
+                      style,
+                  )
+            const template = document.createElement('template')
+            template.innerHTML = rendered
+            for (const image of template.content.querySelectorAll('img')) {
+                image.referrerPolicy = 'no-referrer'
+                image.loading = 'lazy'
+                image.decoding = 'async'
+            }
+            renderedDescription.value = template.innerHTML
+        })
+    },
+    { immediate: true, deep: true },
+)
+onScopeDispose(() => {
+    renderVersion++
 })
 
 const translationOnlyClass = computed(() =>
@@ -40,8 +108,13 @@ const translationOnlyClass = computed(() =>
 </script>
 
 <template>
-    <!-- eslint-disable-next-line vue/no-v-html -->
-    <div class="markdown-body" :class="translationOnlyClass" v-html="renderedDescription" />
+    <ProjectPageSkeleton v-if="renderedDescription === null" variant="description" />
+    <div
+        v-else
+        v-description-html="renderedDescription"
+        class="markdown-body"
+        :class="translationOnlyClass"
+    />
 </template>
 
 <style scoped>

@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import type { ModrinthId } from '@modrinth/utils'
 
 export type GameInstance = {
@@ -234,9 +238,7 @@ type AppSettings = {
     discord_rpc: boolean
     developer_mode: boolean
 
-    onboarded: boolean
-    onboarding_version: number
-    onboarding_instance_tour_completed: boolean
+    oobe_completed_steps: string[]
 
     extra_launch_args: string[]
     custom_env_vars: [string, string][]

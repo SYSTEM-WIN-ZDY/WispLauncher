@@ -1,3 +1,7 @@
+<!-- SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors -->
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <template>
     <div v-bind="$attrs">
         <div
@@ -75,9 +79,9 @@ const props = withDefaults(
     {
         type: 'standard',
         openByDefault: false,
-        buttonClass: null,
-        contentClass: null,
-        titleWrapperClass: null,
+        buttonClass: undefined,
+        contentClass: undefined,
+        titleWrapperClass: undefined,
         forceOpen: false,
         overflowVisible: false,
         divider: false,

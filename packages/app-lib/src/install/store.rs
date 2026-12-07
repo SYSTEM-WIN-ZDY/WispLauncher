@@ -1,9 +1,95 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 use super::model::{
     InstallJobKind, InstallJobSnapshot, InstallJobState, InstallJobStatus,
 };
+use crate::state::store::content_update_jobs::{
+    ContentUpdateJobRecord, ContentUpdateJobs,
+};
+use crate::state::store::install_jobs::{
+    InstallJobBlocker, InstallJobRecord as StoredJob, InstallJobScope,
+    InstallJobs, JobFinish,
+};
+use crate::state::store::{Atom, Collection as _, atom, names_a_missing_row};
 use crate::state::{InstanceInstallStage, State};
 use chrono::{DateTime, TimeZone, Utc};
 use uuid::Uuid;
+
+tokio::task_local! {
+    static INITIALIZING_JOB: Uuid;
+}
+
+pub(crate) async fn initializing_job<F: std::future::Future>(
+    job_id: Uuid,
+    work: F,
+) -> F::Output {
+    INITIALIZING_JOB.scope(job_id, work).await
+}
+
+/// Publish the new target and its cleanup intent in the instance transaction.
+pub(crate) async fn attach_initial_instance(
+    instance: &crate::state::Instance,
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+) -> crate::Result<()> {
+    let Ok(job_id) = INITIALIZING_JOB.try_with(|id| *id) else {
+        return Ok(());
+    };
+    let key = job_id.to_string();
+    let mut row = InstallJobs::read(tx, &key).await?.ok_or_else(|| {
+        crate::ErrorKind::InputError(
+            "Install initialization job disappeared".into(),
+        )
+    })?;
+    if row.status != InstallJobStatus::Queued.as_str() {
+        return Err(crate::ErrorKind::InputError(
+            "Install initialization was canceled".into(),
+        )
+        .into());
+    }
+    let mut state: InstallJobState = serde_json::from_str(&row.state)?;
+    if !matches!(
+        state.cleanup,
+        super::model::InstallCleanup::DeleteNewInstance { instance_id: None }
+    ) {
+        return Err(crate::ErrorKind::InputError(
+            "Install initialization already has a target".into(),
+        )
+        .into());
+    }
+    state.target = super::model::InstallTarget::NewInstance {
+        instance_id: Some(instance.id.clone()),
+    };
+    state.cleanup = super::model::InstallCleanup::DeleteNewInstance {
+        instance_id: Some(instance.id.clone()),
+    };
+    state.display = Some(super::model::InstallJobDisplay {
+        title: instance.name.clone(),
+        icon: instance.icon_path.clone(),
+    });
+    row.instance_id = Some(instance.id.clone());
+    row.state = serde_json::to_string(&state)?;
+    row.modified = Utc::now().timestamp();
+    InstallJobs::write(tx, &key, Some(&row)).await
+}
+
+fn same_execution(
+    stored: &str,
+    incoming: &InstallJobState,
+) -> crate::Result<bool> {
+    fn queued(state: &InstallJobState) -> Option<chrono::DateTime<Utc>> {
+        state.events.iter().rev().find_map(|event| {
+            matches!(
+                event.kind,
+                super::model::InstallJobEventKind::JobQueued { .. }
+            )
+            .then_some(event.at)
+        })
+    }
+    let stored: InstallJobState = serde_json::from_str(stored)?;
+    Ok(queued(&stored) == queued(incoming))
+}
 
 #[derive(Clone, Debug)]
 pub struct InstallJobRecord {
@@ -16,19 +102,6 @@ pub struct InstallJobRecord {
     pub modified: DateTime<Utc>,
     pub finished: Option<DateTime<Utc>>,
     pub dismissed: bool,
-}
-
-#[derive(Debug)]
-struct InstallJobRow {
-    pub id: String,
-    pub instance_id: Option<String>,
-    pub kind: String,
-    pub status: String,
-    pub state: String,
-    pub created: i64,
-    pub modified: i64,
-    pub finished: Option<i64>,
-    pub dismissed: i64,
 }
 
 impl InstallJobRecord {
@@ -55,6 +128,7 @@ impl InstallJobRecord {
             details: self.state.progress.details.clone(),
             parallel: self.state.progress.parallel.clone(),
             display: self.state.display.clone(),
+            resource_names: self.state.resource_names.clone(),
             error: self.state.error.clone(),
             rollback_error: self.state.rollback_error.clone(),
             pause_reason: self.state.pause_reason.clone(),
@@ -75,33 +149,43 @@ pub async fn insert(
     status: InstallJobStatus,
     app_state: &State,
 ) -> crate::Result<InstallJobRecord> {
-    let now = Utc::now();
-    let kind = state.request.kind();
-    let json = serde_json::to_string(state)?;
-    let status_value = status.as_str();
-    let kind_value = kind.as_str();
-    let instance_id = instance_id(state);
-    let id_value = id.to_string();
-    let created = now.timestamp();
-    let modified = created;
+    insert_with_content_plan(id, state, status, None, app_state).await
+}
 
-    sqlx::query!(
-        "
-		INSERT INTO install_jobs (
-			id, instance_id, kind, status, state, created, modified, finished, dismissed
-		)
-		VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 0)
-		",
-        id_value,
-        instance_id,
-        kind_value,
-        status_value,
-        json,
-        created,
-        modified,
-    )
-    .execute(&app_state.pool)
-    .await?;
+pub(crate) async fn insert_with_content_plan(
+    id: Uuid,
+    state: &InstallJobState,
+    status: InstallJobStatus,
+    plan_id: Option<&str>,
+    app_state: &State,
+) -> crate::Result<InstallJobRecord> {
+    let now = Utc::now().timestamp();
+    let key = id.to_string();
+    let row = StoredJob {
+        instance_id: instance_id(state),
+        kind: state.request.kind().as_str().to_string(),
+        status: status.as_str().to_string(),
+        state: serde_json::to_string(state)?,
+        created: now,
+        modified: now,
+        finished: None,
+        dismissed: false,
+    };
+
+    let mut unit = atom(&app_state.data).await?;
+    write_job(&mut unit, &key, row).await?;
+    if let Some(plan_id) = plan_id {
+        let link = ContentUpdateJobRecord {
+            job_id: Some(key.clone()),
+        };
+        ContentUpdateJobs::atom_set(
+            &mut unit,
+            &plan_id.to_string(),
+            Some(&link),
+        )
+        .await?;
+    }
+    unit.commit().await?;
 
     get(id, app_state).await?.ok_or_else(|| {
         crate::ErrorKind::OtherError(format!(
@@ -115,160 +199,95 @@ pub async fn get(
     id: Uuid,
     app_state: &State,
 ) -> crate::Result<Option<InstallJobRecord>> {
-    let id = id.to_string();
-    let row = sqlx::query_as!(
-        InstallJobRow,
-        "
-		SELECT
-			id AS \"id!: String\",
-			instance_id,
-			kind AS \"kind!: String\",
-			status AS \"status!: String\",
-			state AS \"state!: String\",
-			created AS \"created!: i64\",
-			modified AS \"modified!: i64\",
-			finished,
-			dismissed AS \"dismissed!: i64\"
-		FROM install_jobs
-		WHERE id = ?
-		",
-        id,
-    )
-    .fetch_optional(&app_state.pool)
-    .await?;
+    let key = id.to_string();
+    let row = InstallJobs::snapshot(&app_state.data, Some(&key), None, true)
+        .await?
+        .into_iter()
+        .next()
+        .map(|(_, row)| row);
+    row.map(|row| row_to_record(&key, row)).transpose()
+}
 
-    row.map(row_to_record).transpose()
+/// Whether the instance still has a job that occupies it, read inside the
+/// caller's transaction so the answer cannot go stale before its write lands.
+pub(crate) async fn has_unfinished_job_in_transaction(
+    instance_id: &str,
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+) -> crate::Result<bool> {
+    let statuses = InstallJobStatus::unfinished();
+    InstallJobs::unfinished_in(&mut **tx, instance_id, &statuses).await
+}
+
+pub(crate) async fn resource_operation_blocker(
+    instance_id: &str,
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+) -> crate::Result<Option<InstallJobBlocker>> {
+    InstallJobs::blocker_in(
+        &mut **tx,
+        instance_id,
+        &InstallJobStatus::unfinished(),
+    )
+    .await
+}
+
+/// Whether any job still occupies an instance, or still holds a rollback.
+pub(crate) async fn has_any_unfinished_job(
+    pool: &sqlx::SqlitePool,
+) -> crate::Result<bool> {
+    let statuses = InstallJobStatus::unfinished();
+    InstallJobs::snapshot_unfinished_or_rollback(
+        &crate::state::store::Handle::new(pool.clone()),
+        &statuses,
+    )
+    .await
 }
 
 pub async fn list(
     include_finished: bool,
     app_state: &State,
 ) -> crate::Result<Vec<InstallJobRecord>> {
-    let rows = if include_finished {
-        sqlx::query_as!(
-            InstallJobRow,
-            "
-			SELECT
-				id AS \"id!: String\",
-				instance_id,
-				kind AS \"kind!: String\",
-				status AS \"status!: String\",
-				state AS \"state!: String\",
-				created AS \"created!: i64\",
-				modified AS \"modified!: i64\",
-				finished,
-				dismissed AS \"dismissed!: i64\"
-			FROM install_jobs
-			WHERE dismissed = 0
-			ORDER BY created ASC
-			",
-        )
-        .fetch_all(&app_state.pool)
-        .await?
-    } else {
-        sqlx::query_as!(
-			InstallJobRow,
-			"
-			SELECT
-				id AS \"id!: String\",
-				instance_id,
-				kind AS \"kind!: String\",
-				status AS \"status!: String\",
-				state AS \"state!: String\",
-				created AS \"created!: i64\",
-				modified AS \"modified!: i64\",
-				finished,
-				dismissed AS \"dismissed!: i64\"
-			FROM install_jobs
-			WHERE dismissed = 0 AND status IN ('queued', 'running', 'failed', 'interrupted')
-			ORDER BY created ASC
-			",
-		)
-		.fetch_all(&app_state.pool)
-		.await?
-    };
+    let statuses: Vec<_> = InstallJobStatus::ALL
+        .into_iter()
+        .filter(|status| !status.is_resolved())
+        .map(InstallJobStatus::as_str)
+        .collect();
+    let rows = InstallJobs::snapshot(
+        &app_state.data,
+        None,
+        (!include_finished).then_some(statuses.as_slice()),
+        false,
+    )
+    .await?;
+    let mut rows: Vec<_> =
+        rows.into_iter().filter(|(_, row)| !row.dismissed).collect();
+    rows.sort_unstable_by_key(|(_, row)| row.created);
 
-    let mut rows = rows;
-    if !include_finished {
-        use sqlx::Row;
-        let active_rows = sqlx::query(
-            "SELECT id, instance_id, kind, status, state, created, modified,
-                    finished, dismissed
-             FROM install_jobs
-             WHERE dismissed = 0
-               AND status IN ('canceling', 'waiting_for_user')
-             ORDER BY created ASC",
-        )
-        .fetch_all(&app_state.pool)
-        .await?;
-        for row in active_rows {
-            rows.push(InstallJobRow {
-                id: row.try_get("id")?,
-                instance_id: row.try_get("instance_id")?,
-                kind: row.try_get("kind")?,
-                status: row.try_get("status")?,
-                state: row.try_get("state")?,
-                created: row.try_get("created")?,
-                modified: row.try_get("modified")?,
-                finished: row.try_get("finished")?,
-                dismissed: row.try_get("dismissed")?,
-            });
-        }
-        rows.sort_unstable_by_key(|row| row.created);
-    }
-
-    rows.into_iter().map(row_to_record).collect()
+    records(rows)
 }
 
 pub async fn list_interrupted_candidates(
     app_state: &State,
 ) -> crate::Result<Vec<InstallJobRecord>> {
-    let mut rows = sqlx::query_as!(
-        InstallJobRow,
-        "
-		SELECT
-			id AS \"id!: String\",
-			instance_id,
-			kind AS \"kind!: String\",
-			status AS \"status!: String\",
-			state AS \"state!: String\",
-			created AS \"created!: i64\",
-			modified AS \"modified!: i64\",
-			finished,
-			dismissed AS \"dismissed!: i64\"
-		FROM install_jobs
-		WHERE status IN ('queued', 'running')
-		ORDER BY created ASC
-		",
-    )
-    .fetch_all(&app_state.pool)
-    .await?;
+    let statuses = [
+        InstallJobStatus::Queued,
+        InstallJobStatus::Running,
+        InstallJobStatus::Canceling,
+    ]
+    .map(InstallJobStatus::as_str);
+    let rows =
+        InstallJobs::snapshot(&app_state.data, None, Some(&statuses), false)
+            .await?;
+    records(rows)
+}
 
-    use sqlx::Row;
-    let canceling_rows = sqlx::query(
-        "SELECT id, instance_id, kind, status, state, created, modified,
-                finished, dismissed
-         FROM install_jobs
-         WHERE status = 'canceling'
-         ORDER BY created ASC",
-    )
-    .fetch_all(&app_state.pool)
-    .await?;
-    for row in canceling_rows {
-        rows.push(InstallJobRow {
-            id: row.try_get("id")?,
-            instance_id: row.try_get("instance_id")?,
-            kind: row.try_get("kind")?,
-            status: row.try_get("status")?,
-            state: row.try_get("state")?,
-            created: row.try_get("created")?,
-            modified: row.try_get("modified")?,
-            finished: row.try_get("finished")?,
-            dismissed: row.try_get("dismissed")?,
-        });
+pub(super) async fn read_interrupted_publication(
+    selected: &crate::state::store::recovery_documents::SelectedRecord,
+) -> crate::Result<Option<InstallJobRecord>> {
+    let row: StoredJob = selected.decode().await?;
+    if !matches!(row.status.as_str(), "queued" | "running" | "canceling") {
+        return Ok(None);
     }
-
-    rows.into_iter().map(row_to_record).collect()
+    Ok(Some(row_to_record(&selected.key, row)?))
 }
 
 pub async fn update_state(
@@ -276,36 +295,25 @@ pub async fn update_state(
     state: &InstallJobState,
     app_state: &State,
 ) -> crate::Result<InstallJobRecord> {
-    let _db_permit =
-        app_state
-            .install_db_semaphore
-            .acquire()
-            .await
-            .map_err(|_| {
-                crate::ErrorKind::OtherError(
-                    "install database semaphore closed".to_string(),
-                )
-            })?;
-    let now = Utc::now();
+    // Bounded like every other install database writer: on timeout the write
+    // is abandoned before its unit opens, so the row keeps its last commit.
+    let _db_permit = app_state.acquire_install_db_permit().await?;
     let json = serde_json::to_string(state)?;
-    let instance_id = instance_id(state);
-    let id_value = id.to_string();
-    let modified = now.timestamp();
+    let key = id.to_string();
+    let modified = Utc::now().timestamp();
 
-    sqlx::query(
-        "
-		UPDATE install_jobs
-		SET instance_id = (SELECT id FROM instances WHERE id = ?),
-			state = ?, modified = ?
-		WHERE id = ?
-		",
-    )
-    .bind(instance_id)
-    .bind(json)
-    .bind(modified)
-    .bind(id_value)
-    .execute(&app_state.pool)
-    .await?;
+    let mut unit = atom(&app_state.data).await?;
+    if let Some(mut row) = InstallJobs::atom_get(&mut unit, &key).await? {
+        if !same_execution(&row.state, state)? {
+            drop(unit);
+            return get_required(id, app_state).await;
+        }
+        row.instance_id = instance_id(state);
+        row.state = json;
+        row.modified = modified;
+        write_job(&mut unit, &key, row).await?;
+    }
+    unit.commit().await?;
 
     get_required(id, app_state).await
 }
@@ -318,40 +326,47 @@ pub async fn checkpoint_running_state(
     state: &InstallJobState,
     app_state: &State,
 ) -> crate::Result<Option<InstallJobRecord>> {
-    let _db_permit =
-        app_state
-            .install_db_semaphore
-            .acquire()
-            .await
-            .map_err(|_| {
-                crate::ErrorKind::OtherError(
-                    "install database semaphore closed".to_string(),
-                )
-            })?;
-    let now = Utc::now();
+    // Bounded like every other install database writer: on timeout the write
+    // is abandoned before its unit opens, so the row keeps its last commit.
+    let _db_permit = app_state.acquire_install_db_permit().await?;
     let json = serde_json::to_string(state)?;
-    let instance_id = instance_id(state);
-    let id_value = id.to_string();
-    let modified = now.timestamp();
-    let result = sqlx::query(
-        "
-		UPDATE install_jobs
-		SET instance_id = (SELECT id FROM instances WHERE id = ?),
-			state = ?, modified = ?
-		WHERE id = ? AND status = ?
-		",
-    )
-    .bind(instance_id)
-    .bind(json)
-    .bind(modified)
-    .bind(id_value)
-    .bind(InstallJobStatus::Running.as_str())
-    .execute(&app_state.pool)
-    .await?;
-    if result.rows_affected() == 0 {
+    let key = id.to_string();
+    let modified = Utc::now().timestamp();
+
+    let mut unit = atom(&app_state.data).await?;
+    let Some(mut row) = InstallJobs::atom_get(&mut unit, &key).await? else {
+        return Ok(None);
+    };
+    if row.status.as_str() != InstallJobStatus::Running.as_str()
+        || !same_execution(&row.state, state)?
+    {
         return Ok(None);
     }
+    row.instance_id = instance_id(state);
+    row.state = json;
+    row.modified = modified;
+    write_job(&mut unit, &key, row).await?;
+    unit.commit().await?;
+
     Ok(Some(get_required(id, app_state).await?))
+}
+
+fn serialize_status_state(
+    id: Uuid,
+    status: InstallJobStatus,
+    state: &InstallJobState,
+) -> crate::Result<String> {
+    if status.is_finished() || status == InstallJobStatus::WaitingForUser {
+        let diagnostics = crate::util::download::telemetry::export_snapshot(
+            Some(&id.to_string()),
+        );
+        if diagnostics.enabled && !diagnostics.files.is_empty() {
+            let mut saved = state.clone();
+            saved.download_diagnostics = Some(diagnostics);
+            return Ok(serde_json::to_string(&saved)?);
+        }
+    }
+    Ok(serde_json::to_string(state)?)
 }
 
 pub async fn update_status(
@@ -360,40 +375,41 @@ pub async fn update_status(
     state: &InstallJobState,
     app_state: &State,
 ) -> crate::Result<InstallJobRecord> {
-    let _db_permit =
-        app_state
-            .install_db_semaphore
-            .acquire()
-            .await
-            .map_err(|_| {
-                crate::ErrorKind::OtherError(
-                    "install database semaphore closed".to_string(),
-                )
-            })?;
+    // Bounded like every other install database writer: on timeout the write
+    // is abandoned before its unit opens, so the row keeps its last commit.
+    let _db_permit = app_state.acquire_install_db_permit().await?;
     let now = Utc::now();
     let finished = status.is_finished().then_some(now.timestamp());
-    let json = serde_json::to_string(state)?;
-    let status_value = status.as_str();
-    let instance_id = instance_id(state);
-    let id_value = id.to_string();
+    let json = serialize_status_state(id, status, state)?;
+    let key = id.to_string();
     let modified = now.timestamp();
 
-    sqlx::query(
-        "
-		UPDATE install_jobs
-		SET instance_id = (SELECT id FROM instances WHERE id = ?),
-			status = ?, state = ?, modified = ?, finished = ?
-		WHERE id = ?
-		",
-    )
-    .bind(instance_id)
-    .bind(status_value)
-    .bind(json)
-    .bind(modified)
-    .bind(finished)
-    .bind(id_value)
-    .execute(&app_state.pool)
-    .await?;
+    let mut unit = atom(&app_state.data).await?;
+    if let Some(mut row) = InstallJobs::atom_get(&mut unit, &key).await? {
+        row.instance_id = instance_id(state);
+        row.status = status.as_str().to_string();
+        row.state = json;
+        row.modified = modified;
+        row.finished = finished;
+        write_job(&mut unit, &key, row).await?;
+    }
+    unit.commit().await?;
+    if status.is_finished() {
+        if let Err(error) = crate::state::store::operations_db::archive(
+            &app_state.directories.settings_dir,
+            &key,
+            instance_id(state).as_deref(),
+            state.request.kind().as_str(),
+            status.as_str(),
+            modified,
+            finished,
+            &serialize_status_state(id, status, state)?,
+        )
+        .await
+        {
+            tracing::warn!(%error,"Optional task history unavailable; operation remains durable");
+        }
+    }
 
     get_required(id, app_state).await
 }
@@ -405,42 +421,38 @@ pub async fn update_status_if(
     state: &InstallJobState,
     app_state: &State,
 ) -> crate::Result<Option<InstallJobRecord>> {
-    let _db_permit =
-        app_state
-            .install_db_semaphore
-            .acquire()
-            .await
-            .map_err(|_| {
-                crate::ErrorKind::OtherError(
-                    "install database semaphore closed".to_string(),
-                )
-            })?;
+    // Bounded like every other install database writer: on timeout the write
+    // is abandoned before its unit opens, so the row keeps its last commit.
+    let _db_permit = app_state.acquire_install_db_permit().await?;
     let now = Utc::now();
     let finished = status.is_finished().then_some(now.timestamp());
-    let json = serde_json::to_string(state)?;
-    let instance_id = instance_id(state);
-    let id_value = id.to_string();
+    let json = serialize_status_state(id, status, state)?;
+    let key = id.to_string();
     let modified = now.timestamp();
 
+    let mut unit = atom(&app_state.data).await?;
     let updated = compare_and_swap_status(
-        &app_state.pool,
-        &id_value,
+        &mut unit,
+        &key,
         expected,
         status,
-        instance_id,
+        instance_id(state),
         &json,
         modified,
         finished,
     )
     .await?;
-
     if !updated {
         return Ok(None);
     }
+    unit.commit().await?;
 
     Ok(Some(get_required(id, app_state).await?))
 }
 
+/// Not on the collections yet: it writes the instance's install stage and the
+/// upgrade notice in the job row's transaction, and both of those writers take
+/// a pool.
 pub async fn complete_running_job(
     id: Uuid,
     state: &InstallJobState,
@@ -448,14 +460,14 @@ pub async fn complete_running_job(
 ) -> crate::Result<Option<InstallJobRecord>> {
     let now = Utc::now();
     let modified = now.timestamp();
-    let json = serde_json::to_string(state)?;
+    let json = serialize_status_state(id, InstallJobStatus::Succeeded, state)?;
     let id_value = id.to_string();
     let instance_id = instance_id(state);
     let completes_instance_install_stage =
         state.request.completes_instance_install_stage();
     let resource_committed = crate::resources::plans::frozen_request_completed(
         &state.request,
-        &app_state.pool,
+        &app_state.data,
     )
     .await?
         || (matches!(
@@ -467,22 +479,24 @@ pub async fn complete_running_job(
                 super::model::InstallJobEventKind::JobSucceeded { .. }
             )
         }));
-    let mut transaction = app_state.pool.begin().await?;
+    let (mut transaction, transaction_diagnostics) =
+        crate::state::store::lock_diagnostics::begin(
+            &app_state.pool,
+            "BEGIN IMMEDIATE",
+        )
+        .await?;
 
     if completes_instance_install_stage
         && let Some(instance_id) = instance_id.as_deref()
     {
-        let result = sqlx::query(
-            "UPDATE instances
-             SET install_stage = ?, modified = ?
-             WHERE id = ?",
+        let reached = crate::state::instances::adapters::sqlite::instance_rows::set_install_stage_in_transaction(
+            instance_id,
+            InstanceInstallStage::Installed,
+            modified,
+            &mut transaction,
         )
-        .bind(InstanceInstallStage::Installed.as_str())
-        .bind(modified)
-        .bind(instance_id)
-        .execute(&mut *transaction)
         .await?;
-        if result.rows_affected() != 1 {
+        if reached != 1 {
             return Err(crate::ErrorKind::InputError(format!(
                 "Install target instance {instance_id} no longer exists"
             ))
@@ -490,25 +504,27 @@ pub async fn complete_running_job(
         }
     }
 
-    let result = sqlx::query(
-        "UPDATE install_jobs
-         SET instance_id = (SELECT id FROM instances WHERE id = ?),
-             status = ?, state = ?, modified = ?, finished = ?
-         WHERE id = ? AND (status = ? OR (status = 'canceling' AND ?))",
+    let reached = InstallJobs::finish_in(
+        &mut transaction,
+        &JobFinish {
+            key: &id_value,
+            instance_id: instance_id.as_deref(),
+            status: InstallJobStatus::Succeeded.as_str(),
+            state: &json,
+            modified,
+            finished: now.timestamp(),
+            running_status: InstallJobStatus::Running.as_str(),
+            canceling_status: InstallJobStatus::Canceling.as_str(),
+            accept_canceling: resource_committed,
+        },
     )
-    .bind(instance_id.as_deref())
-    .bind(InstallJobStatus::Succeeded.as_str())
-    .bind(json)
-    .bind(modified)
-    .bind(now.timestamp())
-    .bind(&id_value)
-    .bind(InstallJobStatus::Running.as_str())
-    .bind(resource_committed)
-    .execute(&mut *transaction)
     .await?;
 
-    if result.rows_affected() != 1 {
-        transaction.rollback().await?;
+    if reached != 1 {
+        transaction_diagnostics
+            .observe("rollback_wait", transaction.rollback())
+            .await?;
+        transaction_diagnostics.complete("rolled_back");
         return Ok(None);
     }
     if let super::model::InstallRequest::UpgradeUnmanagedInstance {
@@ -543,7 +559,24 @@ pub async fn complete_running_job(
         )
         .await?;
     }
-    transaction.commit().await?;
+    transaction_diagnostics
+        .observe("commit_wait", transaction.commit())
+        .await?;
+    transaction_diagnostics.complete("committed");
+    if let Err(error) = crate::state::store::operations_db::archive(
+        &app_state.directories.settings_dir,
+        &id_value,
+        instance_id.as_deref(),
+        state.request.kind().as_str(),
+        InstallJobStatus::Succeeded.as_str(),
+        now.timestamp(),
+        Some(now.timestamp()),
+        &json,
+    )
+    .await
+    {
+        tracing::warn!(%error,"Optional task history unavailable; completed installation retained");
+    }
 
     if completes_instance_install_stage
         && let Some(instance_id) = instance_id.as_deref()
@@ -564,106 +597,58 @@ pub async fn complete_running_job(
     Ok(Some(get_required(id, app_state).await?))
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn compare_and_swap_status(
-    pool: &sqlx::SqlitePool,
-    id: &str,
-    expected: InstallJobStatus,
-    status: InstallJobStatus,
-    instance_id: Option<String>,
-    state_json: &str,
-    modified: i64,
-    finished: Option<i64>,
-) -> crate::Result<bool> {
-    let result = sqlx::query(
-        "UPDATE install_jobs
-         SET instance_id = (SELECT id FROM instances WHERE id = ?),
-             status = ?, state = ?, modified = ?, finished = ?
-         WHERE id = ? AND status = ?",
-    )
-    .bind(instance_id)
-    .bind(status.as_str())
-    .bind(state_json)
-    .bind(modified)
-    .bind(finished)
-    .bind(id)
-    .bind(expected.as_str())
-    .execute(pool)
-    .await?;
-    Ok(result.rows_affected() == 1)
-}
-
 pub async fn dismiss(id: Uuid, app_state: &State) -> crate::Result<()> {
-    let id = id.to_string();
+    let key = id.to_string();
     let modified = Utc::now().timestamp();
-    sqlx::query!(
-        "
-		UPDATE install_jobs
-		SET dismissed = 1, modified = ?
-		WHERE id = ?
-		",
-        modified,
-        id,
-    )
-    .execute(&app_state.pool)
-    .await?;
 
-    Ok(())
+    let mut unit = atom(&app_state.data).await?;
+    if let Some(mut row) = InstallJobs::atom_get(&mut unit, &key).await? {
+        row.dismissed = true;
+        row.modified = modified;
+        InstallJobs::atom_set(&mut unit, &key, Some(&row)).await?;
+    }
+    unit.commit().await
 }
 
 pub async fn clear_finished(app_state: &State) -> crate::Result<u64> {
     let modified = Utc::now().timestamp();
-    let result = sqlx::query(
-        "UPDATE install_jobs
-         SET dismissed = 1, modified = ?
-         WHERE dismissed = 0
-           AND status IN ('succeeded', 'failed', 'interrupted', 'canceled')",
-    )
-    .bind(modified)
-    .execute(&app_state.pool)
-    .await?;
-    Ok(result.rows_affected())
+    let mut cleared = 0u64;
+
+    let mut unit = atom(&app_state.data).await?;
+    for status in [
+        InstallJobStatus::Succeeded,
+        InstallJobStatus::Failed,
+        InstallJobStatus::Interrupted,
+        InstallJobStatus::Canceled,
+    ] {
+        let scope = InstallJobScope::Status(status.as_str().to_string());
+        let finished = InstallJobs::atom_get_scoped(&mut unit, &scope).await?;
+        for (key, mut row) in finished {
+            if row.dismissed {
+                continue;
+            }
+            row.dismissed = true;
+            row.modified = modified;
+            InstallJobs::atom_set(&mut unit, &key, Some(&row)).await?;
+            cleared += 1;
+        }
+    }
+    unit.commit().await?;
+
+    Ok(cleared)
 }
 
 pub async fn mark_instance_deleted(
     instance_id: &str,
     app_state: &State,
 ) -> crate::Result<Vec<InstallJobRecord>> {
-    use sqlx::Row;
-
-    let rows = sqlx::query(
-        "
-		SELECT
-			id,
-			instance_id,
-			kind,
-			status,
-			state,
-			created,
-			modified,
-			finished,
-			dismissed
-		FROM install_jobs
-		WHERE instance_id = ? AND dismissed = 0
-		",
-    )
-    .bind(instance_id)
-    .fetch_all(&app_state.pool)
-    .await?;
-
     let mut updated = Vec::new();
-    for row in rows {
-        let mut record = row_to_record(InstallJobRow {
-            id: row.try_get("id")?,
-            instance_id: row.try_get("instance_id")?,
-            kind: row.try_get("kind")?,
-            status: row.try_get("status")?,
-            state: row.try_get("state")?,
-            created: row.try_get("created")?,
-            modified: row.try_get("modified")?,
-            finished: row.try_get("finished")?,
-            dismissed: row.try_get("dismissed")?,
-        })?;
+    let scope = InstallJobScope::Instance(instance_id.to_string());
+    for (key, row) in InstallJobs::get_scoped(&app_state.data, &scope).await? {
+        if row.dismissed {
+            continue;
+        }
+        let mut record = row_to_record(&key, row)?;
         if record.state.instance_deleted() {
             updated.push(record);
             continue;
@@ -687,12 +672,117 @@ pub async fn get_required(
     })
 }
 
-fn row_to_record(row: InstallJobRow) -> crate::Result<InstallJobRecord> {
+fn records(
+    rows: Vec<(String, StoredJob)>,
+) -> crate::Result<Vec<InstallJobRecord>> {
+    Ok(rows.into_iter().filter_map(|(id, row)| {
+        match row_to_record(&id, row) {
+            Ok(record) => Some(record),
+            Err(error) => { tracing::warn!(job_id = %id, %error, "Unsupported install job preserved and omitted from this build"); None }
+        }
+    }).collect())
+}
+
+async fn compare_and_swap_status(
+    unit: &mut Atom,
+    key: &str,
+    expected: InstallJobStatus,
+    status: InstallJobStatus,
+    mut instance_id: Option<String>,
+    state_json: &str,
+    modified: i64,
+    finished: Option<i64>,
+) -> crate::Result<bool> {
+    let stored = InstallJobs::atom_get(unit, &key.to_string()).await?;
+    let Some(mut row) = stored else {
+        return Ok(false);
+    };
+    if row.status.as_str() != expected.as_str() {
+        return Ok(false);
+    }
+    let mut state_json = state_json.to_string();
+    if expected == InstallJobStatus::Queued {
+        let durable: InstallJobState = serde_json::from_str(&row.state)?;
+        let mut incoming: InstallJobState = serde_json::from_str(&state_json)?;
+        if matches!(
+            incoming.target,
+            super::model::InstallTarget::NewInstance { instance_id: None }
+        ) && matches!(
+            durable.cleanup,
+            super::model::InstallCleanup::DeleteNewInstance {
+                instance_id: Some(_)
+            }
+        ) && !durable.instance_deleted()
+        {
+            // A cancel checkpoint may have read the queue before creation
+            // committed. It must not erase the atomically bound cleanup target.
+            incoming.target = durable.target;
+            incoming.cleanup = durable.cleanup;
+            incoming.display = durable.display;
+            instance_id = row.instance_id.clone();
+            state_json = serde_json::to_string(&incoming)?;
+        }
+    }
+    row.instance_id = instance_id;
+    row.status = status.as_str().to_string();
+    row.state = state_json;
+    row.modified = modified;
+    row.finished = finished;
+    write_job(unit, key, row).await?;
+    Ok(true)
+}
+
+/// Writes `row` back under `key`, dropping its instance reference when the
+/// database refuses it: the statement this replaced stored a job's instance
+/// only while that instance still existed.
+/// Writes the job, dropping the instance it names only when the table refused
+/// that reference: the instance may have been deleted while the install ran, and
+/// the job is still worth keeping without it.
+async fn write_job(
+    unit: &mut Atom,
+    key: &str,
+    mut row: StoredJob,
+) -> crate::Result<()> {
+    let key = key.to_string();
+    match InstallJobs::atom_set(unit, &key, Some(&row)).await {
+        Ok(()) => Ok(()),
+        Err(error)
+            if row.instance_id.is_some() && names_a_missing_row(&error) =>
+        {
+            row.instance_id = None;
+            InstallJobs::atom_set(unit, &key, Some(&row)).await
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn row_to_record(id: &str, row: StoredJob) -> crate::Result<InstallJobRecord> {
+    if InstallJobKind::from_stored_str(&row.kind).as_str() != row.kind
+        || InstallJobStatus::from_stored_str(&row.status).as_str() != row.status
+    {
+        return Err(crate::ErrorKind::InputError(format!(
+            "Install job {id} uses an unsupported persistent format"
+        ))
+        .into());
+    }
+    let payload: serde_json::Value = serde_json::from_str(&row.state)?;
+    if payload
+        .get("schema_version")
+        .and_then(serde_json::Value::as_u64)
+        != Some(1)
+        || payload
+            .get("_format")
+            .is_some_and(|format| format != "install-v1")
+    {
+        return Err(crate::ErrorKind::InputError(format!(
+            "Install job {id} uses an unsupported payload format"
+        ))
+        .into());
+    }
     Ok(InstallJobRecord {
-        id: Uuid::parse_str(&row.id).map_err(|err| {
+        id: Uuid::parse_str(id).map_err(|err| {
             crate::ErrorKind::InputError(format!(
-                "Invalid install job id {}: {err}",
-                row.id
+                "Invalid install job id {id}: {err}"
             ))
         })?,
         instance_id: row.instance_id,
@@ -702,7 +792,7 @@ fn row_to_record(row: InstallJobRow) -> crate::Result<InstallJobRecord> {
         created: timestamp(row.created),
         modified: timestamp(row.modified),
         finished: row.finished.and_then(optional_timestamp),
-        dismissed: row.dismissed != 0,
+        dismissed: row.dismissed,
     })
 }
 
@@ -730,459 +820,510 @@ fn optional_timestamp(value: i64) -> Option<DateTime<Utc>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::install::model::{ContentChangeIntent, InstallRequest};
+    use std::sync::Arc;
 
-    #[cfg(not(feature = "tauri"))]
-    async fn create_completion_test_instance(
-        label: &str,
-    ) -> (std::sync::Arc<State>, String) {
-        crate::event::EventState::init().await.unwrap();
-        let root = tempfile::tempdir().unwrap().keep();
-        let state = State::init_for_test(root.to_string_lossy().to_string())
-            .await
-            .unwrap();
-        let created = crate::api::instance::create(
-            format!("Install completion {label} {}", Uuid::new_v4()),
-            "1.20.1".to_string(),
-            crate::state::ModLoader::Vanilla,
-            None,
-            None,
-            crate::state::InstanceLink::Unmanaged,
-            None,
-            None,
-        )
-        .await
-        .unwrap();
-        crate::state::instances::commands::set_instance_install_stage(
-            &created.instance.id,
-            InstanceInstallStage::PackInstalling,
-            &state.pool,
-        )
-        .await
-        .unwrap();
-        (state, created.instance.id)
+    async fn fixture() -> (tempfile::TempDir, Arc<State>) {
+        fixture_with_connections(4).await
     }
 
-    #[cfg(not(feature = "tauri"))]
-    fn curseforge_content_request(
-        instance_id: &str,
-    ) -> super::super::model::InstallRequest {
-        super::super::model::InstallRequest::InstallCurseForgeContent {
-            request: crate::api::curseforge::CurseForgeInstallRequest {
-                instance_id: instance_id.to_string(),
-                project_id: 348_025,
-                file_id: 4_436_467,
-                project_type: "mod".to_string(),
-                ownership_kind: Default::default(),
-                manual_operation_kind: Default::default(),
-                game_version: None,
-                mod_loader_type: None,
-                world_name: None,
-                install_dependencies: false,
-                excluded_dependency_project_ids: Vec::new(),
-                force_dependency_project_ids: Vec::new(),
-                dependency_plan_id: None,
-                defer_persistence: false,
-                verification_tx: None,
-                pre_resolved_relative_path: None,
-                expected_file_name: None,
-            },
-            display_title: "CurseForge content".to_string(),
-            display_icon: None,
+    async fn fixture_with_connections(
+        connections: u32,
+    ) -> (tempfile::TempDir, Arc<State>) {
+        let temp = tempfile::tempdir().unwrap();
+        let directories = crate::state::DirectoryInfo {
+            settings_dir: temp.path().into(),
+            config_dir: temp.path().into(),
+            app_identifier: "store-test".into(),
+        };
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(connections)
+            .connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(temp.path().join("state.db"))
+                    .create_if_missing(true)
+                    .foreign_keys(true),
+            )
+            .await
+            .unwrap();
+        sqlx::migrate!().run(&pool).await.unwrap();
+        sqlx::query("INSERT INTO instances(id, path, install_stage, launcher_feature_version, name, created, modified) VALUES ('first', 'first', 'installed', '1', 'first', 1, 1)").execute(&pool).await.unwrap();
+        let state = crate::state::test_state(directories, pool).await.unwrap();
+        (temp, state)
+    }
+
+    #[tokio::test]
+    async fn deferred_recovery_leaves_new_and_republished_install_jobs_alone() {
+        use crate::state::store::recovery_documents::{
+            install, snapshot_records,
+        };
+
+        let (_temp, state) = fixture_with_connections(4).await;
+        install(&mut *state.pool.acquire().await.unwrap())
+            .await
+            .unwrap();
+        let job = InstallJobState::new(creation_request());
+        let interrupted = Uuid::new_v4();
+        let republished = Uuid::new_v4();
+        let new = Uuid::new_v4();
+        for id in [interrupted, republished] {
+            insert(id, &job, InstallJobStatus::Queued, &state)
+                .await
+                .unwrap();
+        }
+        let startup = snapshot_records(&state.pool, "install_jobs", None, None)
+            .await
+            .unwrap()
+            .unwrap();
+        insert(new, &job, InstallJobStatus::Queued, &state)
+            .await
+            .unwrap();
+        update_status(republished, InstallJobStatus::Running, &job, &state)
+            .await
+            .unwrap();
+
+        super::super::recovery::recover_published_jobs(&state, &startup, None)
+            .await
+            .unwrap();
+
+        for (id, status) in [
+            (interrupted, InstallJobStatus::Interrupted),
+            (republished, InstallJobStatus::Running),
+            (new, InstallJobStatus::Queued),
+        ] {
+            assert_eq!(get_required(id, &state).await.unwrap().status, status);
         }
     }
 
-    #[cfg(not(feature = "tauri"))]
-    async fn instance_install_stage(
-        instance_id: &str,
-        state: &State,
-    ) -> InstanceInstallStage {
-        crate::state::get_instance(instance_id, &state.pool)
+    #[tokio::test]
+    async fn active_job_listing_does_not_reserve_core_during_payload_reads() {
+        use crate::state::store::recovery_documents::{
+            install, snapshot_pause,
+        };
+        let (temp, state) = fixture_with_connections(1).await;
+        install(&mut *state.pool.acquire().await.unwrap())
             .await
-            .unwrap()
-            .unwrap()
-            .instance
-            .install_stage
-    }
-
-    #[cfg(not(feature = "tauri"))]
-    async fn insert_running_job(
-        state: &InstallJobState,
-        app_state: &State,
-    ) -> InstallJobRecord {
-        insert(Uuid::new_v4(), state, InstallJobStatus::Running, app_state)
-            .await
-            .unwrap()
-    }
-
-    #[cfg(not(feature = "tauri"))]
-    fn upgrade_completion_state(
-        source_instance_id: &str,
-        target_instance_id: &str,
-        mode: super::super::model::SharedUpgradeMode,
-    ) -> InstallJobState {
-        use super::super::model::{
-            InstallRequest, InstanceUpgradeCompatibilityWarning,
-            InstanceUpgradeDisplayNames, InstanceUpgradeExecution,
-            InstanceUpgradeResult,
+            .unwrap();
+        let id = Uuid::new_v4();
+        let stored = StoredJob {
+            instance_id: None,
+            kind: "create_instance".into(),
+            status: "queued".into(),
+            state: serde_json::to_string(&InstallJobState::new(
+                creation_request(),
+            ))
+            .unwrap(),
+            created: 1,
+            modified: 1,
+            finished: None,
+            dismissed: false,
         };
-        use crate::state::{
-            ContentProvider, InstanceUpgradeEnvironment,
-            InstanceUpgradeIssueCode, InstanceUpgradeSolution,
-            InstanceUpgradeSolutionKind, ModLoader, ShaderRuntime,
-        };
-
-        let source_environment = InstanceUpgradeEnvironment {
-            game_version: "1.21.8".to_string(),
-            mod_loader: ModLoader::Fabric,
-            mod_loader_version: Some("0.18.4".to_string()),
-            shader_runtime: ShaderRuntime::Iris,
-        };
-        let target_environment = InstanceUpgradeEnvironment {
-            game_version: "1.21.9".to_string(),
-            mod_loader: ModLoader::Fabric,
-            mod_loader_version: Some("0.18.5".to_string()),
-            shader_runtime: ShaderRuntime::Iris,
-        };
-        let solution = InstanceUpgradeSolution {
-            kind: InstanceUpgradeSolutionKind::Custom,
-            selections: Vec::new(),
-            dependency_changes: Vec::new(),
-            warnings: Vec::new(),
-        };
-        let execution = InstanceUpgradeExecution {
-            source_revision: 1,
-            source_files: Vec::new(),
-            source_environment: source_environment.clone(),
-            target_environment: target_environment.clone(),
-            items: Vec::new(),
-            solution: solution.clone(),
-            warnings: Vec::new(),
-            source_watch: None,
-        };
-        let mut state =
-            InstallJobState::new(InstallRequest::UpgradeUnmanagedInstance {
-                instance_id: source_instance_id.to_string(),
-                plan_id: "plan".to_string(),
-                execution,
-                create_full_backup: false,
-                shared_upgrade_mode: mode,
-                display_names: InstanceUpgradeDisplayNames::default(),
-            });
-        state.target = match mode {
-            super::super::model::SharedUpgradeMode::Direct => {
-                super::super::model::InstallTarget::ExistingInstance {
-                    instance_id: target_instance_id.to_string(),
-                }
-            }
-            super::super::model::SharedUpgradeMode::CopyAndUpgrade => {
-                super::super::model::InstallTarget::NewInstance {
-                    instance_id: Some(target_instance_id.to_string()),
-                }
-            }
-        };
-        state.upgrade_result = Some(InstanceUpgradeResult {
-            plan_id: "plan".to_string(),
-            source_instance_id: source_instance_id.to_string(),
-            target_instance_id: target_instance_id.to_string(),
-            backup_instance_id: None,
-            source_environment: Some(source_environment),
-            target_environment: Some(target_environment),
-            solution,
-            compatibility_warnings: Vec::new(),
-            compatibility_warning_details: (0..30)
-                .map(|index| InstanceUpgradeCompatibilityWarning {
-                    code: InstanceUpgradeIssueCode::KeepIncompatible,
-                    relative_path: Some(if index == 0 {
-                        "resourcepacks/foo.zip".to_string()
+        let path = temp.path().join("job.json");
+        let hash = crate::state::recovery::record::write(
+            &path,
+            "install_jobs",
+            &id.to_string(),
+            None,
+            1,
+            serde_json::to_value(stored).unwrap(),
+        )
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO operation_publications(kind,id,revision,object_path,sha256) VALUES('install_jobs',?,1,?,?)")
+            .bind(id.to_string()).bind(path.to_string_lossy().into_owned()).bind(hash).execute(&state.pool).await.unwrap();
+        for interrupted_only in [false, true] {
+            let reached = Arc::new(tokio::sync::Notify::new());
+            let resume = Arc::new(tokio::sync::Notify::new());
+            let reading = snapshot_pause::PAUSE.scope(
+                (reached.clone(), resume.clone()),
+                async {
+                    if interrupted_only {
+                        list_interrupted_candidates(&state).await.unwrap()
                     } else {
-                        format!("mods/preserved-{index}.jar")
-                    }),
-                    content_id: Some(format!("content-{index}")),
-                    provider: Some(ContentProvider::Modrinth),
-                    project_id: Some(format!("project-{index}")),
-                    conflicting_project_id: None,
-                })
-                .collect(),
-            external_changes: Vec::new(),
-            skipped_due_to_external_conflict: Vec::new(),
-        });
-        state
+                        list(false, &state).await.unwrap()
+                    }
+                },
+            );
+            let writer = async {
+                reached.notified().await;
+                let result = tokio::time::timeout(
+                    std::time::Duration::from_secs(2),
+                    async {
+                        let tx = state
+                            .pool
+                            .begin_with("BEGIN IMMEDIATE")
+                            .await
+                            .unwrap();
+                        tx.commit().await.unwrap();
+                    },
+                )
+                .await;
+                resume.notify_one();
+                result
+                    .expect("job listing must release core before payload IO");
+            };
+            let (jobs, ()) = tokio::join!(reading, writer);
+            assert_eq!(jobs.len(), 1);
+            assert_eq!(jobs[0].id, id);
+        }
     }
 
-    #[cfg(not(feature = "tauri"))]
-    #[tokio::test]
-    async fn curseforge_content_completion_preserves_incomplete_instance_stage()
-    {
-        let (state, instance_id) =
-            create_completion_test_instance("CurseForge content").await;
-        let job_state =
-            InstallJobState::new(curseforge_content_request(&instance_id));
-        let job = insert_running_job(&job_state, &state).await;
-
-        let completed = complete_running_job(job.id, &job_state, &state)
-            .await
-            .unwrap()
-            .unwrap();
-
-        assert_eq!(completed.status, InstallJobStatus::Succeeded);
-        assert_eq!(
-            instance_install_stage(&instance_id, &state).await,
-            InstanceInstallStage::PackInstalling
-        );
+    fn creation_request() -> super::super::model::InstallRequest {
+        super::super::model::InstallRequest::CreateInstance {
+            name: "Recoverable creation".into(),
+            game_version: "1.21.1".into(),
+            loader: crate::data::ModLoader::Vanilla,
+            loader_version: None,
+            adjuncts: Vec::new(),
+            icon_path: None,
+            link: crate::state::InstanceLink::Unmanaged,
+            game_dir_override: None,
+        }
     }
 
-    #[cfg(not(feature = "tauri"))]
     #[tokio::test]
-    async fn modrinth_content_completion_preserves_incomplete_instance_stage() {
-        let (state, instance_id) =
-            create_completion_test_instance("Modrinth content").await;
-        let job_state = InstallJobState::new(
-            super::super::model::InstallRequest::InstallContent {
-                instance_id: instance_id.clone(),
-                project_id: "project".to_string(),
-                version_id: Some("version".to_string()),
-                content_type: content_management::ContentType::Mod,
-                selected: Default::default(),
-                excluded_project_ids: Vec::new(),
-                display_title: "Modrinth content".to_string(),
-                display_icon: None,
-            },
-        );
-        let job = insert_running_job(&job_state, &state).await;
-
-        let completed = complete_running_job(job.id, &job_state, &state)
-            .await
-            .unwrap()
-            .unwrap();
-
-        assert_eq!(completed.status, InstallJobStatus::Succeeded);
-        assert_eq!(
-            instance_install_stage(&instance_id, &state).await,
-            InstanceInstallStage::PackInstalling
-        );
-    }
-
-    #[cfg(not(feature = "tauri"))]
-    #[tokio::test]
-    async fn lifecycle_completion_marks_instance_installed() {
-        let (state, instance_id) =
-            create_completion_test_instance("lifecycle owner").await;
-        let job_state = InstallJobState::new(
-            super::super::model::InstallRequest::InstallExistingInstance {
-                instance_id: instance_id.clone(),
-                force: false,
-            },
-        );
-        let job = insert_running_job(&job_state, &state).await;
-
-        let completed = complete_running_job(job.id, &job_state, &state)
-            .await
-            .unwrap()
-            .unwrap();
-
-        assert_eq!(completed.status, InstallJobStatus::Succeeded);
-        assert_eq!(
-            instance_install_stage(&instance_id, &state).await,
-            InstanceInstallStage::Installed
-        );
-    }
-
-    #[cfg(not(feature = "tauri"))]
-    #[tokio::test]
-    async fn direct_upgrade_completion_atomically_persists_target_notice() {
-        let (state, instance_id) =
-            create_completion_test_instance("direct upgrade notice").await;
-        let job_state = upgrade_completion_state(
-            &instance_id,
-            &instance_id,
-            super::super::model::SharedUpgradeMode::Direct,
-        );
-        let job = insert_running_job(&job_state, &state).await;
-
-        complete_running_job(job.id, &job_state, &state)
-            .await
-            .unwrap()
-            .unwrap();
-
-        let notice = crate::state::instances::commands::get_instance_post_upgrade_notice(
-            &instance_id,
-            &state.pool,
+    async fn completed_diagnostics_survive_capture_reset_and_history_reload() {
+        use crate::util::download::telemetry;
+        use crate::util::fetch::{DownloadRequest, ResourceClass};
+        let _lock = telemetry::TEST_LOCK.lock().await;
+        telemetry::set_enabled(false);
+        telemetry::set_enabled(true);
+        let (_temp, state) = fixture().await;
+        let id = Uuid::new_v4();
+        let job = InstallJobState::new(creation_request());
+        let reporter =
+            crate::install::InstallProgressReporter::new(id, job.clone());
+        let mut request = DownloadRequest::new(
+            "https://example.invalid/pack?token=secret",
+            ResourceClass::Modrinth,
         )
-        .await
-        .unwrap()
-        .unwrap();
-        assert_eq!(notice.instance_id, instance_id);
-        assert_eq!(notice.upgrade_job_id, job.id.to_string());
-        assert_eq!(notice.target_game_version, "1.21.9");
-        assert_eq!(notice.consecutive_clean_launches, 0);
-        assert_eq!(notice.warnings.len(), 30);
-        assert_eq!(
-            notice.warnings[0].relative_path.as_deref(),
-            Some("resourcepacks/foo.zip")
-        );
-    }
-
-    #[cfg(not(feature = "tauri"))]
-    #[tokio::test]
-    async fn copy_upgrade_completion_persists_notice_only_for_target() {
-        let (state, source_id) =
-            create_completion_test_instance("copy upgrade source").await;
-        let target = crate::api::instance::create(
-            format!("Copy upgrade target {}", Uuid::new_v4()),
-            "1.21.8".to_string(),
-            crate::state::ModLoader::Fabric,
-            Some("0.18.4".to_string()),
-            None,
-            crate::state::InstanceLink::Unmanaged,
-            None,
-            None,
+        .with_install_tracking(reporter, "pack.mrpack", "pack.mrpack");
+        let guard = telemetry::begin_file(
+            &mut request,
+            std::path::Path::new("pack.mrpack"),
         )
-        .await
         .unwrap();
-        let job_state = upgrade_completion_state(
-            &source_id,
-            &target.instance.id,
-            super::super::model::SharedUpgradeMode::CopyAndUpgrade,
-        );
-        let job = insert_running_job(&job_state, &state).await;
-
-        complete_running_job(job.id, &job_state, &state)
+        guard.finish(true);
+        insert(id, &job, InstallJobStatus::Running, &state)
             .await
-            .unwrap()
             .unwrap();
-
-        assert!(
-            crate::state::instances::commands::get_instance_post_upgrade_notice(
-                &source_id,
-                &state.pool,
-            )
+        update_status(id, InstallJobStatus::Succeeded, &job, &state)
             .await
-            .unwrap()
-            .is_none()
-        );
-        let target_notice =
-            crate::state::instances::commands::get_instance_post_upgrade_notice(
-                &target.instance.id,
-                &state.pool,
-            )
-            .await
-            .unwrap()
             .unwrap();
-        assert_eq!(target_notice.instance_id, target.instance.id);
-        assert_eq!(target_notice.upgrade_job_id, job.id.to_string());
-        assert_eq!(target_notice.target_game_version, "1.21.9");
-        assert_eq!(target_notice.warnings.len(), 30);
-    }
-
-    #[cfg(not(feature = "tauri"))]
-    #[tokio::test]
-    async fn waiting_lifecycle_job_survives_content_job_completion() {
-        let (state, instance_id) =
-            create_completion_test_instance("waiting lifecycle").await;
-        let mut waiting_state = InstallJobState::new(
-			super::super::model::InstallRequest::InstallPackToExistingInstance {
-				instance_id: instance_id.clone(),
-				location: crate::api::pack::install_from::CreatePackLocation::FromFile {
-					path: std::path::PathBuf::from("unused.mrpack"),
-				},
-				post_install_edit: None,
-			},
-		);
-        waiting_state.pause_reason = Some(
-            super::super::model::InstallPauseReason::MissingRequiredContent {
-                failed_files: 1,
-                paths: vec!["mods/manual.jar".to_string()],
-            },
-        );
-        let waiting_job = insert(
-            Uuid::new_v4(),
-            &waiting_state,
-            InstallJobStatus::WaitingForUser,
+        let saved = get_required(id, &state).await.unwrap();
+        let captured = saved.state.download_diagnostics.as_ref().unwrap();
+        assert_eq!(captured.files.len(), 1);
+        let file_id = captured.files[0].summary.id.clone();
+        assert!(!serde_json::to_string(captured).unwrap().contains("secret"));
+        telemetry::set_enabled(false);
+        let hidden = crate::install::job_download_diagnostics_with_state(
+            id,
+            Some(&file_id),
             &state,
         )
         .await
         .unwrap();
-        let content_state =
-            InstallJobState::new(curseforge_content_request(&instance_id));
-        let content_job = insert_running_job(&content_state, &state).await;
+        assert!(!hidden.enabled);
+        assert!(hidden.files.is_empty());
+        telemetry::set_enabled(true);
+        assert!(
+            telemetry::snapshot(Some(&id.to_string()), None)
+                .files
+                .is_empty()
+        );
+        let restored = crate::install::job_download_diagnostics_with_state(
+            id,
+            Some(&file_id),
+            &state,
+        )
+        .await
+        .unwrap();
+        assert_eq!(restored.files.len(), 1);
+        assert_eq!(restored.selected_file.unwrap().summary.status, "completed");
+        telemetry::set_enabled(false);
+        let legacy: InstallJobState =
+            serde_json::from_str(&serde_json::to_string(&job).unwrap())
+                .unwrap();
+        assert!(legacy.download_diagnostics.is_none());
+    }
 
-        let completed =
-            complete_running_job(content_job.id, &content_state, &state)
+    async fn create_initial_target(
+        state: &State,
+    ) -> crate::Result<crate::state::Instance> {
+        crate::state::create_instance(
+            crate::state::CreateInstance {
+                name: "Recoverable creation".into(),
+                path: None,
+                game_version: "1.21.1".into(),
+                loader: crate::data::ModLoader::Vanilla,
+                loader_version: None,
+                icon_path: None,
+                link: crate::state::InstanceLink::Unmanaged,
+                symlink_target: None,
+                game_dir_override: None,
+            },
+            state,
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn initialization_atomically_records_the_new_instance_for_recovery() {
+        let (_temp, state) = fixture().await;
+        let id = Uuid::new_v4();
+        let mut job =
+            super::super::model::InstallJobState::new(creation_request());
+        job.initialization_pending = true;
+        insert(id, &job, InstallJobStatus::Queued, &state)
+            .await
+            .unwrap();
+        let created = initializing_job(id, create_initial_target(&state))
+            .await
+            .unwrap();
+        let durable = get_required(id, &state).await.unwrap();
+        assert!(durable.state.initialization_pending);
+        assert_eq!(durable.instance_id.as_deref(), Some(created.id.as_str()));
+        assert!(matches!(durable.state.cleanup,
+            super::super::model::InstallCleanup::DeleteNewInstance { instance_id: Some(target) }
+                if target == created.id));
+        assert!(
+            list_interrupted_candidates(&state)
                 .await
                 .unwrap()
-                .unwrap();
-        let waiting = get_required(waiting_job.id, &state).await.unwrap();
-
-        assert_eq!(waiting.status, InstallJobStatus::WaitingForUser);
-        assert!(waiting.state.pause_reason.is_some());
-        assert_eq!(completed.status, InstallJobStatus::Succeeded);
-        assert_eq!(
-            instance_install_stage(&instance_id, &state).await,
-            InstanceInstallStage::PackInstalling
+                .iter()
+                .any(|job| job.id == id)
+        );
+        assert!(
+            state
+                .directories
+                .instances_dir()
+                .join(created.path)
+                .is_dir()
         );
     }
 
     #[tokio::test]
-    async fn only_one_waiting_job_resume_can_claim_the_status() {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
+    async fn initialization_cannot_publish_an_instance_after_job_cancellation()
+    {
+        let (_temp, state) = fixture().await;
+        let id = Uuid::new_v4();
+        let job = super::super::model::InstallJobState::new(creation_request());
+        insert(id, &job, InstallJobStatus::Canceling, &state)
             .await
             .unwrap();
-        sqlx::query("CREATE TABLE instances (id TEXT PRIMARY KEY)")
-            .execute(&pool)
+        assert!(
+            initializing_job(id, create_initial_target(&state))
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            crate::state::instances::adapters::sqlite::instance_rows::list_instances(&state.pool)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            get_required(id, &state)
+                .await
+                .unwrap()
+                .instance_id
+                .is_none()
+        );
+        assert!(
+            !state
+                .directories
+                .instances_dir()
+                .join("Recoverable creation")
+                .exists()
+        );
+    }
+
+    #[tokio::test]
+    async fn stale_queue_cancellation_preserves_the_initialization_target() {
+        let (_temp, state) = fixture().await;
+        let id = Uuid::new_v4();
+        let stale =
+            super::super::model::InstallJobState::new(creation_request());
+        insert(id, &stale, InstallJobStatus::Queued, &state)
             .await
             .unwrap();
-        sqlx::query(
-            "CREATE TABLE install_jobs (
-                id TEXT PRIMARY KEY,
-                instance_id TEXT,
-                status TEXT NOT NULL,
-                state TEXT NOT NULL,
-                modified INTEGER NOT NULL,
-                finished INTEGER
-            )",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-        sqlx::query(
-            "INSERT INTO install_jobs
-             (id, status, state, modified) VALUES ('job', 'waiting_for_user', '{}', 0)",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-
-        let first = compare_and_swap_status(
-            &pool,
-            "job",
-            InstallJobStatus::WaitingForUser,
+        let created = initializing_job(id, create_initial_target(&state))
+            .await
+            .unwrap();
+        let canceled = update_status_if(
+            id,
             InstallJobStatus::Queued,
-            None,
-            "{}",
-            1,
-            None,
-        );
-        let second = compare_and_swap_status(
-            &pool,
-            "job",
-            InstallJobStatus::WaitingForUser,
-            InstallJobStatus::Queued,
-            None,
-            "{}",
-            1,
-            None,
-        );
-        let (first, second) = tokio::join!(first, second);
-
-        assert_ne!(first.unwrap(), second.unwrap());
-        let status: String = sqlx::query_scalar(
-            "SELECT status FROM install_jobs WHERE id = 'job'",
+            InstallJobStatus::Canceling,
+            &stale,
+            &state,
         )
-        .fetch_one(&pool)
         .await
+        .unwrap()
         .unwrap();
-        assert_eq!(status, "queued");
+        assert_eq!(canceled.instance_id.as_deref(), Some(created.id.as_str()));
+        assert!(matches!(canceled.state.cleanup,
+            super::super::model::InstallCleanup::DeleteNewInstance { instance_id: Some(target) }
+                if target == created.id));
+    }
+
+    #[tokio::test]
+    async fn failed_initialization_binding_rolls_back_the_instance_transaction()
+    {
+        let (_temp, state) = fixture().await;
+        let id = Uuid::new_v4();
+        let job = super::super::model::InstallJobState::new(creation_request());
+        insert(id, &job, InstallJobStatus::Queued, &state)
+            .await
+            .unwrap();
+        sqlx::raw_sql("CREATE TRIGGER reject_initial_target BEFORE UPDATE OF instance_id ON install_jobs WHEN NEW.instance_id IS NOT NULL BEGIN SELECT RAISE(ABORT, 'injected initialization binding failure'); END;")
+            .execute(&state.pool).await.unwrap();
+        assert!(
+            initializing_job(id, create_initial_target(&state))
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            crate::state::instances::adapters::sqlite::instance_rows::list_instances(&state.pool)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            get_required(id, &state)
+                .await
+                .unwrap()
+                .instance_id
+                .is_none()
+        );
+        assert!(
+            !state
+                .directories
+                .instances_dir()
+                .join("Recoverable creation")
+                .exists()
+        );
+    }
+
+    #[tokio::test]
+    async fn dropped_initialization_future_keeps_its_durable_cleanup_target() {
+        let (_temp, state) = fixture().await;
+        let id = Uuid::new_v4();
+        let job = super::super::model::InstallJobState::new(creation_request());
+        insert(id, &job, InstallJobStatus::Queued, &state)
+            .await
+            .unwrap();
+        let (ready, received) = tokio::sync::oneshot::channel();
+        let worker_state = state.clone();
+        let worker = tokio::spawn(initializing_job(id, async move {
+            let created = create_initial_target(&worker_state).await.unwrap();
+            ready.send(created.id).unwrap();
+            std::future::pending::<()>().await;
+        }));
+        let instance_id = received.await.unwrap();
+        worker.abort();
+        assert!(worker.await.unwrap_err().is_cancelled());
+        let durable = get_required(id, &state).await.unwrap();
+        assert_eq!(durable.instance_id.as_deref(), Some(instance_id.as_str()));
+        assert!(
+            list_interrupted_candidates(&state)
+                .await
+                .unwrap()
+                .iter()
+                .any(|job| job.id == id)
+        );
+    }
+
+    #[tokio::test]
+    async fn store_write_entry_times_out_and_reports() {
+        let (_temp, app_state) = fixture().await;
+        app_state.set_install_db_permit_timeout_for_test(
+            std::time::Duration::from_millis(20),
+        );
+        let id = Uuid::new_v4();
+        let job = InstallJobState::new(InstallRequest::ChangeContent {
+            instance_id: "first".into(),
+            intent: ContentChangeIntent::UpdateOne {
+                content_id: "mod".into(),
+                target_release_id: Some("version".into()),
+            },
+            display_title: "Change content".into(),
+            display_icon: None,
+        });
+        let before = insert(id, &job, InstallJobStatus::Running, &app_state)
+            .await
+            .unwrap();
+        // A state that differs from the stored one, so a write that slipped
+        // through would show in the comparison below.
+        let mut changed = job.clone();
+        changed.retry_from_checkpoint = !job.retry_from_checkpoint;
+        changed.record_event(crate::install::InstallJobEventKind::JobStarted);
+        assert_ne!(
+            serde_json::to_value(&changed).unwrap(),
+            serde_json::to_value(&before.state).unwrap()
+        );
+
+        let writer = app_state.install_db_semaphore.acquire().await.unwrap();
+        let (state, checkpoint, status, swap) = tokio::join!(
+            update_state(id, &changed, &app_state),
+            checkpoint_running_state(id, &changed, &app_state),
+            update_status(id, InstallJobStatus::Failed, &changed, &app_state),
+            update_status_if(
+                id,
+                InstallJobStatus::Running,
+                InstallJobStatus::Succeeded,
+                &changed,
+                &app_state,
+            ),
+        );
+        let timed_out = |error: crate::Error| {
+            error
+                .to_string()
+                .contains("Timed out waiting for the install database writer")
+        };
+        assert!(timed_out(state.unwrap_err()));
+        assert!(timed_out(checkpoint.unwrap_err()));
+        assert!(timed_out(status.unwrap_err()));
+        assert!(timed_out(swap.unwrap_err()));
+        drop(writer);
+
+        let after = get_required(id, &app_state).await.unwrap();
+        assert_eq!(after.status, before.status, "no entry wrote its status");
+        assert_eq!(
+            after.finished, before.finished,
+            "no entry finished the job"
+        );
+        assert_eq!(
+            serde_json::to_value(&after.state).unwrap(),
+            serde_json::to_value(&before.state).unwrap(),
+            "no entry wrote its state"
+        );
+        assert_eq!(after.modified, before.modified, "no entry touched the row");
+        app_state.pool.close().await;
+    }
+}
+
+#[cfg(test)]
+mod opaque_record_tests {
+    use super::*;
+
+    #[test]
+    fn unknown_install_rows_are_omitted_without_failing_the_collection() {
+        let row = StoredJob {
+            instance_id: Some("instance".into()),
+            kind: "future-install".into(),
+            status: "running".into(),
+            state: "{}".into(),
+            created: 0,
+            modified: 0,
+            finished: None,
+            dismissed: false,
+        };
+        assert!(
+            records(vec![(Uuid::new_v4().to_string(), row)])
+                .unwrap()
+                .is_empty()
+        );
     }
 }

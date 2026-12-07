@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup lang="ts">
 import { PlusIcon, TrashIcon } from '@modrinth/assets'
 import { defineMessages, StyledInput, useVIntl, useVirtualScroll } from '@modrinth/ui'
@@ -5,8 +8,8 @@ import Fuse from 'fuse.js'
 import { computed, ref } from 'vue'
 
 import { getSlotDisplay, type SlotDisplay } from '@/lab/recipe-generator/display'
-import type { TextureAtlas } from '@/lab/recipe-generator/resources'
 import type { CustomTag, RecipeSlotContext, SlotValue } from '@/lab/recipe-generator/types'
+import type { TextureAtlas } from '@/lab/shared/minecraft/resources'
 
 import RecipeItemIcon from './RecipeItemIcon.vue'
 import RecipeSlotDragLayer from './RecipeSlotDragLayer.vue'
@@ -35,7 +38,7 @@ let lastPickAt = 0
 const draggingTagUid = ref('')
 let suppressClicksUntil = 0
 
-const RECIPE_SLOT_MIME_TYPE = 'application/x-wisp-recipe-slot'
+const RECIPE_SLOT_MIME_TYPE = 'application/x-axolotl-recipe-slot'
 const isTauriRuntime = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
 const TAG_ROW_HEIGHT = 44.8
 
@@ -93,8 +96,9 @@ const {
     bufferSize: 8,
 })
 
-function vanillaDisplay(tagId: string) {
-    return getSlotDisplay({ kind: 'vanilla_tag', id: tagId }, props.ctx)
+function vanillaDisplay(tagId: string): SlotDisplay {
+    // `getSlotDisplay` only returns null for undefined values; the tag value is always defined here.
+    return getSlotDisplay({ kind: 'vanilla_tag', id: tagId }, props.ctx)!
 }
 
 function pickTag(value: SlotValue) {
@@ -150,7 +154,8 @@ function startPointerDrag(
 }
 
 function customTagDisplay(tag: CustomTag): SlotDisplay {
-    return getSlotDisplay({ kind: 'custom_tag', uid: tag.uid }, props.ctx)
+    // `getSlotDisplay` only returns null for undefined values; the tag value is always defined here.
+    return getSlotDisplay({ kind: 'custom_tag', uid: tag.uid }, props.ctx)!
 }
 
 function addCustomTag() {
@@ -235,10 +240,10 @@ function draftText(tag: CustomTag) {
                             <button
                                 v-for="item in visibleVanillaRows"
                                 :key="item"
+                                v-tooltip="formatMessage(messages.useTag)"
                                 type="button"
                                 :draggable="!isTauriRuntime"
                                 class="recipe-tag-row"
-                                :title="formatMessage(messages.useTag)"
                                 :aria-label="`${formatMessage(messages.useTag)}: ${item}`"
                                 :style="{ touchAction: isTauriRuntime ? 'none' : undefined }"
                                 @click="pickFromClick($event, { kind: 'vanilla_tag', id: item })"
@@ -303,19 +308,19 @@ function draftText(tag: CustomTag) {
                                 "
                             />
                             <button
+                                v-tooltip="formatMessage(messages.deleteTag)"
                                 type="button"
                                 class="recipe-delete-button"
-                                :title="formatMessage(messages.deleteTag)"
                                 :aria-label="formatMessage(messages.deleteTag)"
                                 @click="emit('deleteCustomTag', tag.uid)"
                             >
                                 <TrashIcon />
                             </button>
                             <button
+                                v-tooltip="formatMessage(messages.useTag)"
                                 type="button"
                                 class="recipe-add-button"
                                 :draggable="!isTauriRuntime"
-                                :title="formatMessage(messages.useTag)"
                                 :aria-label="formatMessage(messages.useTag)"
                                 :style="{ touchAction: isTauriRuntime ? 'none' : undefined }"
                                 @click="pickFromClick($event, { kind: 'custom_tag', uid: tag.uid })"

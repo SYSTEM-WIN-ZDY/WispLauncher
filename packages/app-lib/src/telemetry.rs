@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -6,16 +9,14 @@ use std::time::Duration;
 use chrono::{SecondsFormat, Utc};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::Row;
 use uuid::Uuid;
 
 use crate::State;
+use crate::state::Settings;
+use crate::state::telemetry_state::TelemetryState;
 
 const ENDPOINT: &str = "https://telemetry.axlmc.org/v1/batch";
-const MAX_OUTBOX_EVENTS: i64 = 100;
-const MAX_OUTBOX_BYTES: i64 = 2 * 1024 * 1024;
-const MAX_EVENT_AGE_SECONDS: i64 = 7 * 24 * 60 * 60;
-const MAX_BATCH_EVENTS: i64 = 10;
+const MAX_BATCH_EVENTS: usize = 10;
 const MAX_BATCH_BYTES: usize = 60 * 1024;
 
 static STARTED: AtomicBool = AtomicBool::new(false);
@@ -28,7 +29,7 @@ pub(crate) fn start(state: Arc<State>) {
 
     let (wake_tx, mut wake_rx) = tokio::sync::mpsc::channel(1);
     let _ = WAKE_TX.set(wake_tx);
-    let task = tokio::spawn({
+    state.spawn_background({
         let state = Arc::clone(&state);
         async move {
             loop {
@@ -53,17 +54,13 @@ pub(crate) fn start(state: Arc<State>) {
             }
         }
     });
-    state.background_tasks.lock().push(task);
 }
 
 pub async fn set_enabled(state: &State, enabled: bool) -> crate::Result<()> {
-    let _database_permit = state.acquire_install_db_permit().await?;
-    sqlx::query("DELETE FROM telemetry_outbox")
-        .execute(&state.pool)
-        .await?;
-
+    let telemetry = TelemetryState::new(&state.persistence);
+    telemetry.clear().await?;
     if enabled {
-        ensure_identity(&state.pool).await?;
+        ensure_identity(state).await?;
         enqueue_heartbeat(state).await?;
         wake();
     }
@@ -78,98 +75,44 @@ async fn run_cycle(
     state: &State,
     client: &reqwest::Client,
 ) -> crate::Result<()> {
-    if !is_enabled(state).await? {
-        let _database_permit = state.acquire_install_db_permit().await?;
-        sqlx::query("DELETE FROM telemetry_outbox")
-            .execute(&state.pool)
-            .await?;
-        return Ok(());
+    reconcile(state).await?;
+    if is_enabled(state).await? {
+        upload_next_batch(state, client).await?;
     }
-
-    {
-        let _database_permit = state.acquire_install_db_permit().await?;
-        ensure_identity(&state.pool).await?;
-        // Error events were supported by older clients. Drop any that remain
-        // in the local queue before selecting uploadable events.
-        sqlx::query(
-            "DELETE FROM telemetry_outbox WHERE event_type <> 'heartbeat'",
-        )
-        .execute(&state.pool)
-        .await?;
-        enqueue_heartbeat(state).await?;
-        cleanup_outbox(state).await?;
-    }
-    upload_next_batch(state, client).await?;
     Ok(())
 }
 
-async fn is_enabled(state: &State) -> crate::Result<bool> {
-    let row = sqlx::query(
-		"SELECT telemetry, telemetry_consent_version FROM settings WHERE id = 0",
-	)
-	.fetch_one(&state.pool)
-	.await?;
-    Ok(row.get::<i64, _>("telemetry") == 1
-        && row.get::<i64, _>("telemetry_consent_version") > 0)
+/// Identity, heartbeat day and queue updates each publish one file transaction.
+/// No install database permit is involved in optional telemetry maintenance.
+pub(crate) async fn reconcile(state: &State) -> crate::Result<()> {
+    let telemetry = TelemetryState::new(&state.persistence);
+    if !is_enabled(state).await? {
+        return telemetry.clear().await;
+    }
+    ensure_identity(state).await?;
+    telemetry.clean().await?;
+    enqueue_heartbeat(state).await
 }
 
-async fn ensure_identity(pool: &sqlx::SqlitePool) -> crate::Result<String> {
-    if let Some(row) = sqlx::query(
-        "SELECT installation_id FROM telemetry_identity WHERE id = 0",
-    )
-    .fetch_optional(pool)
-    .await?
-    {
-        return Ok(row.get("installation_id"));
-    }
+async fn is_enabled(state: &State) -> crate::Result<bool> {
+    let settings = Settings::get(&state.data).await?;
+    Ok(settings.telemetry && settings.telemetry_consent_version > 0)
+}
 
-    let installation_id = Uuid::new_v4().to_string();
-    sqlx::query(
-		"INSERT OR IGNORE INTO telemetry_identity (id, installation_id) VALUES (0, ?)",
-	)
-	.bind(&installation_id)
-	.execute(pool)
-	.await?;
-    let row = sqlx::query(
-        "SELECT installation_id FROM telemetry_identity WHERE id = 0",
-    )
-    .fetch_one(pool)
-    .await?;
-    Ok(row.get("installation_id"))
+async fn ensure_identity(state: &State) -> crate::Result<String> {
+    TelemetryState::new(&state.persistence)
+        .ensure_identity()
+        .await
 }
 
 async fn enqueue_heartbeat(state: &State) -> crate::Result<()> {
     let day = Utc::now().format("%Y-%m-%d").to_string();
-    let row = sqlx::query(
-        "SELECT last_heartbeat_day FROM telemetry_identity WHERE id = 0",
-    )
-    .fetch_one(&state.pool)
-    .await?;
-    if row
-        .get::<Option<String>, _>("last_heartbeat_day")
-        .as_deref()
-        == Some(&day)
-    {
-        return Ok(());
-    }
-
-    let event_id = Uuid::new_v4().to_string();
-    let occurred_at = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
-    let payload = heartbeat_payload(&event_id, &occurred_at, &day);
-    insert_outbox_event(
-        state,
-        &event_id,
-        &format!("heartbeat:{day}"),
-        &payload,
-    )
-    .await?;
-    sqlx::query(
-        "UPDATE telemetry_identity SET last_heartbeat_day = ? WHERE id = 0",
-    )
-    .bind(day)
-    .execute(&state.pool)
-    .await?;
-    Ok(())
+    let id = Uuid::new_v4().to_string();
+    let occurred = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+    let payload = heartbeat_payload(&id, &occurred, &day);
+    TelemetryState::new(&state.persistence)
+        .heartbeat(day, id, payload)
+        .await
 }
 
 fn heartbeat_payload(event_id: &str, occurred_at: &str, day: &str) -> Value {
@@ -181,101 +124,37 @@ fn heartbeat_payload(event_id: &str, occurred_at: &str, day: &str) -> Value {
     })
 }
 
-async fn insert_outbox_event(
-    state: &State,
-    event_id: &str,
-    dedupe_key: &str,
-    payload: &Value,
-) -> crate::Result<()> {
-    let payload = serde_json::to_string(payload)?;
-    let now = Utc::now().timestamp();
-    sqlx::query(
-        r#"
-		INSERT INTO telemetry_outbox (
-			event_id, event_type, payload, created_at, next_attempt_at,
-			size_bytes, dedupe_key
-		) VALUES (?, 'heartbeat', jsonb(?), ?, ?, ?, ?)
-		ON CONFLICT(dedupe_key) DO NOTHING
-		"#,
-    )
-    .bind(event_id)
-    .bind(&payload)
-    .bind(now)
-    .bind(now)
-    .bind(payload.len() as i64)
-    .bind(dedupe_key)
-    .execute(&state.pool)
-    .await?;
-    cleanup_outbox(state).await
-}
-
-async fn cleanup_outbox(state: &State) -> crate::Result<()> {
-    let oldest = Utc::now().timestamp() - MAX_EVENT_AGE_SECONDS;
-    sqlx::query("DELETE FROM telemetry_outbox WHERE created_at < ?")
-        .bind(oldest)
-        .execute(&state.pool)
-        .await?;
-    sqlx::query(
-		"DELETE FROM telemetry_outbox WHERE event_id IN (SELECT event_id FROM telemetry_outbox ORDER BY created_at DESC LIMIT -1 OFFSET ?)",
-	)
-	.bind(MAX_OUTBOX_EVENTS)
-	.execute(&state.pool)
-	.await?;
-    sqlx::query(
-		r#"
-		DELETE FROM telemetry_outbox
-		WHERE event_id IN (
-			SELECT event_id FROM (
-				SELECT event_id,
-					SUM(size_bytes) OVER (ORDER BY created_at DESC, event_id DESC) AS running_bytes
-				FROM telemetry_outbox
-			)
-			WHERE running_bytes > ?
-		)
-		"#,
-	)
-	.bind(MAX_OUTBOX_BYTES)
-	.execute(&state.pool)
-	.await?;
-    Ok(())
-}
-
 async fn upload_next_batch(
     state: &State,
     client: &reqwest::Client,
 ) -> crate::Result<()> {
-    let now = Utc::now().timestamp();
-    let rows = sqlx::query(
-		"SELECT event_id, json(payload) AS payload FROM telemetry_outbox WHERE event_type = 'heartbeat' AND next_attempt_at <= ? ORDER BY created_at LIMIT ?",
-	)
-	.bind(now)
-	.bind(MAX_BATCH_EVENTS)
-	.fetch_all(&state.pool)
-	.await?;
-    if rows.is_empty() {
+    let telemetry = TelemetryState::new(&state.persistence);
+    let queued = telemetry.due().await?;
+    if queued.is_empty() {
         return Ok(());
     }
 
     let mut events = Vec::new();
     let mut event_ids = Vec::new();
+    let mut sent = Vec::new();
     let mut approximate_size = 0;
-    for row in rows {
-        let payload: String = row.get("payload");
-        if approximate_size + payload.len() > MAX_BATCH_BYTES
+    for (event_id, record) in queued.into_iter().take(MAX_BATCH_EVENTS) {
+        if approximate_size + record.payload.len() > MAX_BATCH_BYTES
             && !events.is_empty()
         {
             break;
         }
-        let event: Value = serde_json::from_str(&payload)?;
-        approximate_size += payload.len();
+        let event: Value = serde_json::from_str(&record.payload)?;
+        approximate_size += record.payload.len();
         events.push(event);
-        event_ids.push(row.get::<String, _>("event_id"));
+        event_ids.push(event_id.clone());
+        sent.push((event_id, record));
     }
 
-    let installation_id = {
-        let _database_permit = state.acquire_install_db_permit().await?;
-        ensure_identity(&state.pool).await?
-    };
+    let installation_id = ensure_identity(state).await?;
+    if !is_enabled(state).await? {
+        return Ok(());
+    }
     let batch_id = stable_batch_id(&event_ids);
     let body = json!({
         "schema_version": 1,
@@ -294,61 +173,15 @@ async fn upload_next_batch(
     let response = client.post(endpoint).json(&body).send().await;
     match response {
         Ok(response) if response.status().is_success() => {
-            delete_events(state, &event_ids).await?;
+            telemetry.acknowledge(sent, false).await?;
         }
         Ok(response)
             if response.status().is_client_error()
                 && response.status().as_u16() != 429 =>
         {
-            delete_events(state, &event_ids).await?;
+            telemetry.acknowledge(sent, false).await?;
         }
-        _ => schedule_retry(state, &event_ids).await?,
-    }
-    Ok(())
-}
-
-async fn delete_events(
-    state: &State,
-    event_ids: &[String],
-) -> crate::Result<()> {
-    let _database_permit = state.acquire_install_db_permit().await?;
-    for event_id in event_ids {
-        sqlx::query("DELETE FROM telemetry_outbox WHERE event_id = ?")
-            .bind(event_id)
-            .execute(&state.pool)
-            .await?;
-    }
-    Ok(())
-}
-
-async fn schedule_retry(
-    state: &State,
-    event_ids: &[String],
-) -> crate::Result<()> {
-    let _database_permit = state.acquire_install_db_permit().await?;
-    for event_id in event_ids {
-        let row = sqlx::query(
-            "SELECT attempts FROM telemetry_outbox WHERE event_id = ?",
-        )
-        .bind(event_id)
-        .fetch_optional(&state.pool)
-        .await?;
-        let Some(row) = row else { continue };
-        let attempts = row.get::<i64, _>("attempts") + 1;
-        let delay = match attempts {
-            1 => 60,
-            2 => 5 * 60,
-            3 => 30 * 60,
-            _ => 6 * 60 * 60,
-        };
-        sqlx::query(
-			"UPDATE telemetry_outbox SET attempts = ?, next_attempt_at = ? WHERE event_id = ?",
-		)
-		.bind(attempts)
-		.bind(Utc::now().timestamp() + delay)
-		.bind(event_id)
-		.execute(&state.pool)
-		.await?;
+        _ => telemetry.acknowledge(sent, true).await?,
     }
     Ok(())
 }
@@ -405,5 +238,82 @@ mod tests {
         assert_eq!(payload.as_object().unwrap().len(), 4);
         assert!(payload.get("download_stats").is_none());
         assert_eq!(payload["type"], "heartbeat");
+    }
+}
+
+#[cfg(test)]
+mod reconcile_tests {
+    use super::*;
+
+    async fn fixture(enabled: bool) -> (tempfile::TempDir, Arc<State>) {
+        let temp = tempfile::tempdir().unwrap();
+        let directories = crate::state::DirectoryInfo {
+            settings_dir: temp.path().into(),
+            config_dir: temp.path().into(),
+            app_identifier: "telemetry-test".into(),
+        };
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(2)
+            .connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(temp.path().join("state.db"))
+                    .create_if_missing(true)
+                    .foreign_keys(true),
+            )
+            .await
+            .unwrap();
+        sqlx::migrate!().run(&pool).await.unwrap();
+        sqlx::query(
+            "UPDATE settings SET telemetry = ?, telemetry_consent_version = ?",
+        )
+        .bind(enabled)
+        .bind(i64::from(enabled))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let state = crate::state::test_state(directories, pool).await.unwrap();
+        (temp, state)
+    }
+
+    async fn heartbeats(state: &State) -> i64 {
+        TelemetryState::new(&state.persistence)
+            .due()
+            .await
+            .unwrap()
+            .len() as i64
+    }
+
+    #[tokio::test]
+    async fn an_interrupted_cycle_converges_and_repeats_harmlessly() {
+        let (_temp, state) = fixture(true).await;
+        // A session that stopped after creating its identity, before today's
+        // heartbeat was queued.
+        ensure_identity(&state).await.unwrap();
+        assert_eq!(heartbeats(&state).await, 0);
+
+        reconcile(&state).await.unwrap();
+        assert_eq!(heartbeats(&state).await, 1, "the heartbeat is queued");
+        reconcile(&state).await.unwrap();
+        assert_eq!(heartbeats(&state).await, 1, "and only once");
+        state.pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn disabled_telemetry_leaves_an_empty_outbox() {
+        let (_temp, state) = fixture(true).await;
+        reconcile(&state).await.unwrap();
+        assert_eq!(heartbeats(&state).await, 1);
+        sqlx::query("UPDATE settings SET telemetry = 0")
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        reconcile(&state).await.unwrap();
+        let left = TelemetryState::new(&state.persistence)
+            .due()
+            .await
+            .unwrap()
+            .len();
+        assert_eq!(left, 0);
+        state.pool.close().await;
     }
 }

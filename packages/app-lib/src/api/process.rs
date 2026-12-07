@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 //! Theseus process management interface
 
 use crate::state::ProcessMetadata;
@@ -8,7 +12,7 @@ pub use crate::{
 use uuid::Uuid;
 
 // Gets each running stored process in the state
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn get_all() -> crate::Result<Vec<ProcessMetadata>> {
     let state = State::get().await?;
     let processes = state.process_manager.get_all();
@@ -31,25 +35,15 @@ async fn resolve_instance_id_with_state(
     instance: &str,
     state: &State,
 ) -> crate::Result<Option<String>> {
-    sqlx::query_scalar!(
-        "
-		SELECT id
-		FROM instances
-		WHERE id = ? OR path = ?
-		ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END
-		LIMIT 1
-		",
+    crate::state::instances::adapters::sqlite::instance_rows::find_id_by_id_or_path(
         instance,
-        instance,
-        instance,
+        &state.pool,
     )
-    .fetch_optional(&state.pool)
     .await
-    .map_err(Into::into)
 }
 
 // Gets the UUID of each stored process in the state by instance id
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn get_by_instance_id(
     instance_id: &str,
 ) -> crate::Result<Vec<ProcessMetadata>> {
@@ -64,7 +58,7 @@ pub async fn get_by_instance_id(
 }
 
 // Kill a child process stored in the state by UUID, as a string
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn kill(uuid: Uuid) -> crate::Result<()> {
     let state = State::get().await?;
     state.process_manager.kill(uuid).await?;
@@ -73,7 +67,7 @@ pub async fn kill(uuid: Uuid) -> crate::Result<()> {
 }
 
 // Wait for a child process stored in the state by UUID
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn wait_for(uuid: Uuid) -> crate::Result<()> {
     let state = State::get().await?;
     state.process_manager.wait_for(uuid).await?;

@@ -1,8 +1,14 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 use serde::{Deserialize, Serialize};
-use sqlx::Row;
 use std::collections::HashMap;
 
 use super::*;
+use crate::event::emit::emit_favorite_groups_changed;
+use crate::state::instances::adapters::sqlite::resource_rows::project_key;
+use crate::state::resources::ResourceStore;
+use crate::state::user_state::favorites as documents;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -37,8 +43,14 @@ fn type_key(value: ResourceType) -> ResourceResult<&'static str> {
         )),
     }
 }
-fn db(error: sqlx::Error) -> ResourceError {
-    ResourceError::Database(error.to_string())
+/// The key favorite groups are stored under. Kept separate from
+/// document tuple keys so the existing grouping file keeps its key format.
+fn favorite_group_key(project: &SourceProjectRef) -> String {
+    format!(
+        "{}:{}",
+        project.source.as_str(),
+        project.project_id.as_str()
+    )
 }
 
 pub async fn list() -> ResourceResult<Vec<ResourceFavorite>> {
@@ -53,19 +65,26 @@ pub async fn add(
     let state = crate::State::get().await?;
     let service = state.resources().await?;
     if let Some(locator) = locator {
-        let document = service
-            .project_document(
-                &project,
-                Some(locator),
-                &tokio_util::sync::CancellationToken::new(),
-            )
-            .await?;
-        let store = service.store().ok_or_else(|| {
-            ResourceError::Database("resource store unavailable".into())
-        })?;
-        store.ensure_project(&project, &[content_type]).await?;
-        if let Some(alias) = document.metadata.slug {
-            store.add_alias(&project, &alias).await?;
+        let enrichment = async {
+            let document = service
+                .project_document(
+                    &project,
+                    Some(locator),
+                    &tokio_util::sync::CancellationToken::new(),
+                )
+                .await?;
+            let store = service.store().ok_or_else(|| {
+                ResourceError::Database("resource store unavailable".into())
+            })?;
+            store.ensure_project(&project, &[content_type]).await?;
+            if let Some(alias) = document.metadata.slug {
+                store.add_alias(&project, &alias).await?;
+            }
+            Ok::<(), ResourceError>(())
+        }
+        .await;
+        if let Err(error) = enrichment {
+            tracing::warn!(%error,"Favorite locator enrichment unavailable; saving the selected project");
         }
     }
     service
@@ -81,107 +100,162 @@ pub async fn remove(project: &SourceProjectRef) -> ResourceResult<()> {
         .await
 }
 
+/// Removes exactly the favorite a caller names, leaving the other projects of
+/// the same resource favorited.
+pub(crate) async fn remove_project(
+    pool: &sqlx::SqlitePool,
+    project: &SourceProjectRef,
+) -> ResourceResult<()> {
+    #[cfg(test)]
+    prepare_fixture(pool).await;
+    documents::remove(
+        &crate::state::store::persistence_for_pool(pool),
+        vec![(
+            project.source.as_str().to_owned(),
+            project.project_id.as_str().to_owned(),
+        )],
+    )
+    .await?;
+    let group_key = favorite_group_key(project);
+    crate::state::favorite_groups::forget(&group_key)?;
+    emit_favorite_groups_changed(std::slice::from_ref(&group_key)).await?;
+    Ok(())
+}
+
+/// One saved favorite row, exactly as the user saved it: the provider/project
+/// pair, its content type, when it was first saved, and the resource its
+/// project maps to (if the identity graph knows it).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SavedFavorite {
+    pub project: SourceProjectRef,
+    pub content_type: ResourceType,
+    pub saved_at: i64,
+    pub resource_id: Option<ResourceId>,
+}
+
+pub(crate) async fn saved(
+    pool: &sqlx::SqlitePool,
+) -> ResourceResult<Vec<SavedFavorite>> {
+    #[cfg(test)]
+    prepare_fixture(pool).await;
+    let rows = documents::all(&crate::state::store::persistence_for_pool(pool))
+        .await?;
+    let projects = rows
+        .iter()
+        .filter_map(|row| project_key(&row.source, &row.project_id))
+        .collect::<Vec<_>>();
+    let identities = ResourceStore::new(pool.clone())
+        .enrich_many(&projects)
+        .await;
+    let mut favorites = Vec::with_capacity(rows.len());
+    for row in rows {
+        let (Ok(source), Ok(project_id), Ok(content_type)) = (
+            SourceId::new(row.source.clone()),
+            SourceProjectId::new(row.project_id.clone()),
+            favorite_type(&row.content_type),
+        ) else {
+            continue;
+        };
+        let project = SourceProjectRef { source, project_id };
+        let resource_id = identities.get(&project).cloned();
+        favorites.push(SavedFavorite {
+            project,
+            content_type,
+            saved_at: row.saved_at,
+            resource_id,
+        });
+    }
+    Ok(favorites)
+}
+
 impl ResourceService {
     pub async fn favorites(
         &self,
         pool: &sqlx::SqlitePool,
     ) -> ResourceResult<Vec<ResourceFavorite>> {
-        self.store().ok_or_else(|| {
-            ResourceError::Database("resource store unavailable".into())
-        })?;
-        let preferred = self.preferred_source().await?;
-        let rows = sqlx::query("SELECT f.*, p.resource_id FROM (
-            SELECT source, project_id, content_type, saved_at FROM resource_favorites
-            UNION ALL SELECT provider AS source, project_id, content_type, saved_at FROM content_favorites AS old
-                WHERE NOT EXISTS (SELECT 1 FROM resource_favorites AS current WHERE current.source = old.provider AND current.project_id = old.project_id)
-            ) AS f LEFT JOIN resource_source_projects AS p ON p.source = f.source AND p.project_id = f.project_id ORDER BY f.saved_at DESC, f.source, f.project_id")
-            .fetch_all(pool).await.map_err(db)?;
+        let preferred = self.preferred_source().await.ok();
+        let rows = saved(pool).await?;
         let mut favorites: Vec<ResourceFavorite> = Vec::new();
         let mut groups = HashMap::new();
-        let links = sqlx::query("SELECT project.resource_id, project.source, project.project_id, (SELECT alias FROM resource_aliases alias WHERE alias.source = project.source AND alias.project_id = project.project_id ORDER BY rowid DESC LIMIT 1) AS alias FROM resource_source_projects project WHERE project.resource_id IN (SELECT project.resource_id FROM resource_source_projects project JOIN resource_favorites favorite ON favorite.source = project.source AND favorite.project_id = project.project_id UNION SELECT project.resource_id FROM resource_source_projects project JOIN content_favorites favorite ON favorite.provider = project.source AND favorite.project_id = project.project_id) ORDER BY project.source, project.project_id").fetch_all(pool).await.map_err(db)?;
-        let mut projects_by_resource: HashMap<
-            ResourceId,
-            Vec<SourceProjectRef>,
-        > = HashMap::new();
-        let mut aliases = HashMap::new();
-        for link in links {
-            let project = SourceProjectRef {
-                source: SourceId::new(
-                    link.try_get::<String, _>("source").map_err(db)?,
-                )?,
-                project_id: SourceProjectId::new(
-                    link.try_get::<String, _>("project_id").map_err(db)?,
-                )?,
-            };
-            let id = ResourceId::new(
-                link.try_get::<String, _>("resource_id").map_err(db)?,
-            )?;
-            aliases.insert(
-                project.clone(),
-                link.try_get::<Option<String>, _>("alias").map_err(db)?,
-            );
-            projects_by_resource.entry(id).or_default().push(project);
-        }
+        let mut related = HashMap::<ResourceId, Vec<SourceProjectRef>>::new();
         for row in rows {
-            let project = SourceProjectRef {
-                source: SourceId::new(
-                    row.try_get::<String, _>("source").map_err(db)?,
-                )?,
-                project_id: SourceProjectId::new(
-                    row.try_get::<String, _>("project_id").map_err(db)?,
-                )?,
-            };
-            let id = row
-                .try_get::<Option<String>, _>("resource_id")
-                .map_err(db)?
-                .map(ResourceId::new)
-                .transpose()?;
-            let content_type = favorite_type(
-                &row.try_get::<String, _>("content_type").map_err(db)?,
-            )?;
+            // A future provider remains in the document for a reader that can
+            // understand it; it does not invalidate supported favorites.
+            if self.source_namespace(&row.project.source).is_err() {
+                continue;
+            }
             let key = (
-                id.as_ref().map(|id| id.as_str().to_owned()).unwrap_or_else(
-                    || {
-                        format!(
-                            "{}:{}",
-                            project.source.as_str(),
-                            project.project_id.as_str()
-                        )
-                    },
-                ),
-                type_key(content_type)?,
+                row.resource_id
+                    .as_ref()
+                    .map(|id| id.as_str().to_owned())
+                    .unwrap_or_else(|| favorite_group_key(&row.project)),
+                type_key(row.content_type)?,
             );
             if let Some(index) = groups.get(&key).copied() {
-                let current: &mut ResourceFavorite = &mut favorites[index];
-                if project.source == preferred {
-                    current.project = project;
+                let favorite: &mut ResourceFavorite = &mut favorites[index];
+                if !favorite.projects.contains(&row.project) {
+                    favorite.projects.push(row.project.clone());
                 }
-            } else {
-                let projects = if let Some(id) = &id {
-                    projects_by_resource.get(id).cloned().unwrap_or_default()
-                } else {
-                    vec![project.clone()]
-                };
-                groups.insert(key, favorites.len());
-                favorites.push(ResourceFavorite {
-                    locator: aliases.get(&project).cloned().flatten(),
-                    resource_id: id,
-                    project,
-                    projects,
-                    content_type,
-                    saved_at: row.try_get("saved_at").map_err(db)?,
-                });
+                if preferred.as_ref() == Some(&row.project.source) {
+                    favorite.project = row.project;
+                }
+                continue;
             }
+            let mut projects = vec![row.project.clone()];
+            if let (Some(id), Some(store)) = (&row.resource_id, self.store()) {
+                let known = if let Some(known) = related.get(id) {
+                    known.clone()
+                } else {
+                    let known=store.projects(id).await.unwrap_or_else(|error|{tracing::warn!(%error,"Favorite project links unavailable");Vec::new()});
+                    related.insert(id.clone(), known.clone());
+                    known
+                };
+                projects.extend(known.into_iter().filter(|project| {
+                    self.source_namespace(&project.source).is_ok()
+                }));
+                projects.sort_by(|a, b| {
+                    (a.source.as_str(), a.project_id.as_str())
+                        .cmp(&(b.source.as_str(), b.project_id.as_str()))
+                });
+                projects.dedup();
+            }
+            let project = projects
+                .iter()
+                .find(|project| preferred.as_ref() == Some(&project.source))
+                .cloned()
+                .unwrap_or(row.project);
+            let locator = if let Some(store) = self.store() {
+                store.project_alias(&project).await.ok().flatten()
+            } else {
+                None
+            };
+            groups.insert(key, favorites.len());
+            favorites.push(ResourceFavorite {
+                locator,
+                resource_id: row.resource_id,
+                project,
+                projects,
+                content_type: row.content_type,
+                saved_at: row.saved_at,
+            });
         }
         for favorite in &mut favorites {
+            if !favorite.projects.contains(&favorite.project) {
+                favorite.projects.push(favorite.project.clone());
+            }
             if let Some(project) = favorite
                 .projects
                 .iter()
-                .find(|project| project.source == preferred)
+                .find(|project| preferred.as_ref() == Some(&project.source))
+                .cloned()
             {
-                favorite.project = project.clone();
-                favorite.locator = aliases.get(project).cloned().flatten();
+                favorite.project = project;
             }
+            favorite.locator = if let Some(store) = self.store() {
+                store.project_alias(&favorite.project).await.ok().flatten()
+            } else {
+                None
+            };
         }
         Ok(favorites)
     }
@@ -192,23 +266,27 @@ impl ResourceService {
         project: SourceProjectRef,
         content_type: ResourceType,
     ) -> ResourceResult<()> {
-        let key = type_key(content_type)?;
-        let store = self.store().ok_or_else(|| {
-            ResourceError::Database("resource store unavailable".into())
-        })?;
-        store.ensure_project(&project, &[content_type]).await?;
-        let mut transaction = pool.begin().await.map_err(db)?;
-        let saved_at = chrono::Utc::now().timestamp_millis();
-        sqlx::query("INSERT INTO resource_favorites(source, project_id, content_type, saved_at) VALUES (?, ?, ?, ?) ON CONFLICT(source, project_id) DO UPDATE SET content_type = excluded.content_type")
-            .bind(project.source.as_str()).bind(project.project_id.as_str()).bind(key).bind(saved_at).execute(&mut *transaction).await.map_err(db)?;
-        if matches!(
-            project.source.as_str(),
-            "modrinth" | "curseforge" | "mcarchive"
-        ) {
-            sqlx::query("INSERT INTO content_favorites(provider, project_id, content_type, saved_at) VALUES (?, ?, ?, ?) ON CONFLICT(provider, project_id) DO UPDATE SET content_type = excluded.content_type")
-                .bind(project.source.as_str()).bind(project.project_id.as_str()).bind(key).bind(saved_at).execute(&mut *transaction).await.map_err(db)?;
+        #[cfg(test)]
+        prepare_fixture(pool).await;
+        let content_type_key = type_key(content_type)?;
+        self.source_namespace(&project.source)?;
+        if let Some(store) = self.store() {
+            if let Err(error) =
+                store.ensure_project(&project, &[content_type]).await
+            {
+                tracing::warn!(%error,"Favorite saved without optional identity enrichment");
+            }
         }
-        transaction.commit().await.map_err(db)?;
+        documents::save(
+            &crate::state::store::persistence_for_pool(pool),
+            documents::Favorite {
+                source: project.source.as_str().to_owned(),
+                project_id: project.project_id.as_str().to_owned(),
+                content_type: content_type_key.into(),
+                saved_at: chrono::Utc::now().timestamp_millis(),
+            },
+        )
+        .await?;
         Ok(())
     }
 
@@ -217,30 +295,94 @@ impl ResourceService {
         pool: &sqlx::SqlitePool,
         project: &SourceProjectRef,
     ) -> ResourceResult<()> {
-        let store = self.store().ok_or_else(|| {
-            ResourceError::Database("resource store unavailable".into())
-        })?;
-        let id = store.lookup(project).await.or_else(|error| {
-            if matches!(error, ResourceError::InvalidRequest(_)) {
-                Ok(None)
-            } else {
-                Err(error)
+        #[cfg(test)]
+        prepare_fixture(pool).await;
+        self.source_namespace(&project.source)?;
+        let mut projects = vec![project.clone()];
+        if let Some(store) = self.store() {
+            match store.lookup(project).await {
+                Ok(Some(id)) => match store.projects(&id).await {
+                    Ok(known) => projects.extend(known),
+                    Err(error) => {
+                        tracing::warn!(%error,"Only the selected favorite can be resolved")
+                    }
+                },
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!(%error,"Only the selected favorite can be resolved")
+                }
             }
-        })?;
-        let mut projects = if let Some(id) = id {
-            store.projects(&id).await?
-        } else {
-            vec![]
-        };
-        if !projects.contains(project) {
-            projects.push(project.clone());
         }
-        let mut transaction = pool.begin().await.map_err(db)?;
-        for project in projects {
-            sqlx::query("DELETE FROM resource_favorites WHERE source = ? AND project_id = ?").bind(project.source.as_str()).bind(project.project_id.as_str()).execute(&mut *transaction).await.map_err(db)?;
-            sqlx::query("DELETE FROM content_favorites WHERE provider = ? AND project_id = ?").bind(project.source.as_str()).bind(project.project_id.as_str()).execute(&mut *transaction).await.map_err(db)?;
+        projects
+            .retain(|project| self.source_namespace(&project.source).is_ok());
+        projects.sort_by(|a, b| {
+            (a.source.as_str(), a.project_id.as_str())
+                .cmp(&(b.source.as_str(), b.project_id.as_str()))
+        });
+        projects.dedup();
+        documents::remove(
+            &crate::state::store::persistence_for_pool(pool),
+            projects
+                .iter()
+                .map(|project| {
+                    (
+                        project.source.as_str().to_owned(),
+                        project.project_id.as_str().to_owned(),
+                    )
+                })
+                .collect(),
+        )
+        .await?;
+        let group_keys =
+            projects.iter().map(favorite_group_key).collect::<Vec<_>>();
+        for group_key in &group_keys {
+            crate::state::favorite_groups::forget(group_key)?;
         }
-        transaction.commit().await.map_err(db)?;
+        emit_favorite_groups_changed(&group_keys).await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn project(source: &str, project_id: &str) -> SourceProjectRef {
+        SourceProjectRef {
+            source: SourceId::new(source).unwrap(),
+            project_id: SourceProjectId::new(project_id).unwrap(),
+        }
+    }
+
+    #[test]
+    fn favorite_group_key_is_source_and_project_id() {
+        assert_eq!(
+            favorite_group_key(&project("modrinth", "sodium")),
+            "modrinth:sodium"
+        );
+    }
+}
+
+#[cfg(test)]
+async fn prepare_fixture(pool: &sqlx::SqlitePool) {
+    if pool
+        .connect_options()
+        .get_filename()
+        .file_name()
+        .is_some_and(|name| name == "system.db")
+    {
+        return;
+    }
+    let persistence = crate::state::store::persistence_for_pool(pool);
+    let read = documents::domain(&persistence)
+        .document
+        .read()
+        .await
+        .expect("fixture authority");
+    if read.availability
+        == crate::state::persistence::status::Availability::Missing
+    {
+        crate::state::store::legacy_user_state::initialize_test_pool(pool)
+            .await;
     }
 }

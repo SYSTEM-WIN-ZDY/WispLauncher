@@ -1,3 +1,7 @@
+<!-- SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors -->
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <template>
     <div class="chips flex gap-2 flex-wrap" role="radiogroup" :aria-label="ariaLabel">
         <Button
@@ -40,7 +44,7 @@ const props = withDefaults(
     {
         neverEmpty: true,
         // Intentional any type, as this default should only be used for primitives (string or number)
-        formatLabel: (item) => item.toString(),
+        formatLabel: (item: T) => String(item),
         capitalize: true,
         size: 'standard',
     },

@@ -1,3 +1,7 @@
+<!-- SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors -->
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script lang="ts"></script>
 
 <script setup lang="ts">
@@ -15,7 +19,6 @@ export interface Tab {
     href?: string
     badge?: MessageDescriptor
     shown?: boolean
-    onboardingId?: string
 }
 
 const { formatMessage } = useVIntl()
@@ -97,7 +100,6 @@ defineExpose({ show, hide, selectedTab, setTab })
                     v-for="(tab, index) in visibleTabs"
                     :key="index"
                     :href="tab.href ?? undefined"
-                    :data-onboarding-id="tab.onboardingId"
                     :target="tab.href ? '_blank' : undefined"
                     :rel="tab.href ? 'noopener noreferrer' : undefined"
                     :class="`flex gap-2 items-center text-left rounded-xl px-4 py-2 border-none text-nowrap font-semibold cursor-pointer active:scale-[0.97] transition-all no-underline ${!tab.href && selectedTab === index ? 'bg-button-bgSelected text-button-textSelected' : 'bg-transparent text-button-text hover:bg-surface-4 hover:text-[var(--color-text-primary)]'}`"

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import './meta'
 
 import type { RouteRecordRaw } from 'vue-router'
@@ -37,7 +40,7 @@ export const instanceRoutes: RouteRecordRaw[] = [
                         path: 'customize',
                         name: 'InstanceUpgradeCustomize',
                         component: () => import('@/pages/instance/upgrade/Customize.vue'),
-                        meta: { upgradeRequirement: 'unblocked-plan' },
+                        meta: { upgradeRequirement: 'customize' },
                     },
                     {
                         path: 'confirm',

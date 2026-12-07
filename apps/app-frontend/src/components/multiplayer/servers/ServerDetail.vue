@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup lang="ts">
 import {
     ArrowLeftIcon,
@@ -38,6 +41,7 @@ import { useMultiplayerSession } from '@/composables/useMultiplayerSession'
 import { serverSetupStatus } from '@/composables/useServerInstalls'
 import { useServerLifecycle } from '@/composables/useServerLifecycle'
 import { useServers } from '@/composables/useServers'
+import { errorText } from '@/helpers/error-text'
 import { type PortProcessInfoData, servers as serversApi } from '@/helpers/servers'
 import { openPath } from '@/helpers/utils'
 
@@ -179,7 +183,7 @@ async function forceQuitPortProcess() {
     } catch (error) {
         addNotification({
             title: formatMessage(messages.portForceQuitFailed),
-            text: error instanceof Error ? error.message : String(error),
+            text: errorText(error),
             type: 'error',
         })
     } finally {
@@ -277,7 +281,7 @@ async function shareOnline() {
         if (!window.confirm(formatMessage(messages.switchWarning))) return
         if (!(await multiplayerSession.switchProvider('hongshi'))) return
     }
-    localStorage.setItem('wisp-multiplayer-provider', 'hongshi')
+    localStorage.setItem('axolotl-multiplayer-provider', 'hongshi')
     const pending = multiplayerSession.hostHongshi(port, null, null)
     await router.push({
         path: '/multiplayer/rooms',

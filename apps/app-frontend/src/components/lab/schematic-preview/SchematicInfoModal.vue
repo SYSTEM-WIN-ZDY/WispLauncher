@@ -1,6 +1,9 @@
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup lang="ts">
 import { ScanEyeIcon, TriangleAlertIcon } from '@modrinth/assets'
-import { Button, Checkbox, defineMessages, NewModal, useVIntl } from '@modrinth/ui'
+import { Button, Checkbox, defineMessages, NewModal, useFormatNumber, useVIntl } from '@modrinth/ui'
 import { useTemplateRef } from 'vue'
 
 import type { SchematicPreviewManifest, SchematicRegion } from '@/lab/schematic-preview/backend'
@@ -17,7 +20,8 @@ const emit = defineEmits<{
     focusRegion: [region: SchematicRegion]
 }>()
 
-const { formatMessage, formatNumber } = useVIntl()
+const { formatMessage } = useVIntl()
+const formatNumber = useFormatNumber()
 const modal = useTemplateRef<InstanceType<typeof NewModal>>('modal')
 
 const messages = defineMessages({
@@ -88,12 +92,12 @@ defineExpose({ show: () => modal.value?.show() })
                             {{ region.size.join(' x ') }} - {{ formatNumber(region.blockCount) }}
                         </span>
                         <Button
+                            v-tooltip="formatMessage(messages.focusRegion)"
                             type="quiet"
                             size="2xs"
                             circular
                             icon-only
                             :aria-label="formatMessage(messages.focusRegion)"
-                            :title="formatMessage(messages.focusRegion)"
                             @click="emit('focusRegion', region)"
                             ><ScanEyeIcon />
                         </Button>

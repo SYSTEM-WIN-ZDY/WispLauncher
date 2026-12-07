@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -172,6 +175,9 @@ pub enum ExportFileAction {
     Download {
         snapshot: ExportFileSnapshot,
         artifact: ResourceArtifact,
+        /// Always unknown: an export never tells installers to skip a file.
+        /// Kept because stored export jobs must stay readable by older
+        /// launchers, which require the field.
         environment: ArtifactEnvironment,
     },
     CurseForgeReference {

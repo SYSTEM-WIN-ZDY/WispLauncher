@@ -1,11 +1,14 @@
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup lang="ts">
 import { defineMessages, StyledInput, useVIntl, useVirtualScroll } from '@modrinth/ui'
 import Fuse from 'fuse.js'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 
 import type { SlotDisplay } from '@/lab/recipe-generator/display'
-import type { TextureAtlas } from '@/lab/recipe-generator/resources'
 import type { SlotValue } from '@/lab/recipe-generator/types'
+import type { TextureAtlas } from '@/lab/shared/minecraft/resources'
 
 import RecipeItemIcon from './RecipeItemIcon.vue'
 import RecipeSlotDragLayer from './RecipeSlotDragLayer.vue'
@@ -31,13 +34,13 @@ const emit = defineEmits<{
 const { formatMessage } = useVIntl()
 const search = ref('')
 const debouncedSearch = ref('')
-let searchTimer: ReturnType<typeof window.setTimeout> | undefined
+let searchTimer: number | undefined
 let lastPickKey = ''
 let lastPickAt = 0
 const draggingKey = ref('')
 let suppressClicksUntil = 0
 
-const RECIPE_SLOT_MIME_TYPE = 'application/x-wisp-recipe-slot'
+const RECIPE_SLOT_MIME_TYPE = 'application/x-axolotl-recipe-slot'
 const isTauriRuntime = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
 const PALETTE_MIN_COLUMN_WIDTH = 72
 const PALETTE_ROW_GAP = 6.4
@@ -225,12 +228,12 @@ function startPointerDrag(event: PointerEvent, entry: PaletteEntry, startDrag: S
                             <button
                                 v-for="entry in row"
                                 :key="entry.key"
+                                v-tooltip="`${formatMessage(messages.addItem)}: ${entry.name}`"
                                 type="button"
                                 :draggable="!isTauriRuntime"
                                 class="recipe-palette-item"
                                 :class="{ 'is-dragging': draggingKey === entry.key }"
                                 :style="{ touchAction: isTauriRuntime ? 'none' : undefined }"
-                                :title="`${formatMessage(messages.addItem)}: ${entry.name}`"
                                 :aria-label="`${formatMessage(messages.addItem)}: ${entry.name}`"
                                 @click="pickFromClick($event, entry.value)"
                                 @pointerdown="startPointerDrag($event, entry, startDrag)"

@@ -1,7 +1,10 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import type { MaybeRef } from '@vueuse/core'
 import { computed, inject, provide, ref, unref, watch } from 'vue'
 
-const STORAGE_KEY = 'wisp:symlink-warning-dismissed'
+const STORAGE_KEY = 'axolotl:symlink-warning-dismissed'
 const PROVIDE_KEY = Symbol('symlinkWarningDismiss')
 
 function loadDismissed(): Set<string> {
@@ -75,5 +78,5 @@ export function useSymlinkWarningDismiss(instanceId: MaybeRef<string | null | un
 }
 
 export function injectSymlinkWarningDismiss(): SymlinkWarningDismissState | null {
-    return inject<SymlinkWarningDismissState>(PROVIDE_KEY, null)
+    return inject<SymlinkWarningDismissState | null>(PROVIDE_KEY, null)
 }

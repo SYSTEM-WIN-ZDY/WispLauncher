@@ -1,3 +1,7 @@
+<!-- SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors -->
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <template>
     <li
         role="button"
@@ -324,7 +328,9 @@ const isEditableFile = computed(() => {
 
 const formattedSize = computed(() => {
     if (props.type === 'directory') {
-        return formatMessage(messages.itemCount, { count: props.count ?? 0 })
+        return props.count === undefined
+            ? ''
+            : formatMessage(messages.itemCount, { count: props.count })
     }
 
     if (props.size === undefined) return ''

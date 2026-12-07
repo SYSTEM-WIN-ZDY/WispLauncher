@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 use crate::state::{
     CacheBehaviour, CacheValueType, CachedEntry, ModrinthProjectId,
     ModrinthVersionId, Organization, Project, ProjectV3, SearchResults,
@@ -8,17 +12,17 @@ macro_rules! impl_cache_methods {
     ($(($variant:ident, $type:ty)),*) => {
         $(
             paste::paste! {
-                #[tracing::instrument]
+                #[tracing::instrument(skip_all, level = "info")]
                 pub async fn [<get_ $variant:snake>](
                     id: &str,
                     cache_behaviour: Option<CacheBehaviour>,
                 ) -> crate::Result<Option<$type>>
                 {
                     let state = crate::State::get().await?;
-                    Ok(CachedEntry::[<get_ $variant:snake _many>](&[id], cache_behaviour, &state.pool, &state.api_semaphore).await?.into_iter().next())
+                    Ok(CachedEntry::[<get_ $variant:snake _many>](&[id], cache_behaviour, state.cache_pool(), &state.api_semaphore).await?.into_iter().next())
                 }
 
-                #[tracing::instrument]
+                #[tracing::instrument(skip_all, level = "info")]
                 pub async fn [<get_ $variant:snake _many>](
                     ids: &[&str],
                     cache_behaviour: Option<CacheBehaviour>,
@@ -26,7 +30,7 @@ macro_rules! impl_cache_methods {
                 {
                     let state = crate::State::get().await?;
                     let entries =
-                        CachedEntry::[<get_ $variant:snake _many>](ids, cache_behaviour, &state.pool, &state.api_semaphore).await?;
+                        CachedEntry::[<get_ $variant:snake _many>](ids, cache_behaviour, state.cache_pool(), &state.api_semaphore).await?;
 
                     Ok(entries)
                 }
@@ -44,7 +48,7 @@ impl_cache_methods!(
     (SearchResultsV3, SearchResultsV3)
 );
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn get_project(
     id: &str,
     cache_behaviour: Option<CacheBehaviour>,
@@ -54,13 +58,13 @@ pub async fn get_project(
     CachedEntry::get_project(
         &id,
         cache_behaviour,
-        &state.pool,
+        state.cache_pool(),
         &state.api_semaphore,
     )
     .await
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn get_project_many(
     ids: &[&str],
     cache_behaviour: Option<CacheBehaviour>,
@@ -73,13 +77,13 @@ pub async fn get_project_many(
     CachedEntry::get_project_many(
         &ids,
         cache_behaviour,
-        &state.pool,
+        state.cache_pool(),
         &state.api_semaphore,
     )
     .await
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn get_version(
     id: &str,
     cache_behaviour: Option<CacheBehaviour>,
@@ -89,13 +93,13 @@ pub async fn get_version(
     CachedEntry::get_version(
         &id,
         cache_behaviour,
-        &state.pool,
+        state.cache_pool(),
         &state.api_semaphore,
     )
     .await
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn get_version_many(
     ids: &[&str],
     cache_behaviour: Option<CacheBehaviour>,
@@ -108,13 +112,13 @@ pub async fn get_version_many(
     CachedEntry::get_version_many(
         &ids,
         cache_behaviour,
-        &state.pool,
+        state.cache_pool(),
         &state.api_semaphore,
     )
     .await
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn get_version_v3(
     id: &str,
     cache_behaviour: Option<CacheBehaviour>,
@@ -124,13 +128,13 @@ pub async fn get_version_v3(
     CachedEntry::get_version_v3(
         &id,
         cache_behaviour,
-        &state.pool,
+        state.cache_pool(),
         &state.api_semaphore,
     )
     .await
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn get_version_v3_many(
     ids: &[&str],
     cache_behaviour: Option<CacheBehaviour>,
@@ -143,7 +147,7 @@ pub async fn get_version_v3_many(
     CachedEntry::get_version_v3_many(
         &ids,
         cache_behaviour,
-        &state.pool,
+        state.cache_pool(),
         &state.api_semaphore,
     )
     .await
@@ -156,6 +160,7 @@ pub async fn purge_cache_types(
     if cache_types.iter().any(|kind| {
         crate::resources::protocol::owns(*kind)
             || *kind == CacheValueType::ModpackFiles
+            || kind.uses_resource_projection()
     }) {
         state
             .resources()
@@ -166,14 +171,14 @@ pub async fn purge_cache_types(
             .await
             .map_err(crate::resources::protocol::error)?;
     }
-    CachedEntry::purge_cache_types(cache_types, &state.pool).await?;
+    CachedEntry::purge_cache_types(cache_types, state.cache_pool()).await?;
 
     Ok(())
 }
 
 /// Get versions for a project (without changelogs for fast loading).
 /// Uses the cache system with the ProjectVersions cache type.
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn get_project_versions(
     project_id: &str,
     cache_behaviour: Option<CacheBehaviour>,
@@ -183,7 +188,7 @@ pub async fn get_project_versions(
     CachedEntry::get_project_versions(
         &project_id,
         cache_behaviour,
-        &state.pool,
+        state.cache_pool(),
         &state.api_semaphore,
     )
     .await

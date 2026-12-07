@@ -1,8 +1,11 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import type { BindingConflict, KeyBinding } from '@modrinth/ui'
 
 import { SHORTCUT_ACTIONS, shortcutAction } from '@/helpers/shortcut-actions'
 
-const BINDING_STORAGE_PREFIX = 'wisp-shortcut-binding-'
+const BINDING_STORAGE_PREFIX = 'axolotl-shortcut-binding-'
 
 /**
  * Combinations the shell or the operating system answers to before the launcher

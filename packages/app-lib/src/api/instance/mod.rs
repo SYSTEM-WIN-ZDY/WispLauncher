@@ -1,8 +1,13 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 //! Theseus instance management interface
 
 mod backup;
 mod content;
 mod core_components;
+
 mod get;
 mod groups;
 mod home;
@@ -23,6 +28,19 @@ pub(crate) mod synced_packs {
 mod synced_packs_axolotl;
 pub(crate) mod synced_servers;
 mod upgrade;
+
+/// Coordinate direct file edits with installation admission and content writers.
+/// Keep the opaque guard alive until the filesystem operation has finished.
+pub async fn lock_content_file_edit(
+    instance_id: &str,
+) -> crate::Result<impl Send + use<>> {
+    let state = crate::State::get().await?;
+    let admission =
+        crate::install::runner::interactive_content_guard(&state, instance_id)
+            .await?;
+    let content = state.lock_instance_content_exclusive(instance_id).await;
+    Ok((admission, content))
+}
 
 pub use self::backup::{
     BackupDeleteSummary, BackupExclusion, BackupExclusionKind, BackupOperation,
@@ -54,12 +72,13 @@ pub(crate) use self::backup::{
 };
 pub(crate) use self::content::resolve_content_change_actions;
 pub use self::content::{
-    apply_content_update_plan, get_content_items, get_content_items_by_paths,
-    get_content_snapshot, get_content_snapshot_for_display,
-    get_dependencies_as_content_items, get_install_candidates,
-    get_installed_project_ids, get_linked_modpack_content,
-    get_linked_modpack_info, get_projects, list_content_sets,
-    plan_content_updates, refresh_content, sync_content_files,
+    ContentUpdateApplyResult, apply_content_update_plan, get_content_items,
+    get_content_items_by_paths, get_content_snapshot,
+    get_content_snapshot_for_display, get_dependencies_as_content_items,
+    get_install_candidates, get_installed_project_ids,
+    get_linked_modpack_content, get_linked_modpack_info, get_projects,
+    list_content_sets, plan_content_updates, refresh_content,
+    sync_content_files,
 };
 pub(crate) use self::core_components::assemble_for_launch;
 pub use self::core_components::{
@@ -78,7 +97,9 @@ pub use self::lifecycle::{
     cache_icon, create_with_direct_link, edit, edit_icon, remove,
     sync_direct_links,
 };
-pub use self::paths::{get_full_path, get_mod_full_path};
+pub use self::paths::{
+    full_path_for_instance, get_full_path, get_mod_full_path,
+};
 pub(crate) use self::projects::emit_content_changed;
 pub use self::projects::{
     ContentToggleResult, InstallContentBatchRequest, add_project_from_path,
@@ -92,7 +113,6 @@ pub use self::projects::{
 pub use self::run::{
     GcLaunchIntent, GcLaunchReport, QuickPlayType, kill, run,
     run_with_extra_launch_args, run_with_extra_launch_args_with_gc,
-    try_update_playtime_by_instance_id,
 };
 pub use self::screenshot_groups::{
     ScreenshotGroup, ScreenshotGroupImport, ScreenshotGroupMembershipUpdate,

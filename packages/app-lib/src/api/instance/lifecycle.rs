@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 use crate::event::InstancePayloadType;
 use crate::event::emit::emit_instance;
 use crate::state::instances::adapters::sqlite::instance_rows;
@@ -8,7 +12,7 @@ use crate::state::{
 use crate::util::{fetch::write_cached_icon, io};
 use std::path::Path;
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn create(
     name: String,
@@ -41,7 +45,10 @@ pub(crate) async fn create(
         emit_instance(&instance.id, InstancePayloadType::Created).await?;
 
         crate::state::get_instance(&instance.id, &state.pool)
-            .await?
+            .await
+            .map_err(|error| {
+                error.with_context("Creating instance: load committed metadata")
+            })?
             .ok_or_else(|| {
                 crate::ErrorKind::InputError(
                     "Created instance could not be loaded".to_string(),
@@ -61,7 +68,7 @@ pub(crate) async fn create(
 /// Creates a "directly associated" instance that launches an externally
 /// managed (HMCL/PCL) local version in place: nothing is copied, symlinked,
 /// or reinstalled, and the game directory points at the linked `.minecraft`.
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn create_with_direct_link(
     input: CreateDirectLinkInstance,
 ) -> crate::Result<InstanceMetadata> {
@@ -145,6 +152,7 @@ pub async fn edit_icon(
     icon_path: Option<&Path>,
 ) -> crate::Result<()> {
     let state = State::get().await?;
+    crate::state::store::recovery_mode::ensure_writable(&state.pool)?;
     let instance =
         instance_rows::get_instance_display_info(instance_id, &state.pool)
             .await?
@@ -179,7 +187,7 @@ pub async fn edit_icon(
     Ok(())
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn remove(instance_id: &str) -> crate::Result<()> {
     let state = State::get().await?;
     let instance =

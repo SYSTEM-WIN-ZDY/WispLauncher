@@ -1,6 +1,9 @@
-import { invoke } from '@tauri-apps/api/core'
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
 
 import cssContent from '@/assets/stylesheets/macFix.css?inline'
+import { invoke } from '@/helpers/invoke'
 
 export async function useCheckDisableMouseover() {
     try {

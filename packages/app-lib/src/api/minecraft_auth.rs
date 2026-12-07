@@ -1,6 +1,10 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 //! Authentication flow interface
 
-mod profile_cache;
+pub(super) mod profile_cache;
 
 use chrono::{DateTime, Utc};
 use reqwest::StatusCode;
@@ -29,7 +33,7 @@ use crate::util::mojang::{mojang_service_url, should_use_mojang_mirror};
 /// idle check runs.
 const REACHABILITY_TIMEOUT: Duration = Duration::from_secs(12);
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn check_reachable() -> crate::Result<()> {
     let statuses =
         probe_mojang_services(should_use_mojang_mirror(), true).await;
@@ -105,7 +109,7 @@ pub async fn check_mojang_services() -> Vec<MojangServiceStatus> {
     check_mojang_services_for(false).await
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn check_mojang_services_for(
     use_mirror: bool,
 ) -> Vec<MojangServiceStatus> {
@@ -148,33 +152,32 @@ async fn probe_mojang_services(
     .await
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn begin_login() -> crate::Result<MinecraftLoginFlow> {
-    let state = State::get().await?;
-
-    crate::state::login_begin(&state.pool).await
+    State::get().await?;
+    crate::state::login_begin().await
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn begin_browser_login() -> crate::Result<MinecraftLoginFlow> {
-    let state = State::get().await?;
-    crate::state::browser_login_begin(&state.pool).await
+    State::get().await?;
+    crate::state::browser_login_begin().await
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn begin_device_login() -> crate::Result<MinecraftDeviceLoginFlow> {
     crate::state::device_login_begin().await
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn poll_device_login(
     device_code: &str,
 ) -> crate::Result<MinecraftDeviceLoginPoll> {
     let state = State::get().await?;
-    crate::state::device_login_poll(device_code, &state.pool).await
+    crate::state::device_login_poll(device_code, &state.data).await
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn finish_login(
     code: &str,
     state: &str,
@@ -182,10 +185,10 @@ pub async fn finish_login(
 ) -> crate::Result<Credentials> {
     let app_state = State::get().await?;
 
-    crate::state::login_finish(code, state, flow, &app_state.pool).await
+    crate::state::login_finish(code, state, flow, &app_state.data).await
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn add_offline_user(
     username: &str,
     uuid: Option<Uuid>,
@@ -198,7 +201,7 @@ pub async fn add_offline_user(
     };
 
     if uuid.is_some() {
-        let users = Credentials::get_all_without_refresh(&state.pool).await?;
+        let users = Credentials::get_all_without_refresh(&state.data).await?;
         if users
             .iter()
             .any(|user| user.account_id() == credentials.account_id())
@@ -211,52 +214,52 @@ pub async fn add_offline_user(
     }
 
     let _eligibility = crate::anti_piracy::offline_action_guard().await?;
-    credentials.upsert(&state.pool).await?;
+    credentials.upsert(&state.data).await?;
     Ok(credentials)
 }
 
-#[tracing::instrument(skip(password))]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn begin_yggdrasil_login(
     api_root: &str,
     login: &str,
     password: &str,
 ) -> crate::Result<YggdrasilLoginResult> {
     let state = State::get().await?;
-    crate::state::begin_yggdrasil_login(api_root, login, password, &state.pool)
+    crate::state::begin_yggdrasil_login(api_root, login, password, &state.data)
         .await
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn finish_yggdrasil_login(
     flow_id: uuid::Uuid,
     profile_id: uuid::Uuid,
 ) -> crate::Result<Credentials> {
     let state = State::get().await?;
-    crate::state::finish_yggdrasil_login(flow_id, profile_id, &state.pool).await
+    crate::state::finish_yggdrasil_login(flow_id, profile_id, &state.data).await
 }
 
 pub fn normalize_yggdrasil_api_root(api_root: &str) -> crate::Result<String> {
     crate::state::normalize_api_root(api_root)
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn get_default_user(
     offline_mode: bool,
 ) -> crate::Result<Option<String>> {
     let state = State::get().await?;
     let user = if offline_mode {
-        Credentials::get_offline_credential(&state.pool).await?
+        Credentials::get_offline_credential(&state.data).await?
     } else {
-        Credentials::get_active_without_refresh(&state.pool).await?
+        Credentials::get_active_without_refresh(&state.data).await?
     };
     Ok(user.map(|user| user.account_id()))
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn set_default_user(account_id: &str) -> crate::Result<()> {
     let state = State::get().await?;
-    let users = Credentials::get_all_without_refresh(&state.pool).await?;
-    let mut user = users
+    let users = Credentials::get_all_without_refresh(&state.data).await?;
+    let user = users
         .into_iter()
         .find(|user| user.account_id() == account_id)
         .ok_or_else(|| {
@@ -272,25 +275,24 @@ pub async fn set_default_user(account_id: &str) -> crate::Result<()> {
         None
     };
 
-    user.active = true;
-    user.upsert(&state.pool).await?;
+    state.data.accounts().select(&user.account_id()).await?;
 
     Ok(())
 }
 
 /// Remove a user account from the database
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn remove_user(account_id: &str) -> crate::Result<()> {
     let state = State::get().await?;
 
-    let mut users = Credentials::get_all_without_refresh(&state.pool).await?;
+    let mut users = Credentials::get_all_without_refresh(&state.data).await?;
 
     if let Some(index) = users
         .iter()
         .position(|user| user.account_id() == account_id)
     {
         let user = users.remove(index);
-        Credentials::remove(account_id, &state.pool).await?;
+        Credentials::remove(account_id, &state.data).await?;
         profile_cache::remove(
             &state.directories.caches_dir().join("minecraft-profiles"),
             &user,
@@ -298,10 +300,9 @@ pub async fn remove_user(account_id: &str) -> crate::Result<()> {
         .await;
 
         if user.active
-            && let Some(mut user) = users.into_iter().next()
+            && let Some(user) = users.into_iter().next()
         {
-            user.active = true;
-            user.upsert(&state.pool).await?;
+            state.data.accounts().select(&user.account_id()).await?;
         }
     }
 
@@ -310,6 +311,7 @@ pub async fn remove_user(account_id: &str) -> crate::Result<()> {
 
 #[derive(Serialize)]
 pub struct MinecraftUser {
+    pub credential_persistence: Option<crate::state::CredentialPersistence>,
     pub account_id: String,
     pub profile: MinecraftProfile,
     pub account_type: MinecraftAccountType,
@@ -339,6 +341,7 @@ impl MinecraftUser {
             }
         };
         Self {
+            credential_persistence: credentials.credential_persistence,
             account_id: credentials.account_id(),
             profile,
             account_type: credentials.account_type,
@@ -353,7 +356,7 @@ impl MinecraftUser {
 
 /// Get a copy of the list of all user credentials with profile data ready for
 /// serialization.
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn users(offline_mode: bool) -> crate::Result<Vec<MinecraftUser>> {
     users_with_cache(offline_mode, false).await
 }
@@ -366,9 +369,9 @@ pub async fn users_with_cache(
 ) -> crate::Result<Vec<MinecraftUser>> {
     let state = State::get().await?;
     let users = if offline_mode || cached_only {
-        Credentials::get_all_without_refresh(&state.pool).await?
+        Credentials::get_all_without_refresh(&state.data).await?
     } else {
-        Credentials::get_all(&state.pool).await?
+        Credentials::get_all(&state.data).await?
     };
     let credentials = users
         .into_iter()

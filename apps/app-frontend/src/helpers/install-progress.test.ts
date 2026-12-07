@@ -1,12 +1,17 @@
-import assert from 'node:assert/strict'
-import test from 'node:test'
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
+import { expect, it, vi } from 'vitest'
 
 import {
     effectiveInstallProgress,
     effectiveParallelProgress,
+    formatInstallProgressText,
     hasDeterminateInstallProgress,
     installProgressFraction,
     installProgressTextSource,
+    isInstallMainTrackComplete,
+    parallelInstallProgressTextSource,
     preserveMonotonicProgress,
     type ProgressTextSnapshot,
 } from './install-progress.ts'
@@ -27,7 +32,7 @@ function progressJob(overrides: Record<string, unknown> = {}) {
     }
 }
 
-test('content snapshots preserve displayed bytes without losing new item state', () => {
+it('content snapshots preserve displayed bytes without losing new item state', () => {
     const before = {
         ...progressJob(),
         kind: 'change_content',
@@ -41,23 +46,23 @@ test('content snapshots preserve displayed bytes without losing new item state',
         items: [{ status: 'completed' }],
     }
     const merged = preserveMonotonicProgress(before, next)
-    assert.equal(installProgressFraction(merged), 0.8)
-    assert.equal(merged.summary.files_completed, 1)
-    assert.equal(merged.items[0].status, 'completed')
-    assert.equal(next.summary.bytes_downloaded, 60)
+    expect(installProgressFraction(merged)).toBe(0.8)
+    expect(merged.summary.files_completed).toBe(1)
+    expect(merged.items[0].status).toBe('completed')
+    expect(next.summary.bytes_downloaded).toBe(60)
 })
 
-test('new phases, retries and terminal results retain authoritative progress', () => {
+it('new phases, retries and terminal results retain authoritative progress', () => {
     const before = { ...progressJob(), progress: { current: 80, total: 100 } }
     for (const next of [
         { ...before, phase: 'applying_content', progress: { current: 0, total: 100 } },
         { ...before, status: 'queued', progress: { current: 0, total: 100 } },
         { ...before, status: 'failed', progress: { current: 60, total: 100 } },
     ])
-        assert.equal(preserveMonotonicProgress(before, next), next)
+        expect(preserveMonotonicProgress(before, next)).toBe(next)
 })
 
-test('modpack secondary byte progress remains monotonic', () => {
+it('modpack secondary byte progress remains monotonic', () => {
     const before = {
         ...progressJob(),
         phase: 'downloading_content',
@@ -68,11 +73,11 @@ test('modpack secondary byte progress remains monotonic', () => {
         progress: { current: 2, total: 3, secondary: { current: 60, total: 100 } },
     }
     const merged = preserveMonotonicProgress(before, next)
-    assert.equal(installProgressFraction(merged), 0.8)
-    assert.equal(merged.progress.current, 2)
+    expect(installProgressFraction(merged)).toBe(0.8)
+    expect(merged.progress.current).toBe(2)
 })
 
-test('CurseForge modpacks use settled file progress for completion', () => {
+it('CurseForge modpacks use settled file progress for completion', () => {
     const job = {
         ...progressJob(),
         provider: 'curse_forge',
@@ -80,11 +85,30 @@ test('CurseForge modpacks use settled file progress for completion', () => {
         progress: { current: 3, total: 3, secondary: { current: 900, total: 1000 } },
     }
 
-    assert.equal(installProgressFraction(job), 1)
-    assert.deepEqual(installProgressTextSource(job), { type: 'items', current: 3, total: 3 })
+    expect(installProgressFraction(job)).toBe(1)
+    expect(installProgressTextSource(job)).toEqual({ type: 'items', current: 3, total: 3 })
 })
 
-test('CurseForge file progress remains monotonic while byte samples change', () => {
+it('content completion waits for settled files even when byte progress reaches its total', () => {
+    for (const provider of ['modrinth', 'curse_forge']) {
+        const downloading = {
+            ...progressJob(),
+            provider,
+            phase: 'downloading_content',
+            progress: { current: 9, total: 10, secondary: { current: 1000, total: 1000 } },
+        }
+        expect(isInstallMainTrackComplete(downloading)).toBe(false)
+        expect(
+            isInstallMainTrackComplete({
+                ...downloading,
+                progress: { ...downloading.progress, current: 10 },
+            }),
+        ).toBe(true)
+        expect(isInstallMainTrackComplete({ ...downloading, status: 'succeeded' })).toBe(true)
+    }
+})
+
+it('CurseForge file progress remains monotonic while byte samples change', () => {
     const before = {
         ...progressJob(),
         provider: 'curse_forge',
@@ -97,11 +121,11 @@ test('CurseForge file progress remains monotonic while byte samples change', () 
     }
     const merged = preserveMonotonicProgress(before, next)
 
-    assert.equal(merged.progress?.current, 8)
-    assert.equal(installProgressFraction(merged), 0.8)
+    expect(merged.progress?.current).toBe(8)
+    expect(installProgressFraction(merged)).toBe(0.8)
 })
 
-test('CurseForge completion switches from byte progress to settled files', () => {
+it('CurseForge completion switches from byte progress to settled files', () => {
     const before = {
         ...progressJob(),
         provider: 'curse_forge',
@@ -114,26 +138,26 @@ test('CurseForge completion switches from byte progress to settled files', () =>
     }
 
     const merged = preserveMonotonicProgress(before, completed)
-    assert.equal(merged.progress?.current, 10)
-    assert.equal(installProgressFraction(merged), 1)
+    expect(merged.progress?.current).toBe(10)
+    expect(installProgressFraction(merged)).toBe(1)
 })
 
-test('clears completed content progress when the next phase has no progress', () => {
+it('clears completed content progress when the next phase has no progress', () => {
     const completed = {
         phase: 'downloading_content',
         progress: { current: 10, total: 10 },
     }
-    assert.equal(installProgressFraction(completed), 1)
+    expect(installProgressFraction(completed)).toBe(1)
 
     const nextPhase = {
         phase: 'downloading_minecraft',
         progress: null,
     }
-    assert.equal(effectiveInstallProgress(nextPhase), null)
-    assert.equal(installProgressFraction(nextPhase), null)
+    expect(effectiveInstallProgress(nextPhase)).toBe(null)
+    expect(installProgressFraction(nextPhase)).toBe(null)
 })
 
-test('CurseForge extraction does not inherit completed download bytes through the monotonic guard', () => {
+it('CurseForge extraction does not inherit completed download bytes through the monotonic guard', () => {
     const downloaded: ProgressTextSnapshot = {
         ...progressJob(),
         provider: 'curse_forge',
@@ -150,14 +174,14 @@ test('CurseForge extraction does not inherit completed download bytes through th
         const next = { ...downloaded, phase, progress: null }
         const merged = preserveMonotonicProgress(downloaded, next)
 
-        assert.equal(merged, next)
-        assert.equal(installProgressFraction(merged), null)
-        assert.equal(hasDeterminateInstallProgress(effectiveInstallProgress(merged)), false)
-        assert.deepEqual(installProgressTextSource(merged), { type: 'phase' })
+        expect(merged).toBe(next)
+        expect(installProgressFraction(merged)).toBe(null)
+        expect(hasDeterminateInstallProgress(effectiveInstallProgress(merged))).toBe(false)
+        expect(installProgressTextSource(merged)).toEqual({ type: 'phase' })
     }
 })
 
-test('CurseForge phase changes can restart progress even with the same total', () => {
+it('CurseForge phase changes can restart progress even with the same total', () => {
     const before = {
         ...progressJob(),
         provider: 'curse_forge',
@@ -166,11 +190,11 @@ test('CurseForge phase changes can restart progress even with the same total', (
     }
     for (const phase of ['extracting_overrides', 'downloading_minecraft']) {
         const next = { ...before, phase, progress: { current: 1, total: 100 } }
-        assert.equal(installProgressFraction(preserveMonotonicProgress(before, next)), 0.01)
+        expect(installProgressFraction(preserveMonotonicProgress(before, next))).toBe(0.01)
     }
 })
 
-test('parallel track exposes its own progress', () => {
+it('parallel track exposes its own progress', () => {
     const job = {
         phase: 'downloading_content',
         progress: { current: 2, total: 3, secondary: { current: 220, total: 300 } },
@@ -180,25 +204,22 @@ test('parallel track exposes its own progress', () => {
             total: 300,
         },
     }
-    assert.deepEqual(effectiveInstallProgress(job), { current: 220, total: 300 })
-    assert.deepEqual(effectiveParallelProgress(job), { current: 120, total: 300 })
-    assert.equal(installProgressFraction(job), 220 / 300)
+    expect(effectiveInstallProgress(job)).toEqual({ current: 220, total: 300 })
+    expect(effectiveParallelProgress(job)).toEqual({ current: 120, total: 300 })
+    expect(installProgressFraction(job)).toBe(220 / 300)
 
-    assert.equal(
-        effectiveParallelProgress({ phase: 'downloading_minecraft', progress: null }),
-        null,
-    )
+    expect(effectiveParallelProgress({ phase: 'downloading_minecraft', progress: null })).toBe(null)
 })
 
-test('treats zero and non-finite totals as indeterminate', () => {
+it('treats zero and non-finite totals as indeterminate', () => {
     for (const total of [0, Number.NaN, Number.POSITIVE_INFINITY]) {
         const progress = { current: 1, total }
-        assert.equal(hasDeterminateInstallProgress(progress), false)
-        assert.equal(installProgressFraction({ phase: 'downloading_minecraft', progress }), null)
+        expect(hasDeterminateInstallProgress(progress)).toBe(false)
+        expect(installProgressFraction({ phase: 'downloading_minecraft', progress })).toBe(null)
     }
 })
 
-test('non-download phase ignores historical byte and file summary', () => {
+it('non-download phase ignores historical byte and file summary', () => {
     const source = installProgressTextSource(
         progressJob({
             phase: 'resolving_loader',
@@ -211,12 +232,12 @@ test('non-download phase ignores historical byte and file summary', () => {
         }),
     )
 
-    assert.deepEqual(source, { type: 'phase' })
-    assert.doesNotMatch(JSON.stringify(source), /268|18 MiB/)
+    expect(source).toEqual({ type: 'phase' })
+    expect(JSON.stringify(source)).not.toMatch(/268|18 MiB/)
 })
 
-test('non-download phase ignores historical file counter', () => {
-    assert.deepEqual(
+it('non-download phase ignores historical file counter', () => {
+    expect(
         installProgressTextSource(
             progressJob({
                 phase: 'resolving_loader',
@@ -228,12 +249,11 @@ test('non-download phase ignores historical file counter', () => {
                 },
             }),
         ),
-        { type: 'phase' },
-    )
+    ).toEqual({ type: 'phase' })
 })
 
-test('pack download uses current progress instead of stale summary', () => {
-    assert.deepEqual(
+it('pack download uses current progress instead of stale summary', () => {
+    expect(
         installProgressTextSource(
             progressJob({
                 phase: 'downloading_pack_file',
@@ -246,12 +266,31 @@ test('pack download uses current progress instead of stale summary', () => {
                 },
             }),
         ),
-        { type: 'bytes', current: 0, total: 51 },
-    )
+    ).toEqual({ type: 'bytes', current: 0, total: 51 })
 })
 
-test('minecraft download uses current progress instead of content summary', () => {
-    assert.deepEqual(
+it('completed archive and extraction counters do not mark a running installation complete', () => {
+    for (const phase of ['downloading_pack_file', 'extracting_overrides', 'finalizing']) {
+        const job = progressJob({ phase, progress: { current: 100, total: 100 } })
+        expect(isInstallMainTrackComplete(job)).toBe(false)
+        expect(isInstallMainTrackComplete({ ...job, status: 'succeeded' })).toBe(true)
+    }
+})
+
+it('extraction formats its own byte counter and never reuses download summary bytes', () => {
+    const job = progressJob({
+        phase: 'extracting_overrides',
+        progress: { current: 50, total: 100 },
+        summary: { files_completed: 10, bytes_downloaded: 900, bytes_total: 1000 },
+    })
+    expect(formatInstallProgressText(installProgressTextSource(job), (value) => `${value} B`)).toBe(
+        '50 B / 100 B',
+    )
+    expect(installProgressTextSource({ ...job, progress: null })).toEqual({ type: 'phase' })
+})
+
+it('minecraft download uses current progress instead of content summary', () => {
+    expect(
         installProgressTextSource(
             progressJob({
                 phase: 'downloading_minecraft',
@@ -264,12 +303,11 @@ test('minecraft download uses current progress instead of content summary', () =
                 },
             }),
         ),
-        { type: 'bytes', current: 0, total: 18 },
-    )
+    ).toEqual({ type: 'bytes', current: 0, total: 18 })
 })
 
-test('content download uses current secondary bytes', () => {
-    assert.deepEqual(
+it('content download uses current secondary bytes', () => {
+    expect(
         installProgressTextSource(
             progressJob({
                 phase: 'downloading_content',
@@ -280,29 +318,49 @@ test('content download uses current secondary bytes', () => {
                 },
             }),
         ),
-        { type: 'bytes', current: 220, total: 300 },
-    )
+    ).toEqual({ type: 'bytes', current: 220, total: 300 })
 })
 
-test('content download without secondary uses current file counter', () => {
-    assert.deepEqual(
+it('modpack bars and byte labels include live native summary bytes', () => {
+    const downloading = progressJob({
+        provider: 'modrinth',
+        phase: 'downloading_content',
+        progress: { current: 1, total: 3, secondary: { current: 40, total: 300 } },
+        summary: { files_completed: 1, bytes_downloaded: 220, bytes_total: 300 },
+    })
+    expect(installProgressFraction(downloading)).toBe(220 / 300)
+    expect(installProgressTextSource(downloading)).toEqual({
+        type: 'bytes',
+        current: 220,
+        total: 300,
+    })
+    expect(isInstallMainTrackComplete(downloading)).toBe(false)
+    expect(
+        effectiveInstallProgress({
+            ...downloading,
+            summary: { bytes_downloaded: 900, bytes_total: 1000 },
+        }),
+    ).toEqual({ current: 40, total: 300 })
+})
+
+it('content download without secondary uses current file counter', () => {
+    expect(
         installProgressTextSource(
             progressJob({
                 phase: 'downloading_content',
                 progress: { current: 2, total: 3 },
             }),
         ),
-        { type: 'items', current: 2, total: 3 },
-    )
+    ).toEqual({ type: 'items', current: 2, total: 3 })
 })
 
-test('content change uses aggregate live download bytes without losing its queued counter', () => {
+it('content change uses aggregate live download bytes without losing its queued counter', () => {
     const preparing = progressJob({
         kind: 'change_content',
         phase: 'downloading_content',
         progress: { current: 0, total: 3 },
     })
-    assert.deepEqual(effectiveInstallProgress(preparing), { current: 0, total: 3 })
+    expect(effectiveInstallProgress(preparing)).toEqual({ current: 0, total: 3 })
 
     const downloading = progressJob({
         kind: 'change_content',
@@ -315,16 +373,16 @@ test('content change uses aggregate live download bytes without losing its queue
             bytes_total: 800,
         },
     })
-    assert.deepEqual(effectiveInstallProgress(downloading), { current: 200, total: 800 })
-    assert.deepEqual(installProgressTextSource(downloading), {
+    expect(effectiveInstallProgress(downloading)).toEqual({ current: 200, total: 800 })
+    expect(installProgressTextSource(downloading)).toEqual({
         type: 'bytes',
         current: 200,
         total: 800,
     })
 })
 
-test('Java downloading uses current byte progress', () => {
-    assert.deepEqual(
+it('Java downloading uses current byte progress', () => {
+    expect(
         installProgressTextSource(
             progressJob({
                 phase: 'preparing_java',
@@ -332,12 +390,11 @@ test('Java downloading uses current byte progress', () => {
                 details: { type: 'java', major_version: 21, step: 'downloading' },
             }),
         ),
-        { type: 'bytes', current: 4, total: 12 },
-    )
+    ).toEqual({ type: 'bytes', current: 4, total: 12 })
 })
 
-test('waiting job preserves required-file progress policy', () => {
-    assert.deepEqual(
+it('waiting job preserves required-file progress policy', () => {
+    expect(
         installProgressTextSource(
             progressJob({
                 status: 'waiting_for_user',
@@ -345,6 +402,70 @@ test('waiting job preserves required-file progress policy', () => {
                 progress: { current: 2, total: 3 },
             }),
         ),
-        { type: 'required_files' },
-    )
+    ).toEqual({ type: 'required_files' })
+})
+
+it('loader processor progress uses percentages on both tracks without byte formatting', () => {
+    const job = progressJob({
+        phase: 'running_loader_processors',
+        progress: { current: 7, total: 10 },
+        parallel: { phase: 'running_loader_processors', current: 7, total: 10 },
+    })
+    const formatBytes = vi.fn((value: number) => `${value} B`)
+    for (const source of [installProgressTextSource(job), parallelInstallProgressTextSource(job)]) {
+        expect(source).toEqual({ type: 'percentage', current: 7, total: 10 })
+        expect(formatInstallProgressText(source, formatBytes)).toBe('70%')
+    }
+    expect(formatBytes).not.toHaveBeenCalled()
+})
+
+it('parallel download units come from their own phase and Java step', () => {
+    for (const [phase, details, expectedType] of [
+        ['downloading_minecraft', { type: 'empty' }, 'bytes'],
+        ['downloading_pack_file', { type: 'empty' }, 'bytes'],
+        ['preparing_java', { type: 'java', step: 'downloading' }, 'bytes'],
+        ['preparing_java', { type: 'java', step: 'extracting' }, 'phase'],
+        ['resolving_loader', { type: 'empty' }, 'phase'],
+    ] as const) {
+        const source = parallelInstallProgressTextSource(
+            progressJob({
+                phase: 'downloading_content',
+                progress: { current: 2, total: 3 },
+                details: { type: 'java', step: 'downloading' },
+                summary: { files_completed: 3, bytes_downloaded: 900, bytes_total: 1000 },
+                parallel: { phase, current: 4, total: 12, details },
+            }),
+        )
+        expect(source.type).toBe(expectedType)
+        expect(formatInstallProgressText(source, (value) => `${value} B`)).toBe(
+            expectedType === 'bytes' ? '4 B / 12 B' : '',
+        )
+    }
+})
+
+it('indeterminate loader progress does not invent a percentage on either track', () => {
+    for (const total of [0, Number.NaN, Number.POSITIVE_INFINITY]) {
+        const job = progressJob({
+            phase: 'running_loader_processors',
+            progress: { current: 0, total },
+            parallel: { phase: 'running_loader_processors', current: 0, total },
+        })
+        expect(installProgressTextSource(job)).toEqual({ type: 'phase' })
+        expect(parallelInstallProgressTextSource(job)).toEqual({ type: 'phase' })
+    }
+    expect(parallelInstallProgressTextSource(progressJob())).toEqual({ type: 'phase' })
+})
+
+it('loader percentages stay within zero and one hundred and round to whole numbers', () => {
+    for (const [current, total, label] of [
+        [0, 10, '0%'],
+        [1, 3, '33%'],
+        [10, 10, '100%'],
+        [12, 10, '100%'],
+    ] as const) {
+        const source = installProgressTextSource(
+            progressJob({ phase: 'running_loader_processors', progress: { current, total } }),
+        )
+        expect(formatInstallProgressText(source, String)).toBe(label)
+    }
 })

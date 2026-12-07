@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import type { Labrinth } from '@modrinth/api-client'
 import type { Component, ComputedRef, MaybeRef, Ref, ShallowRef } from 'vue'
 import type { RouteLocationRaw } from 'vue-router'
@@ -5,6 +9,7 @@ import type { RouteLocationRaw } from 'vue-router'
 import { createContext } from '#ui/providers/create-context'
 import type { FilterType, FilterValue, SortType, Tags } from '#ui/utils/search'
 
+import type { BrowseCommittedSearch } from '../composables/use-browse-search'
 import type {
     BrowseDisplayMode,
     BrowseDisplayModeOption,
@@ -28,16 +33,20 @@ export interface BrowseManagerContext {
     serverToggledGroups: Ref<string[]>
     effectiveSortTypes: ComputedRef<readonly SortType[]>
     effectiveCurrentSortType: Ref<SortType>
+    filtersReady?: Ref<boolean>
+    committed?: ShallowRef<BrowseCommittedSearch | null>
     loading: Ref<boolean>
     searchError?: Ref<string | null>
     projectHits: ShallowRef<BrowseSearchResponse['projectHits']>
     serverHits: ShallowRef<BrowseSearchResponse['serverHits']>
     totalHits: Ref<number>
     pageCount: ComputedRef<number>
+    pageCountKnown?: ComputedRef<boolean>
+    cursorPaged?: ComputedRef<boolean>
     maxResults: Ref<number>
     currentPage: Ref<number>
     isServerType: ComputedRef<boolean>
-    effectiveLayout: ComputedRef<'list' | 'grid'>
+    effectiveLayout: ComputedRef<'list' | 'compact' | 'grid'>
     deprioritizedTags: ComputedRef<string[]>
     excludeLoaders: ComputedRef<boolean>
     refreshSearch: () => Promise<void>
@@ -45,14 +54,14 @@ export interface BrowseManagerContext {
     clearSearch: () => void
     onFilterChange: () => void
 
-    getProjectLink: (result: Labrinth.Search.v2.ResultSearchProject) => string | RouteLocationRaw
+    getProjectLink: (
+        result: BrowseSearchResponse['projectHits'][number],
+    ) => string | RouteLocationRaw
     getServerProjectLink: (
         result: Labrinth.Search.v3.ResultSearchProject,
     ) => string | RouteLocationRaw
 
-    selectableProjectTypes: ComputedRef<
-        { label: string; href: string; shown?: boolean; onboardingId?: string }[]
-    >
+    selectableProjectTypes: ComputedRef<{ label: string; href: string; shown?: boolean }[]>
     showProjectTypeTabs: ComputedRef<boolean>
 
     variant: 'app' | 'web'

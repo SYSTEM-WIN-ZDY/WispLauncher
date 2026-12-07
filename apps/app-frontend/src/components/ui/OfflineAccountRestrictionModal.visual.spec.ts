@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import { I18N_INJECTION_KEY } from '@modrinth/ui'
 import { flushPromises, mount } from '@vue/test-utils'
 import { expect, it, vi } from 'vitest'
@@ -29,7 +32,8 @@ it.each([
                     [Symbol.for('modrinth:notificationManager')]: { addNotification },
                     [I18N_INJECTION_KEY as symbol]: {
                         locale: ref(locale),
-                        t: (key: string) => messages[key as keyof typeof messages]?.message ?? key,
+                        t: (key: string) =>
+                            (messages as Record<string, { message?: string }>)[key]?.message ?? key,
                         setLocale: () => {},
                     },
                 },

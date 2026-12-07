@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 use super::super::model::InstallContentBatchItem;
 use super::*;
 
@@ -136,6 +140,7 @@ pub(super) async fn run_request(
         InstallRequest::CreateModpackInstance {
             location,
             post_install_edit,
+            ..
         } => {
             let Some(instance_id) = current_instance_id(job_state) else {
                 return Err(crate::ErrorKind::InputError(
@@ -538,11 +543,11 @@ pub(super) async fn run_request(
             if let Some(manual_download) = result.manual_download {
                 let path = format!("saves/{}", manual_download.file_name);
                 let manual_url = manual_download.website_url.clone().or_else(|| {
-					Some(format!(
-						"https://www.curseforge.com/minecraft/worlds/{}/download/{}",
-						manual_download.project_slug, manual_download.file_id
-					))
-				});
+                    Some(format!(
+                        "https://www.curseforge.com/minecraft/worlds/{}/download/{}",
+                        manual_download.project_slug, manual_download.file_id
+                    ))
+                });
                 reporter
                     .record_events(vec![
                         InstallJobEventKind::ContentFileSkipped {
@@ -681,6 +686,10 @@ pub(super) async fn run_request(
             file_id,
         } => {
             prepare_existing_rollback(job_state, state, &instance_id).await?;
+            recovery::prepare_existing_pack_update_rollback(
+                job_id, job_state, state,
+            )
+            .await?;
             crate::state::instances::commands::set_instance_install_stage(
                 &instance_id,
                 InstanceInstallStage::PackInstalling,

@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import {
     buildLocaleMessages,
     createMessageCompiler,
@@ -48,7 +52,7 @@ export async function setAppLocale(locale: string): Promise<void> {
     await localeLoader.select(availableLocales.includes(locale) ? locale : 'en-US')
 }
 
-const STARTUP_LOCALE_KEY = 'wisp.startup-locale'
+const STARTUP_LOCALE_KEY = 'axolotl.startup-locale'
 
 export async function initializeLocale(): Promise<void> {
     let storedLocale: string | null = null
@@ -81,7 +85,7 @@ export function resolveInitialLocale(preferredLocales: readonly string[]): strin
 }
 
 export const SYSTEM_LOCALE_VALUE = 'system'
-const FOLLOW_SYSTEM_LOCALE_KEY = 'wisp.follow-system-locale'
+const FOLLOW_SYSTEM_LOCALE_KEY = 'axolotl.follow-system-locale'
 
 function preferredNavigatorLocales(): readonly string[] {
     return navigator.languages?.length ? navigator.languages : [navigator.language ?? 'en-US']

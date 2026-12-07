@@ -1,3 +1,7 @@
+<!-- SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors -->
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup lang="ts">
 import {
     DragDropProvider,
@@ -22,7 +26,6 @@ import {
     Admonition,
     Avatar,
     Button,
-    type ButtonMenuOption,
     type ComboboxOption,
     commonMessages,
     ConfirmModal,
@@ -66,6 +69,7 @@ import {
     type ScreenshotGroup,
     type ScreenshotGroupImport,
     type ScreenshotKey,
+    type ScreenshotScanResult,
     set_screenshot_group_memberships,
 } from '@/helpers/instance'
 import { MAX_INSTANCE_GROUP_NAME_LENGTH } from '@/helpers/instance-groups'
@@ -80,6 +84,7 @@ import {
 import ScreenshotDragGather from './drag-gather.vue'
 import ScreenshotDragPreview from './drag-preview.vue'
 import ScreenshotGroupSection from './group.vue'
+import { screenshotRenderWindows } from './screenshot-render-window'
 import {
     createScreenshotSelection,
     isSelectionModifier,
@@ -135,7 +140,6 @@ const SCREENSHOT_GRID_GAP = 12
 const SCREENSHOT_GROUP_SPACING = 12
 const SCREENSHOT_GROUP_HEADER_HEIGHT = 40
 const SCREENSHOT_GROUP_CONTENT_SPACING = 10
-const SCREENSHOT_GROUP_OVERSCAN = 2000
 const SCREENSHOT_GRID_MIN_HEIGHT = 45
 const FALLBACK_SCREENSHOT_CARD_WIDTH = 320
 
@@ -342,11 +346,20 @@ const messages = defineMessages({
 })
 
 const screenshotsQuery = useQuery(
-    computed(() =>
-        props.instanceId
-            ? instanceScreenshotsQueryOptions(props.instanceId)
-            : syncedScreenshotsQueryOptions(),
-    ),
+    computed<{
+        queryKey: readonly unknown[]
+        queryFn: () => Promise<ScreenshotScanResult>
+    }>(() => ({
+        queryKey: props.instanceId
+            ? screenshotKeys.instance(props.instanceId)
+            : screenshotKeys.synced(),
+        queryFn: async (): Promise<ScreenshotScanResult> => {
+            const options = props.instanceId
+                ? instanceScreenshotsQueryOptions(props.instanceId)
+                : syncedScreenshotsQueryOptions()
+            return (options.queryFn as () => Promise<ScreenshotScanResult>)()
+        },
+    })),
 )
 const instancesQuery = useQuery(instanceListQueryOptions())
 const screenshotGroupsQuery = useQuery(screenshotGroupsQueryOptions())
@@ -387,10 +400,11 @@ const screenshotsError = computed(() => {
         (groupBy.value === 'custom' ? screenshotGroupsQuery.error.value : null)
     if (!error) return null
     if (error instanceof Error) return error
-    if (typeof error === 'object' && error !== null && 'message' in error) {
-        return new Error(String(error.message))
+    const unknownError: unknown = error
+    if (typeof unknownError === 'object' && unknownError !== null && 'message' in unknownError) {
+        return new Error(String((unknownError as { message: unknown }).message))
     }
-    return new Error(String(error))
+    return new Error(String(unknownError))
 })
 const hasScreenshotViewData = computed(
     () =>
@@ -626,45 +640,24 @@ const screenshotGroupLayouts = computed<ScreenshotGroupLayout[]>(() => {
 
 const virtualizedScreenshotGroups = computed<VirtualizedScreenshotGroupLayout[]>(() => {
     const hasViewport = Boolean(screenshotListContainer.value && screenshotScrollContainer.value)
-    const viewportStart = hasViewport
-        ? Math.max(0, screenshotListScrollTop.value - SCREENSHOT_GROUP_OVERSCAN)
-        : 0
+    const viewportStart = hasViewport ? Math.max(0, screenshotListScrollTop.value) : 0
     const viewportEnd = hasViewport
-        ? screenshotListScrollTop.value + screenshotViewportHeight.value + SCREENSHOT_GROUP_OVERSCAN
-        : SCREENSHOT_GROUP_OVERSCAN
-
-    return screenshotGroupLayouts.value.map((layout) => {
-        const isInRenderRange =
-            layout.top + layout.height >= viewportStart && layout.top <= viewportEnd
-        if (!layout.isOpen || layout.group.screenshots.length === 0) {
-            return { ...layout, renderedScreenshots: [], virtualGridTop: 0 }
-        }
-        if (!isInRenderRange) {
-            return { ...layout, renderedScreenshots: [], virtualGridTop: 0 }
-        }
-
-        const rowCount = Math.ceil(layout.group.screenshots.length / screenshotColumnCount.value)
-        const firstRow = Math.min(
-            rowCount,
-            Math.max(0, Math.floor((viewportStart - layout.gridTop) / screenshotRowHeight.value)),
-        )
-        const lastRow = Math.min(
-            rowCount,
-            Math.max(
-                firstRow,
-                Math.ceil(
-                    (viewportEnd - layout.gridTop + SCREENSHOT_GRID_GAP) /
-                        screenshotRowHeight.value,
-                ),
-            ),
-        )
-        const firstScreenshot = firstRow * screenshotColumnCount.value
-        const lastScreenshot = lastRow * screenshotColumnCount.value
-
+        ? screenshotListScrollTop.value + screenshotViewportHeight.value
+        : 0
+    const layouts = screenshotGroupLayouts.value
+    const windows = screenshotRenderWindows(
+        layouts.map((layout) => ({ ...layout, count: layout.group.screenshots.length })),
+        viewportStart,
+        viewportEnd,
+        screenshotColumnCount.value,
+        screenshotRowHeight.value,
+    )
+    return layouts.map((layout, index) => {
+        const window = windows[index]
         return {
             ...layout,
-            renderedScreenshots: layout.group.screenshots.slice(firstScreenshot, lastScreenshot),
-            virtualGridTop: firstRow * screenshotRowHeight.value,
+            renderedScreenshots: layout.group.screenshots.slice(window.start, window.end),
+            virtualGridTop: window.top,
         }
     })
 })
@@ -894,7 +887,7 @@ watch(
 )
 
 useAppEvent('instance', (event) => {
-    if (event.event !== 'screenshots_updated') return
+    if (event.event !== 'screenshots_updated' || !event.instance_id) return
     void invalidateScreenshots([event.instance_id])
 })
 
@@ -1176,7 +1169,7 @@ function requestDelete(screenshot: InstanceScreenshot, fromPreview = false) {
 
 function showScreenshotOptions(screenshot: InstanceScreenshot, event: MouseEvent) {
     screenshotOptionsTarget.value = screenshot
-    const options: ButtonMenuOption[] = [
+    const options: Parameters<InstanceType<typeof ContextMenu>['open']>[1] = [
         ...(event.type === 'contextmenu'
             ? [
                   {

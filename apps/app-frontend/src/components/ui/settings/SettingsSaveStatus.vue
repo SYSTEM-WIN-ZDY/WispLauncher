@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup lang="ts">
 import { SpinnerIcon } from '@modrinth/assets'
 import { Button, defineMessages, useVIntl } from '@modrinth/ui'
@@ -35,7 +38,7 @@ const statusMessage = {
         role="status"
     >
         <SpinnerIcon v-if="props.status === 'saving'" class="size-3.5 animate-spin" />
-        <span>{{ props.status === 'idle' ? '' : formatMessage(statusMessage[props.status]) }}</span>
+        <span>{{ formatMessage(statusMessage[props.status]) }}</span>
         <Button
             v-if="props.status === 'error' && props.retry"
             type="quiet"

@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import type { Labrinth } from '@modrinth/api-client'
 import type { Component } from 'vue'
 import type { RouteLocationRaw } from 'vue-router'
@@ -27,6 +31,7 @@ export interface BrowseSearchResponse {
         }
     })[]
     serverHits: Labrinth.Search.v3.ResultSearchProject[]
+    resourceNotice?: string
     total_hits: number
     has_more?: boolean
     total_precision?: 'exact' | 'estimate' | 'unknown'
@@ -45,11 +50,8 @@ export interface BrowseInstallContext {
     name: string
     loader: string
     gameVersion: string
-    serverId?: string | null
-    upstream?: { project_id?: string | null } | null
     iconSrc?: string | null
     iconFrameless?: boolean
-    isMedal?: boolean
     backUrl: string | RouteLocationRaw
     backLabel: string
     heading: string

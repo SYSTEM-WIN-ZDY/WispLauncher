@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 use super::events::InstallProgressReporter;
 use super::model::{
     DownloadItemStatus, InstallJobEventKind, InstallJobSnapshot,
@@ -207,9 +210,11 @@ async fn scan_missing_modpack_files_in_at(
     let mut checked_candidates = 0;
     let mut errors = Vec::new();
     let groups = group_candidates_by_item(candidates.stable);
-    let _permit = state.install_job_semaphore.acquire().await?;
+    // No slot means the job finished or started canceling meanwhile: then
+    // nothing is imported and the scan reports the job as it now stands.
+    let slot = runner::recovery_execution_slot(&state, job_id).await?;
     let current = store::get_required(job_id, &state).await?;
-    if current.status == InstallJobStatus::WaitingForUser {
+    if slot.is_some() && current.status == InstallJobStatus::WaitingForUser {
         let concurrency = crate::util::download::task_concurrency_limit(&state)
             .unwrap_or_else(|| groups.len().max(1));
         let results =
@@ -695,7 +700,12 @@ pub async fn retry_missing_modpack_file(
     item_id: String,
 ) -> crate::Result<InstallJobSnapshot> {
     let state = State::get().await?;
-    let _permit = state.install_job_semaphore.acquire().await?;
+    let Some(_slot) = runner::recovery_execution_slot(&state, job_id).await?
+    else {
+        // The job finished or started canceling while this waited; answer
+        // with its current state instead of recovering anything.
+        return Ok(store::get_required(job_id, &state).await?.snapshot());
+    };
     let current = store::get_required(job_id, &state).await?;
     if missing_item_is_resolved(&current, &item_id)? {
         return Ok(current.snapshot());
@@ -743,7 +753,6 @@ pub async fn retry_missing_modpack_file(
             ),
         &target,
         &state.download_semaphore,
-        &state.pool,
         None,
     )
     .await;
@@ -785,7 +794,12 @@ pub async fn import_missing_modpack_file(
     selected_file_path: PathBuf,
 ) -> crate::Result<InstallJobSnapshot> {
     let state = State::get().await?;
-    let _permit = state.install_job_semaphore.acquire().await?;
+    let Some(_slot) = runner::recovery_execution_slot(&state, job_id).await?
+    else {
+        // The job finished or started canceling while this waited; answer
+        // with its current state instead of recovering anything.
+        return Ok(store::get_required(job_id, &state).await?.snapshot());
+    };
     let current = store::get_required(job_id, &state).await?;
     if missing_item_is_resolved(&current, &item_id)? {
         return Ok(current.snapshot());
@@ -1518,14 +1532,22 @@ mod tests {
             original_stamp.clone(),
         );
 
-        tokio::fs::remove_file(&path).await.unwrap();
-        crate::util::io::write(&path, b"correct!").await.unwrap();
+        // Replace through a second file instead of delete-then-create: tmpfs
+        // hands the released inode straight back, which would make the
+        // replacement byte-, time- and identity-identical to the original and
+        // turn this into a test of nothing. Both files exist together, so the
+        // new one is guaranteed to carry a different identity.
+        let replacement = directory.path().join("replacement.bin");
+        crate::util::io::write(&replacement, b"correct!")
+            .await
+            .unwrap();
         std::fs::File::options()
             .write(true)
-            .open(&path)
+            .open(&replacement)
             .unwrap()
             .set_modified(original_modified)
             .unwrap();
+        crate::util::io::atomically_replace_file(&replacement, &path).unwrap();
 
         let replacement = collect_download_candidates(
             job_id,
@@ -1565,6 +1587,7 @@ mod tests {
                     path: PathBuf::from("test.mrpack"),
                 },
                 post_install_edit: None,
+                game_dir_override: None,
             });
         job_state.record_event(InstallJobEventKind::ContentFileQueued {
             path: "mods/resolved.bin".to_string(),
@@ -1807,6 +1830,20 @@ mod tests {
             .is_err()
         );
 
+        // These status-validation probes are no longer active tasks. The
+        // resumed waiting task must own the instance by itself.
+        for probe in [queued_job_id, resolved_queued_job_id] {
+            let record = store::get_required(probe, &state).await.unwrap();
+            store::update_status(
+                probe,
+                InstallJobStatus::Canceled,
+                &record.state,
+                &state,
+            )
+            .await
+            .unwrap();
+        }
+
         let target = instance_base.join(&first.target_path);
         crate::util::io::create_dir_all(target.parent().unwrap())
             .await
@@ -1849,7 +1886,7 @@ mod tests {
             )
         );
         let scan_result = scan_result.unwrap();
-        assert!(manual_result.is_ok());
+        assert!(manual_result.is_ok(), "{manual_result:?}");
         assert!(
             scan_result.imported_item_ids.is_empty()
                 || scan_result.imported_item_ids == vec![first.item_id.clone()]

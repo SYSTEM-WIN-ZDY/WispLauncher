@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import type { Labrinth } from '@modrinth/api-client'
 import type { ContentInstallInstance, ContentInstallProjectInfo, ContentItem } from '@modrinth/ui'
 import { useDebugLogger, useVIntl } from '@modrinth/ui'
@@ -33,8 +37,9 @@ import {
     installJobInstanceId,
     wait_for_install_job,
 } from '@/helpers/install'
-import { edit, get, get_install_candidates, list } from '@/helpers/instance'
+import { edit, get, get_content_snapshot, get_install_candidates, list } from '@/helpers/instance'
 import { getDisplayInstanceIcon } from '@/helpers/instance-icons'
+import { resourceFailureFeedback } from '@/helpers/resource-operation-feedback'
 import { type ResourceType, sourceResource } from '@/helpers/resources'
 import { get_game_versions } from '@/helpers/tags'
 import type { GameInstance, InstanceLoader } from '@/helpers/types'
@@ -260,6 +265,7 @@ export function createContentInstall(opts: {
         source: string,
         callback: ContentInstallCallback,
         createInstanceCallback: (instanceId: string) => void,
+        gameDirOverride?: string | null,
     ) {
         const curseForgeLink = {
             type: 'curseforge_modpack' as const,
@@ -275,6 +281,7 @@ export function createContentInstall(opts: {
             loaderVersion: 'latest',
             iconPath: project.icon_url ?? null,
             link: curseForgeLink,
+            gameDirOverride,
         })
         const createdInstanceId = installJobInstanceId(job)
         debugState('createAndInstallCurseForgeModpack', {
@@ -636,7 +643,7 @@ export function createContentInstall(opts: {
             instanceId: instance.id,
             installedCount: result.installed.length,
             manualCount: (result.manualDownloads ?? []).length,
-            failedCount: (result.failed ?? []).length,
+            failedCount: result.failedDownloads.length,
         })
 
         showManualCurseForgeDownloads(instance.id, result)
@@ -695,6 +702,62 @@ export function createContentInstall(opts: {
         )[project.project_type]
         if (!resourceType)
             throw new Error(formatMessage(contentInstallMessages.errorMessages.unsupportedType))
+        if (resourceType !== 'dataPack') {
+            const snapshot = await get_content_snapshot(instance.id, true)
+            const directories: Partial<Record<ResourceType, string>> = {
+                mod: 'mods',
+                plugin: 'plugins',
+                resourcePack: 'resourcepacks',
+                shader: 'shaderpacks',
+            }
+            const directory = directories[resourceType]
+            const projectType = resourceType === 'shader' ? 'shaderpack' : project.project_type
+            const matching = snapshot.items.filter((item) => {
+                if (
+                    item.projectType !== projectType ||
+                    item.expectedRelativePath.replace(/\\/g, '/').split('/')[0] !== directory
+                )
+                    return false
+                const artifactProject = item.artifactRef?.release.project
+                return (
+                    (artifactProject?.source === provider &&
+                        artifactProject.projectId === projectId) ||
+                    (item.provider === provider && item.providerProjectId === projectId) ||
+                    item.content?.provider_refs.some(
+                        (reference) =>
+                            reference.provider === provider &&
+                            String(reference.project_id) === projectId,
+                    )
+                )
+            })
+            if (matching.length > 1)
+                throw new Error(
+                    resourceFailureFeedback('identity is ambiguous', formatMessage).detail,
+                )
+            const existing = matching[0]
+            if (existing) {
+                if (
+                    !existing.entryId ||
+                    existing.materializationState !== 'present' ||
+                    !existing.capabilities.canChangeVersion
+                )
+                    throw new Error(
+                        resourceFailureFeedback('entry ownership is unconfirmed', formatMessage)
+                            .detail,
+                    )
+                const job = await resourcePreview.show({
+                    instanceId: instance.id,
+                    instanceName: instance.name,
+                    intent: 'switchVersion',
+                    entryIds: [existing.entryId],
+                    release: { project: { source: provider, projectId }, releaseId: version.id },
+                    installDependencies: themeStore.getFeatureFlag('auto_install_dependencies'),
+                })
+                return job
+                    ? { job, versionId: version.id, installedProjectIds: [project.id] }
+                    : null
+            }
+        }
         const result = await resourcePreview.showInstallSelection({
             instanceId: instance.id,
             instanceName: instance.name,
@@ -1003,6 +1066,7 @@ export function createContentInstall(opts: {
         if (!incompatibilityWarningInstalled) removeInstallingItems(instance.id, [project.id])
         callback(result.versionId, result.installedProjectIds)
         markInstanceContentChanged(instance.id)
+        await nextTick()
         incompatibilityWarningModalRef?.hide()
         removeInstallingItems(instance.id, [project.id])
 
@@ -1675,7 +1739,11 @@ export function createContentInstall(opts: {
             curseForgeManualDownloadsModalRef?.show({ items, instanceId })
         },
         handleCurseForgeManualDownloadsImported,
-        async handleModpackInstall(versionId: string, name: string) {
+        async handleModpackInstall(
+            versionId: string,
+            name: string,
+            gameDirOverride?: string | null,
+        ) {
             if (!pendingModpackInstall) return
             const { project, source, callback, createInstanceCallback, provider } =
                 pendingModpackInstall
@@ -1712,6 +1780,7 @@ export function createContentInstall(opts: {
                     source,
                     callback,
                     createInstanceCallback,
+                    gameDirOverride,
                 ).catch((error) => {
                     callback()
                     throw error
@@ -1727,6 +1796,7 @@ export function createContentInstall(opts: {
                     icon_url: project.icon_url,
                 },
                 { name },
+                gameDirOverride,
             ).catch((error) => {
                 callback()
                 throw error

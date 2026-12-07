@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -475,6 +478,7 @@ pub fn install(window: &WebviewWindow) -> tauri::Result<()> {
     })
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn update_traffic_lights_anchor(
     window: WebviewWindow,

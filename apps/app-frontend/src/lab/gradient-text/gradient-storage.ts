@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import {
     cloneGradientDocument,
     DEFAULT_GRADIENT_COLORS,
@@ -28,7 +31,7 @@ export type GradientTextLabState = {
 
 type StorageLike = Pick<Storage, 'getItem' | 'setItem'>
 
-export const GRADIENT_TEXT_STORAGE_KEY = 'wisp.lab.gradient-text.v1'
+export const GRADIENT_TEXT_STORAGE_KEY = 'axolotl.lab.gradient-text.v1'
 
 export function createDefaultGradientTextState(): GradientTextLabState {
     return {

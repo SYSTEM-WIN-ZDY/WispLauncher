@@ -1,3 +1,7 @@
+<!-- SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors -->
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <template>
     <NewModal ref="modal" :header="formatMessage(messages.header)" :closable="!loading" no-padding>
         <div class="flex max-w-[500px] flex-col gap-6 p-6">
@@ -17,16 +21,6 @@
                                 : formatMessage(messages.gameVersionWarningBody)
                         }}
                     </span>
-                    <div v-if="variant === 'loader-change'">
-                        <Button
-                            type="colored"
-                            color="red"
-                            :disabled="loading"
-                            @click="handleResetServer"
-                            ><TrashIcon class="size-5" />
-                            {{ formatMessage(commonMessages.resetServerButton) }}
-                        </Button>
-                    </div>
                 </div>
             </Admonition>
         </div>
@@ -72,14 +66,7 @@
 </template>
 
 <script setup lang="ts">
-import {
-    CircleAlertIcon,
-    HammerIcon,
-    PowerOffIcon,
-    SpinnerIcon,
-    TrashIcon,
-    XIcon,
-} from '@modrinth/assets'
+import { CircleAlertIcon, HammerIcon, PowerOffIcon, SpinnerIcon, XIcon } from '@modrinth/assets'
 import { ref } from 'vue'
 
 import Admonition from '#ui/components/base/Admonition.vue'
@@ -101,7 +88,6 @@ const emit = defineEmits<{
     'confirm-loader-change': []
     'auto-fix': []
     'disable-conflicts': []
-    'reset-server': []
     cancel: []
 }>()
 
@@ -131,11 +117,6 @@ function handleAutoFix() {
 function handleDisableConflicts() {
     loadingAction.value = 'disable-conflicts'
     emit('disable-conflicts')
-}
-
-function handleResetServer() {
-    hide()
-    emit('reset-server')
 }
 
 const messages = defineMessages({

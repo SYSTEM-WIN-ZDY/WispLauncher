@@ -1,12 +1,14 @@
+<!-- SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors -->
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup lang="ts">
 import GridDisplay from '@/components/GridDisplay.vue'
+import type { GameInstance } from '@/helpers/types'
 
-defineProps({
-    instances: {
-        type: Array,
-        required: true,
-    },
-})
+defineProps<{
+    instances: GameInstance[]
+}>()
 </script>
 <template>
     <GridDisplay

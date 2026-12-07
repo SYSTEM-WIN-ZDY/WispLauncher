@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import Fuse from 'fuse.js'
 import type { ComputedRef, Ref } from 'vue'
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
@@ -15,19 +18,10 @@ import {
 } from './content-filter-state'
 import type { ContentFilterOption } from './content-filtering'
 import { hasContentUpdate, isDisabledContentItem, isEnabledContentItem } from './content-filtering'
+import { getContentTabMap } from './content-tab-memory'
 
 // Re-export utility functions and types for convenience
 export type { ContentFilterOption } from './content-filtering'
-
-// ---- window 级内存持久化（导航切换保留，关软件丢弃） ----
-
-const memory: Record<string, Map<string, unknown>> = ((
-    window as unknown as { __ctMemory?: Record<string, Map<string, unknown>> }
-).__ctMemory ??= {})
-function getMap<K, V>(namespace: string): Map<K, V> {
-    if (!memory[namespace]) memory[namespace] = new Map<string, unknown>()
-    return memory[namespace] as Map<K, V>
-}
 
 // ---- types ----
 
@@ -36,6 +30,8 @@ export interface ContentPipelineConfig {
     modpackItems?: Ref<ContentItem[] | undefined>
     duplicateItems?: Ref<ContentItem[] | undefined>
     sortItems: (items: ContentItem[]) => ContentItem[]
+    /** An explicit sort/locale change starts a new order; enrichment keeps row positions. */
+    sortKey?: Ref<string> | ComputedRef<string>
     getItemId: (item: ContentItem) => string
     showTypeFilters?: boolean
     showUpdateFilter?: boolean
@@ -101,7 +97,7 @@ export function useContentPipeline(config: ContentPipelineConfig) {
         return Array.isArray(value) ? value : [value]
     }
 
-    const filterMemory = getMap<string, { type: string[]; status: string[] }>('filter')
+    const filterMemory = getContentTabMap<string, { type: string[]; status: string[] }>('filter')
     const savedFilters = memoryKey ? filterMemory.get(memoryKey) : undefined
     const selectedTypeFilter = ref<string[]>(
         normalizeTypeFilters(initialFilters?.typeFilters ?? savedFilters?.type),
@@ -133,7 +129,7 @@ export function useContentPipeline(config: ContentPipelineConfig) {
 
     // ---- search state ----
 
-    const searchMemory = getMap<string, string>('search')
+    const searchMemory = getContentTabMap<string, string>('search')
     const searchKey = memoryKey ? `${memoryKey}:search` : ''
     const searchQuery = ref(searchKey ? (searchMemory.get(searchKey) ?? '') : '')
 
@@ -148,24 +144,58 @@ export function useContentPipeline(config: ContentPipelineConfig) {
         threshold: 0.4,
         distance: 100,
     })
+    let indexedCollection: ContentItem[] | undefined
 
-    // ---- sorted items (computed because they only depend on items + sortMode) ----
+    function orderedItems(source: () => ContentItem[]) {
+        let previousKey: string | undefined
+        let order: string[] = []
+        return computed(() => {
+            const raw = source()
+            const key = config.sortKey?.value
+            if (key === undefined) return sortItems(raw)
+            const remaining = new Map(raw.map((item) => [getItemId(item), item]))
+            const next: ContentItem[] = []
+            if (key === previousKey) {
+                for (const id of order) {
+                    const item = remaining.get(id)
+                    if (!item) continue
+                    next.push(item)
+                    remaining.delete(id)
+                }
+            }
+            // Only new rows need sorting during enrichment. Always return the
+            // current row objects so updates and filters remain progressive.
+            if (remaining.size) next.push(...sortItems([...remaining.values()]))
+            previousKey = key
+            order = next.map(getItemId)
+            return next
+        })
+    }
 
-    const sortedItems = computed(() => sortItems(items.value))
+    const sortedItems = orderedItems(() => items.value)
 
-    const modpackItemsNoUpdate = computed(() => {
+    const modpackItemsNoUpdate = orderedItems(() => {
         const raw = modpackItems?.value ?? []
-        return sortItems(
-            raw.map((item) => ({
-                ...item,
-                update: null,
-            })),
-        )
+        return raw.map((item) => ({
+            ...item,
+            update: null,
+        }))
+    })
+
+    const searchCollection = computed(() => {
+        const seenIds = new Set<string>()
+        return [...sortedItems.value, ...modpackItemsNoUpdate.value].filter((item) => {
+            const id = getItemId(item)
+            if (seenIds.has(id)) return false
+            seenIds.add(id)
+            return true
+        })
     })
 
     const filterValidationOptions = computed(() => {
         const type = new Set<string>()
         const status = new Set<string>()
+        if (showUpdateFilter) status.add('updates')
         const allItems = [...modpackItemsNoUpdate.value, ...sortedItems.value]
         const duplicateItemIds = new Set(
             (duplicateItems?.value ?? []).map((item) => getItemId(item)),
@@ -173,7 +203,6 @@ export function useContentPipeline(config: ContentPipelineConfig) {
 
         for (const item of allItems) {
             type.add(normalizeProjectType(item.project_type))
-            if (showUpdateFilter && hasContentUpdate(item)) status.add('updates')
             if (isEnabledContentItem(item)) status.add('enabled')
             if (isDisabledContentItem(item)) status.add('disabled')
         }
@@ -222,6 +251,11 @@ export function useContentPipeline(config: ContentPipelineConfig) {
         // Step 1: Fuse search once (old code calls fuse.search 3 times, we call once)
         let fuseResults: ContentItem[] | null = null
         if (query) {
+            const collection = searchCollection.value
+            if (indexedCollection !== collection) {
+                fuse.setCollection(collection)
+                indexedCollection = collection
+            }
             fuseResults = fuse.search(query).map((r) => r.item)
         }
 
@@ -256,7 +290,7 @@ export function useContentPipeline(config: ContentPipelineConfig) {
         const hasEnabled = typeFiltered.some(isEnabledContentItem)
         const hasDisabled = typeFiltered.some(isDisabledContentItem)
         const availableStatusFilters = new Set<string>()
-        if (showUpdateFilter && typeFiltered.some((item) => hasContentUpdate(item))) {
+        if (showUpdateFilter) {
             availableStatusFilters.add('updates')
         }
         if (hasEnabled) availableStatusFilters.add('enabled')
@@ -323,7 +357,10 @@ export function useContentPipeline(config: ContentPipelineConfig) {
 
         // Step 6: Build row2FilterOptions from typeFiltered (same as old code)
         const row2: ContentFilterOption[] = []
-        if (showUpdateFilter && typeFiltered.some((m) => hasContentUpdate(m))) {
+        if (
+            showUpdateFilter &&
+            (statusFilters.includes('updates') || typeFiltered.some((m) => hasContentUpdate(m)))
+        ) {
             row2.push({ id: 'updates', label: formatMessage(filterMessages.updates) })
         }
         if (hasEnabled && hasDisabled) {
@@ -374,54 +411,35 @@ export function useContentPipeline(config: ContentPipelineConfig) {
         }
     }
 
-    // Trigger pipeline when any dependency changes (debounced)
+    let hasContentSnapshot = false
+    // Publish the first snapshot before rendering; batch only subsequent enrichment.
     watch(
-        [
-            sortedItems,
-            modpackItemsNoUpdate,
-            duplicateItems,
-            searchQuery,
-            selectedTypeFilter,
-            selectedStatusFilters,
-        ],
+        [sortedItems, modpackItemsNoUpdate, () => duplicateItems?.value],
         () => {
-            if (pipelineTimer) clearTimeout(pipelineTimer)
+            if (!hasContentSnapshot) {
+                result.value = runPipeline()
+                hasContentSnapshot = searchableItemCount.value > 0
+                return
+            }
+            if (pipelineTimer) return
             pipelineTimer = setTimeout(() => {
+                pipelineTimer = null
                 result.value = runPipeline()
             }, 100)
         },
         { immediate: true },
     )
 
-    // Update Fuse index asynchronously when items change (separate from pipeline)
+    // User choices should commit in the next render, independently of enrichment batching.
     watch(
-        () => [sortedItems.value, modpackItemsNoUpdate.value] as const,
-        ([sorted, modpack]) => {
-            const seenIds = new Set<string>()
-            const collection: ContentItem[] = []
-
-            for (const item of sorted) {
-                const id = getItemId(item)
-                if (!seenIds.has(id)) {
-                    seenIds.add(id)
-                    collection.push(item)
-                }
+        [searchQuery, selectedTypeFilter, selectedStatusFilters, () => config.sortKey?.value],
+        () => {
+            if (pipelineTimer) {
+                clearTimeout(pipelineTimer)
+                pipelineTimer = null
             }
-
-            for (const item of modpack) {
-                const id = getItemId(item)
-                if (!seenIds.has(id)) {
-                    seenIds.add(id)
-                    collection.push(item)
-                }
-            }
-
-            // Use setTimeout to avoid blocking the main thread
-            setTimeout(() => {
-                fuse.setCollection(collection)
-            }, 0)
+            result.value = runPipeline()
         },
-        { immediate: true },
     )
 
     // ---- filter API (compatible with old interface) ----
@@ -519,6 +537,7 @@ export function useContentPipeline(config: ContentPipelineConfig) {
     )
 
     onBeforeUnmount(() => {
+        if (pipelineTimer) clearTimeout(pipelineTimer)
         if (pruneTimer) clearTimeout(pruneTimer)
     })
 
@@ -527,6 +546,11 @@ export function useContentPipeline(config: ContentPipelineConfig) {
             selectedTypeFilter.value = selectedTypeFilter.value.includes(filterId)
                 ? selectedTypeFilter.value.filter((id) => id !== filterId)
                 : [...selectedTypeFilter.value, filterId]
+            return
+        }
+
+        if (selectedTypeFilter.value.length === 1 && selectedTypeFilter.value[0] === filterId) {
+            selectedTypeFilter.value = []
             return
         }
 

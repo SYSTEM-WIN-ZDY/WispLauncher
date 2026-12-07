@@ -1,8 +1,12 @@
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup lang="ts">
 import { ChevronUpIcon } from '@modrinth/assets'
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, useId } from 'vue'
 
 import { defineMessages, useVIntl } from '../../composables/i18n'
+import { useScrollToTopVisibility } from '../../composables/scroll-to-top-visibility'
 import Button from './buttons/Button.vue'
 
 const { formatMessage } = useVIntl()
@@ -13,12 +17,9 @@ const messages = defineMessages({
     },
 })
 
-const visible = ref(false)
+const componentId = useId()
 let scrollContainer: Element | null = null
-
-function update() {
-    visible.value = (scrollContainer?.scrollTop ?? 0) > 300
-}
+const { visible, update } = useScrollToTopVisibility(() => scrollContainer)
 
 function scrollToTop() {
     scrollContainer?.scrollTo({ top: 0, behavior: 'smooth' })
@@ -39,7 +40,7 @@ onBeforeUnmount(() => {
 
 <template>
     <Transition name="scroll-to-top">
-        <div v-if="visible" class="scroll-to-top-wrapper">
+        <div v-if="visible" :data-scroll-to-top="componentId" class="scroll-to-top-wrapper">
             <Button
                 v-tooltip="formatMessage(messages.tooltip)"
                 type="colored"
@@ -62,7 +63,25 @@ onBeforeUnmount(() => {
 }
 
 .scroll-to-top-wrapper {
-    @apply fixed bottom-10 left-24 z-50;
+    position: fixed;
+    right: calc(var(--right-bar-width, 0px) + 1.5rem);
+    bottom: max(
+        calc(1rem + var(--floating-action-bar-clearance, 0px)),
+        var(--notification-panel-clearance, 0px)
+    );
+    z-index: 60;
+}
+
+@media screen and (max-width: 750px) {
+    .scroll-to-top-wrapper {
+        bottom: max(
+            calc(
+                1rem + var(--floating-action-bar-clearance, 0px) +
+                    var(--size-mobile-navbar-height, 0px)
+            ),
+            var(--notification-panel-clearance, 0px)
+        );
+    }
 }
 
 .scroll-to-top-enter-active,

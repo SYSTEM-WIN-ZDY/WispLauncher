@@ -1,10 +1,14 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 use crate::api::curseforge::CurseForgeProject;
+use crate::state::store::cache::{Cache, CacheKey};
+use crate::state::store::{Collection as _, Handle};
 use crate::state::{
     CurseForgeProjectId, ModrinthProjectId, ModrinthVersionId, ProjectType,
 };
-use crate::util::fetch::{
-    FetchSemaphore, fetch_json, fetch_json_nonempty, sha1_async,
-};
+use crate::util::fetch::{FetchSemaphore, fetch_json, fetch_json_nonempty};
 use chrono::{DateTime, Utc};
 use dashmap::DashSet;
 use reqwest::Method;
@@ -16,6 +20,9 @@ use std::env;
 use std::fmt::Display;
 use std::hash::Hash;
 use std::path::PathBuf;
+use std::sync::Arc;
+
+use crate::resources::cache::ResourceCache;
 
 // 1 day
 const DEFAULT_ID: &str = "0";
@@ -78,6 +85,17 @@ pub enum CacheValueType {
 }
 
 impl CacheValueType {
+    pub(crate) fn uses_resource_projection(self) -> bool {
+        matches!(
+            self,
+            Self::User
+                | Self::Team
+                | Self::Organization
+                | Self::Categories
+                | Self::FileHash
+        )
+    }
+
     pub fn as_str(&self) -> &'static str {
         match self {
             CacheValueType::Project => "project",
@@ -196,6 +214,17 @@ impl CacheValueType {
     }
 }
 
+fn resource_projection_type(kind: CacheValueType) -> String {
+    let endpoint = match kind {
+        CacheValueType::Team | CacheValueType::Organization => {
+            env!("MODRINTH_API_URL_V3")
+        }
+        _ => env!("MODRINTH_API_URL"),
+    };
+    let scope = crate::resources::providers::modrinth_cache_scope(endpoint);
+    format!("modrinth-v1:{scope}:{}", kind.as_str())
+}
+
 #[cfg(test)]
 mod loader_manifest_expiry_tests {
     use super::{
@@ -290,6 +319,8 @@ fn cache_read_failure(
     .into()
 }
 
+/// The cache rows of `pool`, named the way the store names them.
+///
 /// Cached modpack file hashes for filtering content
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct CachedModpackFiles {
@@ -421,7 +452,14 @@ pub enum ReleaseChannel {
 }
 
 impl ReleaseChannel {
-    pub fn key(self) -> &'static str {
+    pub(crate) const PERSISTED_KEYS: [&str; 4] = [
+        Self::Release.key(),
+        Self::Beta.key(),
+        Self::Alpha.key(),
+        "all",
+    ];
+
+    pub const fn key(self) -> &'static str {
         match self {
             Self::Release => "release",
             Self::Beta => "beta",
@@ -551,6 +589,7 @@ pub struct Project {
     pub id: String,
     pub slug: Option<String>,
     pub project_type: String,
+    #[serde(default, deserialize_with = "deserialize_optional_string")]
     pub team: String,
     pub organization: Option<String>,
     pub title: String,
@@ -1091,7 +1130,7 @@ macro_rules! impl_cache_methods {
         impl CachedEntry {
             $(
                 paste::paste! {
-                    #[tracing::instrument(skip(pool, fetch_semaphore))]
+                    #[tracing::instrument(skip_all, level = "info")]
                     pub async fn [<get_ $variant:snake>](
                         id: &str,
                         cache_behaviour: Option<CacheBehaviour>,
@@ -1102,7 +1141,7 @@ macro_rules! impl_cache_methods {
                         Ok(Self::[<get_ $variant:snake _many>](&[id], cache_behaviour, pool, fetch_semaphore).await?.into_iter().next())
                     }
 
-                    #[tracing::instrument(skip(pool, fetch_semaphore))]
+                    #[tracing::instrument(skip_all, level = "info")]
                     pub async fn [<get_ $variant:snake _many>](
                         ids: &[&str],
                         cache_behaviour: Option<CacheBehaviour>,
@@ -1130,7 +1169,7 @@ macro_rules! impl_cache_method_singular {
         impl CachedEntry {
             $(
                 paste::paste! {
-                    #[tracing::instrument(skip(pool, fetch_semaphore))]
+                    #[tracing::instrument(skip_all, level = "info")]
                     pub async fn [<get_ $variant:snake>] (
                         cache_behaviour: Option<CacheBehaviour>,
                         pool: &SqlitePool,
@@ -1288,6 +1327,31 @@ impl CachedEntry {
             cache_behaviour,
             pool,
             fetch_semaphore,
+        )
+        .await?;
+        Ok(entries
+            .into_iter()
+            .filter_map(|entry| match entry.data {
+                Some(CacheValue::Version(version)) => Some(version),
+                _ => None,
+            })
+            .collect())
+    }
+
+    pub(crate) async fn get_version_many_with_service(
+        ids: &[ModrinthVersionId],
+        service: &std::sync::Arc<crate::resources::ResourceService>,
+    ) -> crate::Result<Vec<Version>> {
+        let keys = ids
+            .iter()
+            .map(ModrinthVersionId::as_str)
+            .collect::<Vec<_>>();
+        let entries = crate::resources::protocol::many(
+            service,
+            CacheValueType::Version,
+            &keys,
+            None,
+            &tokio_util::sync::CancellationToken::new(),
         )
         .await?;
         Ok(entries
@@ -1853,6 +1917,60 @@ impl_cache_method_singular!(
 );
 
 impl CachedEntry {
+    fn resource_cache_for(
+        pool: &SqlitePool,
+        kind: CacheValueType,
+    ) -> Option<Arc<ResourceCache>> {
+        if !kind.uses_resource_projection() {
+            return None;
+        }
+        let state = crate::State::get_if_initialized()?;
+        Arc::ptr_eq(
+            &pool.connect_options(),
+            &state.cache_pool().connect_options(),
+        )
+        .then(|| state.resource_cache().clone())
+    }
+
+    async fn persist_selected_cache_best_effort(
+        kind: CacheValueType,
+        entries: &[Self],
+        pool: &SqlitePool,
+        refresh_source: CacheRefreshSource,
+        projection: Option<&(Arc<ResourceCache>, i64)>,
+    ) {
+        if entries.is_empty() {
+            return;
+        }
+        if let Some((cache, generation)) = projection {
+            let write = async {
+                let rows = Self::batch_json(entries, true)?;
+                cache
+                    .update_projection(*generation, async |unit| {
+                        crate::state::store::cache::atom_write_many(unit, &rows)
+                            .await
+                    })
+                    .await
+            };
+            if let Err(error) = write.await {
+                Self::log_cache_write_failure(
+                    kind,
+                    entries.len(),
+                    refresh_source,
+                    &error,
+                );
+            }
+        } else {
+            Self::persist_fetched_cache_best_effort(
+                kind,
+                entries,
+                pool,
+                refresh_source,
+            )
+            .await;
+        }
+    }
+
     async fn persist_fetched_cache_best_effort(
         type_: CacheValueType,
         entries: &[Self],
@@ -1930,7 +2048,7 @@ impl CachedEntry {
         );
     }
 
-    #[tracing::instrument(skip(pool, fetch_semaphore))]
+    #[tracing::instrument(skip_all, level = "info")]
     pub async fn get(
         type_: CacheValueType,
         key: &str,
@@ -1950,7 +2068,7 @@ impl CachedEntry {
         .next())
     }
 
-    #[tracing::instrument(skip(pool, fetch_semaphore))]
+    #[tracing::instrument(skip_all, level = "info")]
     pub async fn get_many(
         type_: CacheValueType,
         keys: &[&str],
@@ -1978,6 +2096,17 @@ impl CachedEntry {
             .await;
         }
 
+        let projection = match Self::resource_cache_for(pool, type_) {
+            Some(cache) => {
+                let generation = cache.generation().await;
+                Some((cache, generation))
+            }
+            None => None,
+        };
+        let selected_pool = match &projection {
+            Some((cache, _)) => cache.pool(),
+            None => Some(pool),
+        };
         let cache_behaviour = cache_behaviour.unwrap_or_default();
 
         let remaining_keys = DashSet::new();
@@ -1990,8 +2119,16 @@ impl CachedEntry {
         let background_refresh_keys = DashSet::new();
         let mut cache_read_error: Option<crate::Error> = None;
 
-        if cache_behaviour != CacheBehaviour::Bypass {
-            let type_str = type_.as_str();
+        if cache_behaviour != CacheBehaviour::Bypass
+            && let Some(pool) = selected_pool
+        {
+            let scoped_type;
+            let type_str: &str = if projection.is_some() {
+                scoped_type = resource_projection_type(type_);
+                &scoped_type
+            } else {
+                type_.as_str()
+            };
             let serialized_keys = serde_json::to_string(&keys)?;
             let alias_keys = if type_.case_sensitive_alias().unwrap_or(true) {
                 serialized_keys.clone()
@@ -2093,7 +2230,11 @@ impl CachedEntry {
                     return_vals.push(Self {
                         id: row.id,
                         alias: row.alias,
-                        type_: CacheValueType::from_string(&row.data_type),
+                        type_: if projection.is_some() {
+                            type_
+                        } else {
+                            CacheValueType::from_string(&row.data_type)
+                        },
                         data: Some(data),
                         expires: row.expires,
                     });
@@ -2127,6 +2268,7 @@ impl CachedEntry {
                 remaining_keys.clone(),
                 fetch_semaphore,
                 pool,
+                cache_behaviour == CacheBehaviour::Bypass,
             )
             .await;
 
@@ -2162,11 +2304,12 @@ impl CachedEntry {
                     let entries =
                         values.iter().map(|x| x.0.clone()).collect::<Vec<_>>();
 
-                    Self::persist_fetched_cache_best_effort(
+                    Self::persist_selected_cache_best_effort(
                         type_,
                         &entries,
                         pool,
                         CacheRefreshSource::Foreground,
+                        projection.as_ref(),
                     )
                     .await;
 
@@ -2204,18 +2347,20 @@ impl CachedEntry {
                         type_,
                         expired_keys,
                         &state.api_semaphore,
-                        &state.pool,
+                        state.cache_pool(),
+                        false,
                     )
                     .await?
                     .into_iter()
                     .map(|x| x.0)
                     .collect::<Vec<_>>();
 
-                    Self::persist_fetched_cache_best_effort(
+                    Self::persist_selected_cache_best_effort(
                         type_,
                         &values,
-                        &state.pool,
+                        state.cache_pool(),
                         CacheRefreshSource::Background,
+                        projection.as_ref(),
                     )
                     .await;
 
@@ -2242,6 +2387,7 @@ impl CachedEntry {
         keys: DashSet<impl Display + Eq + Hash + Serialize>,
         fetch_semaphore: &FetchSemaphore,
         pool: &SqlitePool,
+        force_refresh: bool,
     ) -> crate::Result<Vec<(Self, bool)>> {
         async fn fetch_many_batched<T: DeserializeOwned>(
             method: Method,
@@ -2250,7 +2396,7 @@ impl CachedEntry {
             uri_path: Option<&'static str>,
             keys: &DashSet<impl Display + Eq + Hash + Serialize>,
             fetch_semaphore: &FetchSemaphore,
-            pool: &SqlitePool,
+            _pool: &SqlitePool,
         ) -> crate::Result<Vec<T>> {
             const MAX_REQUEST_SIZE: usize = 800;
 
@@ -2272,7 +2418,6 @@ impl CachedEntry {
                     None,
                     uri_path,
                     fetch_semaphore,
-                    pool,
                 )
             }))
             .await?;
@@ -2352,7 +2497,6 @@ impl CachedEntry {
                             None,
                             $uri_path,
                             &fetch_semaphore,
-                            pool,
                         )
                         .await?,
                     )
@@ -2514,7 +2658,7 @@ impl CachedEntry {
                             game_version.as_deref(),
                             url,
                             fetch_semaphore,
-                            pool,
+                            force_refresh,
                         )
                     },
                 ))
@@ -2545,7 +2689,6 @@ impl CachedEntry {
                         None,
                         None,
                         fetch_semaphore,
-                        pool,
                     ),
                 )
                 .await;
@@ -2564,7 +2707,6 @@ impl CachedEntry {
                             None,
                             None,
                             fetch_semaphore,
-                            pool,
                         )
                         .await?
                     }
@@ -2580,7 +2722,6 @@ impl CachedEntry {
                             None,
                             None,
                             fetch_semaphore,
-                            pool,
                         )
                         .await?
                     }
@@ -2852,14 +2993,76 @@ impl CachedEntry {
         Ok(value)
     }
 
+    /// Writes entries outside any open unit. A cache is derived data, so a
+    /// failure here is logged rather than carried to a caller whose own
+    /// transaction has already committed.
+    pub(crate) async fn store_install_hashes(
+        cache: &ResourceCache,
+        generation: i64,
+        items: &[Self],
+    ) {
+        if items.is_empty() {
+            return;
+        }
+        let result = async {
+            let rows = Self::batch_json(items, true)?;
+            cache
+                .update_projection(generation, async |unit| {
+                    crate::state::store::cache::atom_write_many(unit, &rows)
+                        .await
+                })
+                .await
+        }
+        .await;
+        if let Err(error) = result {
+            tracing::warn!(
+                error = %error,
+                entry_count = items.len(),
+                "Failed to persist cache entries; continuing without them"
+            );
+        }
+    }
+
+    /// Drops entries outside any open unit. A hash entry is dropped before the
+    /// write that replaces it commits, so a run stopping between the two reads
+    /// a miss instead of the metadata of the file it replaced.
+    pub(crate) async fn invalidate_install_hashes(
+        cache: &ResourceCache,
+        items: &[Self],
+    ) {
+        if items.is_empty() {
+            return;
+        }
+        let result = cache
+            .update_projection(cache.generation().await, async |unit| {
+                for item in items {
+                    let key = CacheKey {
+                        data_type: resource_projection_type(item.type_),
+                        id: item.id.clone(),
+                    };
+                    Cache::atom_set(unit, &key, None).await?;
+                }
+                Ok(())
+            })
+            .await;
+        if let Err(error) = result {
+            tracing::warn!(%error, "Install hash invalidation failed");
+        }
+    }
+
     pub(crate) async fn upsert_many(
         items: &[Self],
-        exec: impl sqlx::Executor<'_, Database = sqlx::Sqlite>,
+        pool: &SqlitePool,
     ) -> crate::Result<()> {
         if items.is_empty() {
             return Ok(());
         }
+        let items = Self::batch_json(items, false)?;
+        let mut conn = pool.acquire().await?;
+        crate::state::store::cache::write_many(&mut conn, &items).await
+    }
 
+    fn batch_json(items: &[Self], projected: bool) -> crate::Result<String> {
         let mut last_id_positions = HashMap::new();
         let mut last_alias_positions = HashMap::new();
 
@@ -2897,33 +3100,18 @@ impl CachedEntry {
 
                 Ok(serde_json::json!({
                     "id": item.id,
-                    "data_type": item.type_.as_str(),
+                    "data_type": if projected {
+                        resource_projection_type(item.type_)
+                    } else {
+                        item.type_.as_str().to_string()
+                    },
                     "alias": item.alias,
                     "data": data,
                     "expires": item.expires,
                 }))
             })
             .collect::<crate::Result<Vec<_>>>()?;
-        let items = serde_json::to_string(&items)?;
-
-        sqlx::query(
-            "
-            INSERT OR REPLACE INTO cache (id, data_type, alias, data, expires)
-                SELECT
-                    json_extract(value, '$.id') AS id,
-                    json_extract(value, '$.data_type') AS data_type,
-                    json_extract(value, '$.alias') AS alias,
-                    json_extract(value, '$.data') AS data,
-                    json_extract(value, '$.expires') AS expires
-                FROM
-                    json_each($1)
-            ",
-        )
-        .bind(items)
-        .execute(exec)
-        .await?;
-
-        Ok(())
+        Ok(serde_json::to_string(&items)?)
     }
 
     pub async fn purge_cache_types(
@@ -2945,40 +3133,39 @@ impl CachedEntry {
         Ok(())
     }
 
-    pub async fn cache_modpack_files(
+    pub(crate) async fn cache_modpack_files(
+        cache: &ResourceCache,
+        generation: i64,
         version_id: &str,
         file_hashes: Vec<String>,
         project_ids: Vec<String>,
-        _pool: &SqlitePool,
     ) -> crate::Result<()> {
-        let state = crate::State::get().await?;
-        let service = state
-            .resources()
-            .await
-            .map_err(crate::resources::protocol::error)?;
-        crate::resources::packs::save_index(
-            service.cache(),
+        crate::resources::packs::save_index_at(
+            cache,
             &CachedModpackFiles {
                 version_id: version_id.into(),
                 file_hashes,
                 project_ids,
             },
+            generation,
         )
         .await
         .map_err(crate::resources::protocol::error)
     }
 
     pub(crate) async fn cache_modpack_files_best_effort(
+        cache: &ResourceCache,
+        generation: i64,
         version_id: &str,
         file_hashes: Vec<String>,
         project_ids: Vec<String>,
-        pool: &SqlitePool,
     ) {
         if let Err(error) = Self::cache_modpack_files(
+            cache,
+            generation,
             version_id,
             file_hashes,
             project_ids,
-            pool,
         )
         .await
         {
@@ -2986,42 +3173,15 @@ impl CachedEntry {
         }
     }
 
-    pub async fn get_modpack_files(
+    pub(crate) async fn get_modpack_files(
         version_id: &str,
-        pool: &SqlitePool,
-        _fetch_semaphore: &FetchSemaphore,
+        cache: &ResourceCache,
     ) -> crate::Result<Option<CachedModpackFiles>> {
-        let state = crate::State::get().await?;
-        let service = state
-            .resources()
-            .await
-            .map_err(crate::resources::protocol::error)?;
-        if let Some(index) =
-            crate::resources::packs::index(service.cache(), version_id).await
-        {
-            return Ok(Some(index));
-        }
-        if service.cache().generation().await > 0 {
-            return Ok(None);
-        }
-        let data: Option<String> = sqlx::query_scalar("SELECT data FROM cache WHERE id = ? AND data_type = 'modpack_files' AND length(CAST(data AS BLOB)) <= 1048576").bind(version_id).fetch_optional(pool).await?;
-        let index = data
-            .and_then(|data| {
-                serde_json::from_str::<CachedModpackFiles>(&data).ok()
-            })
-            .filter(|index| {
-                index.version_id == version_id
-                    && crate::resources::packs::valid_index(index)
-            });
-        if let Some(index) = &index {
-            let _ = crate::resources::packs::save_index(service.cache(), index)
-                .await;
-        }
-        Ok(index)
+        Ok(crate::resources::packs::index(cache, version_id).await)
     }
 
     /// Get versions for a project (without changelogs for fast loading)
-    #[tracing::instrument(skip(pool, fetch_semaphore))]
+    #[tracing::instrument(skip_all, level = "info")]
     pub async fn get_project_versions(
         project_id: &ModrinthProjectId,
         cache_behaviour: Option<CacheBehaviour>,
@@ -3047,70 +3207,6 @@ impl CachedEntry {
 
         Ok(None)
     }
-}
-
-pub async fn cache_file_hash(
-    bytes: bytes::Bytes,
-    instance_path: &str,
-    path: &str,
-    known_hash: Option<&str>,
-    project_type: Option<ProjectType>,
-    known_modrinth_file: Option<KnownModrinthFile<'_>>,
-    exec: impl sqlx::Executor<'_, Database = sqlx::Sqlite>,
-) -> crate::Result<()> {
-    let size = bytes.len();
-
-    let hash = if let Some(known_hash) = known_hash {
-        known_hash.to_string()
-    } else {
-        sha1_async(bytes).await?
-    };
-
-    cache_file_hash_metadata(
-        instance_path,
-        path,
-        size as u64,
-        hash,
-        project_type,
-        known_modrinth_file,
-        exec,
-    )
-    .await
-}
-
-pub async fn cache_file_hash_metadata(
-    instance_path: &str,
-    path: &str,
-    size: u64,
-    hash: String,
-    project_type: Option<ProjectType>,
-    known_modrinth_file: Option<KnownModrinthFile<'_>>,
-    exec: impl sqlx::Executor<'_, Database = sqlx::Sqlite>,
-) -> crate::Result<()> {
-    let (project_id, version_id) =
-        known_modrinth_file.map_or((None, None), |metadata| {
-            (
-                Some(metadata.project_id.to_string()),
-                Some(metadata.version_id.to_string()),
-            )
-        });
-
-    // Streamed extraction already computed these values, so avoid buffering the file just to cache them.
-    CachedEntry::upsert_many(
-        &[CacheValue::FileHash(CachedFileHash {
-            path: format!("{instance_path}/{path}"),
-            size,
-            hash,
-            project_type,
-            project_id,
-            version_id,
-        })
-        .get_entry()],
-        exec,
-    )
-    .await?;
-
-    Ok(())
 }
 
 #[cfg(test)]

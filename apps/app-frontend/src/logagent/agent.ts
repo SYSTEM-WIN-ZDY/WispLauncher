@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import { AIMessage, type BaseMessage, ToolMessage } from '@langchain/core/messages'
 import { tool } from '@langchain/core/tools'
 import { createDeepAgent, registerHarnessProfile } from 'deepagents/browser'
@@ -8,7 +11,7 @@ import { LogAgentModel } from './model.ts'
 import { LOGAGENT_PROMPT } from './prompts.ts'
 import type { AgentGateway, LocalProgress, PreparedSession } from './types.ts'
 
-registerHarnessProfile('wisp-logagent', {
+registerHarnessProfile('axolotl-logagent', {
     excludedTools: [
         'ls',
         'read_file',
@@ -101,7 +104,7 @@ export async function runLocalAgent(
             }),
         }),
     ]
-    const availableTools = new Set(tools.map((tool) => tool.name))
+    const availableTools = new Set<string>(tools.map((tool) => tool.name))
     let invalidToolRounds = 0
     let modelTurns = 0
     const gatewayWithBudget: AgentGateway = {

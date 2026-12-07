@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: LGPL-3.0-only
+
 import type { ApiErrorData, ModrinthErrorResponse } from '../types/errors'
 import { isModrinthErrorResponse } from '../types/errors'
 
@@ -60,7 +64,7 @@ export class ModrinthApiError extends Error {
 }
 
 /**
- * Error class for Modrinth server errors (kyros/archon)
+ * Error class for structured Modrinth HTTP errors
  * Extends ModrinthApiError with V1 error response parsing
  */
 export class ModrinthServerError extends ModrinthApiError {

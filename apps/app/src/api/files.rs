@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 use crate::api::Result;
 use async_zip::base::read::seek::ZipFileReader;
 use image::ImageEncoder;
@@ -5,7 +9,7 @@ use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
 use std::io::Cursor;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::SystemTime;
 use tauri::{Emitter, Runtime};
@@ -25,6 +29,15 @@ struct LocalIconCacheKey {
 static LOCAL_ICON_CACHE: LazyLock<
     Mutex<VecDeque<(LocalIconCacheKey, String)>>,
 > = LazyLock::new(|| Mutex::new(VecDeque::new()));
+
+// Limit native decoding as well as the webview queue: old in-flight requests
+// can outlive their cards, and each decoded original may occupy hundreds of MB.
+static SCREENSHOT_DECODER: tokio::sync::Semaphore =
+    tokio::sync::Semaphore::const_new(1);
+static SCREENSHOT_THUMBNAILS: LazyLock<
+    Mutex<VecDeque<(LocalIconCacheKey, Vec<u8>)>>,
+> = LazyLock::new(|| Mutex::new(VecDeque::new()));
+const SCREENSHOT_THUMBNAIL_CACHE_BYTES: usize = 32 * 1024 * 1024;
 
 fn safe_extract_relative_path(name: &str) -> Option<std::path::PathBuf> {
     let path = std::path::Path::new(name);
@@ -82,6 +95,7 @@ pub fn init<R: Runtime>() -> tauri::plugin::TauriPlugin<R> {
             file_extract_zip,
             file_save_as,
             file_read_dragged_file,
+            crate::api::background::background_convert_animated,
             screenshot_thumbnail,
             instance_icon_thumbnail,
             studio_read_text,
@@ -94,6 +108,7 @@ pub fn init<R: Runtime>() -> tauri::plugin::TauriPlugin<R> {
         .build()
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn studio_trash(instance_id: &str, file_path: &str) -> Result<()> {
     let base = get_full_path(instance_id).await?;
@@ -120,6 +135,7 @@ pub async fn studio_trash(instance_id: &str, file_path: &str) -> Result<()> {
     Ok(())
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn studio_read_text(
     instance_id: &str,
@@ -166,6 +182,7 @@ async fn studio_file_path(
     Ok(source)
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn studio_read_binary(
     instance_id: &str,
@@ -177,17 +194,54 @@ pub async fn studio_read_binary(
     ))
 }
 
+/// Replaces a file's contents without ever leaving it half-written.
+///
+/// `tokio::fs::write` truncates the destination before it writes, so a full
+/// disk, a stopped process or any other interrupted write leaves the original
+/// file empty or partial - and for a file that was opened in an editor, the
+/// only copy of it is gone. The bytes go to a sibling temporary file instead,
+/// and only a completed write is renamed over the destination.
+async fn replace_file_contents(path: &Path, bytes: &[u8]) -> Result<()> {
+    let directory = match path.parent() {
+        Some(directory) => directory,
+        None => {
+            return Err(theseus::Error::from(theseus::ErrorKind::OtherError(
+                "The file has no parent directory".to_string(),
+            ))
+            .into());
+        }
+    };
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    // Same directory, so the rename stays within one filesystem and cannot
+    // degrade into a copy that is itself interruptible.
+    let temporary =
+        directory.join(format!(".{name}.{}.tmp", uuid::Uuid::new_v4()));
+    if let Err(error) = tokio::fs::write(&temporary, bytes).await {
+        let _ = tokio::fs::remove_file(&temporary).await;
+        return Err(error.into());
+    }
+    if let Err(error) = tokio::fs::rename(&temporary, path).await {
+        let _ = tokio::fs::remove_file(&temporary).await;
+        return Err(error.into());
+    }
+    Ok(())
+}
+
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn studio_write_binary(
     instance_id: &str,
     file_path: &str,
     bytes: Vec<u8>,
 ) -> Result<()> {
-    tokio::fs::write(studio_file_path(instance_id, file_path).await?, bytes)
-        .await?;
-    Ok(())
+    let path = studio_file_path(instance_id, file_path).await?;
+    replace_file_contents(&path, &bytes).await
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn studio_watch_register<R: Runtime>(
     app: tauri::AppHandle<R>,
@@ -274,6 +328,7 @@ pub async fn studio_watch_register<R: Runtime>(
     Ok(registration_id)
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub fn studio_watch_unregister(
     state: tauri::State<'_, StudioWatchers>,
@@ -300,6 +355,7 @@ pub struct ExtractDryRunResult {
     conflicting_files: Vec<String>,
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn file_read_dragged_file(
     path: String,
@@ -321,6 +377,7 @@ pub async fn file_read_dragged_file(
 /// Decodes a screenshot and returns a downscaled thumbnail as raw image bytes,
 /// so the webview never decodes high-resolution originals in the screenshots grid.
 /// Files that already fit within `max_dimension` are returned unchanged.
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn screenshot_thumbnail(
     instance_id: &str,
@@ -338,8 +395,27 @@ pub async fn screenshot_thumbnail(
         .into());
     }
 
+    let max_dimension = max_dimension.clamp(1, 1024);
+    let metadata = tokio::fs::metadata(&canonical_source).await?;
+    let key = LocalIconCacheKey {
+        source: canonical_source.clone(),
+        size: metadata.len(),
+        modified: metadata.modified()?,
+        max_dimension,
+    };
+    let _permit = SCREENSHOT_DECODER.acquire().await.map_err(|error| {
+        theseus::Error::from(theseus::ErrorKind::OtherError(error.to_string()))
+    })?;
+    if let Ok(mut cache) = SCREENSHOT_THUMBNAILS.lock() {
+        if let Some(index) = cache.iter().position(|(cached, _)| cached == &key)
+        {
+            let entry = cache.remove(index).unwrap();
+            let bytes = entry.1.clone();
+            cache.push_back(entry);
+            return Ok(tauri::ipc::Response::new(bytes));
+        }
+    }
     let bytes = tokio::fs::read(&canonical_source).await?;
-    let max_dimension = max_dimension.max(1);
     let thumbnail = tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
         let (width, height) =
             image::ImageReader::new(Cursor::new(bytes.as_slice()))
@@ -388,17 +464,34 @@ pub async fn screenshot_thumbnail(
         )))
     })??;
 
+    if thumbnail.len() <= SCREENSHOT_THUMBNAIL_CACHE_BYTES {
+        if let Ok(mut cache) = SCREENSHOT_THUMBNAILS.lock() {
+            cache.retain(|(cached, _)| {
+                cached.source != key.source
+                    || cached.max_dimension != key.max_dimension
+            });
+            let mut size =
+                cache.iter().map(|(_, bytes)| bytes.len()).sum::<usize>();
+            while size + thumbnail.len() > SCREENSHOT_THUMBNAIL_CACHE_BYTES {
+                if let Some((_, bytes)) = cache.pop_front() {
+                    size -= bytes.len();
+                } else {
+                    break;
+                }
+            }
+            cache.push_back((key, thumbnail.clone()));
+        }
+    }
     Ok(tauri::ipc::Response::new(thumbnail))
 }
 
 pub(crate) async fn local_instance_icon_path(
-    instance_id: &str,
+    base: &Path,
     max_dimension: u32,
 ) -> Result<Option<String>> {
     const LOCAL_ICON_NAMES: [&str; 4] =
         ["icon.png", "icon.jpg", "icon.jpeg", "icon.webp"];
     const MAX_LOCAL_ICON_BYTES: usize = 2 * 1024 * 1024;
-    let base = get_full_path(instance_id).await?;
     let max_dimension = max_dimension.max(1);
 
     for file_name in LOCAL_ICON_NAMES {
@@ -519,12 +612,14 @@ pub(crate) async fn local_instance_icon_path(
     Ok(None)
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn instance_icon_thumbnail(
     instance_id: &str,
     max_dimension: u32,
 ) -> Result<Option<String>> {
-    local_instance_icon_path(instance_id, max_dimension).await
+    let base = get_full_path(instance_id).await?;
+    local_instance_icon_path(&base, max_dimension).await
 }
 
 fn thumbnail_error(error: image::ImageError) -> theseus::Error {
@@ -533,6 +628,7 @@ fn thumbnail_error(error: image::ImageError) -> theseus::Error {
     )))
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn file_extract_zip(
     instance_id: &str,
@@ -644,6 +740,7 @@ pub async fn file_extract_zip(
     Ok(None)
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn file_save_as<R: Runtime>(
     app: tauri::AppHandle<R>,

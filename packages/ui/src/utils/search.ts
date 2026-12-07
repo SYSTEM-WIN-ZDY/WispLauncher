@@ -1,10 +1,19 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import type { Labrinth } from '@modrinth/api-client'
 import { ClientIcon, getCategoryIcon, getLoaderIcon, ServerIcon } from '@modrinth/assets'
 import { sortedCategories } from '@modrinth/utils'
-import { type Component, computed, readonly, type Ref, ref } from 'vue'
+import { type Component, computed, readonly, type Ref, ref, watch } from 'vue'
 import { type LocationQueryRaw, type LocationQueryValue, useRoute } from 'vue-router'
 
 import { defineMessage, useVIntl } from '../composables/i18n'
+import {
+    MAX_RESULTS_LIMIT,
+    persistMaxResults,
+    readPersistedMaxResults,
+} from './browse-max-results.ts'
 import {
     DEFAULT_MOD_LOADERS,
     DEFAULT_PLUGIN_LOADERS,
@@ -162,9 +171,47 @@ export function useSearch(
     providedFilters: Ref<FilterValue[]>,
     environmentOverride: Ref<EnvironmentSearchOverride | undefined> = ref(undefined),
     sortOptions?: readonly SortType[],
+    deferInitialization = false,
+    sortPolicy?: {
+        automatic?: boolean
+        supportedSortNames?: Ref<readonly string[] | undefined>
+    },
 ) {
     const query = ref('')
-    const maxResults = ref(20)
+    const maxResults = ref(readPersistedMaxResults())
+
+    /**
+     * Whether a value change came from the user.
+     *
+     * The browse layout clamps the value to the options a tab supports. That
+     * clamp must not overwrite a preference the user set on a tab with more
+     * options, so callers can mark such writes as automatic.
+     */
+    let persistMaxResultsAutomatically = false
+
+    // Persist every user change so the choice survives closing the launcher, not
+    // just a route change. `flush: 'sync'` is required here: an automatic clamp marks
+    // only its own synchronous assignment, so a pre-flush watcher would run once the
+    // mark is already cleared and write the clamped value over the preference the
+    // user saved on a tab that offered more options.
+    watch(
+        maxResults,
+        (value) => {
+            if (persistMaxResultsAutomatically) return
+            persistMaxResults(value)
+        },
+        { flush: 'sync' },
+    )
+
+    /**
+     * Let the layout tell this composable that the next change is an automatic
+     * clamp rather than a user choice.
+     */
+    const setMaxResultsProgrammatically = (value: number) => {
+        persistMaxResultsAutomatically = true
+        maxResults.value = value
+        persistMaxResultsAutomatically = false
+    }
 
     const sortTypes: readonly SortType[] = readonly(
         sortOptions ?? [
@@ -176,7 +223,35 @@ export function useSearch(
         ],
     )
 
-    const currentSortType: Ref<SortType> = ref(sortTypes[0])
+    const availableSortTypes = computed(() => {
+        const supported = sortPolicy?.supportedSortNames?.value
+        return supported ? sortTypes.filter((sort) => supported.includes(sort.name)) : sortTypes
+    })
+    const explicitSortType = ref<SortType | undefined>(
+        sortPolicy?.automatic ? undefined : sortTypes[0],
+    )
+    const currentSortType = computed({
+        get: () => {
+            const available = availableSortTypes.value
+            const selected = available.find((sort) => sort.name === explicitSortType.value?.name)
+            if (selected) return selected
+            const defaultName =
+                sortPolicy?.automatic && !query.value.trim() ? 'downloads' : 'relevance'
+            return (
+                available.find((sort) => sort.name === defaultName) ??
+                available.find((sort) => sort.name === 'relevance') ??
+                available[0] ??
+                sortTypes[0]
+            )
+        },
+        set: (sort: SortType) => {
+            explicitSortType.value = sort
+        },
+    })
+    const resetSort = () => {
+        explicitSortType.value = sortPolicy?.automatic ? undefined : sortTypes[0]
+    }
+    const searchText = computed(() => (sortPolicy?.automatic ? query.value.trim() : query.value))
 
     const route = useRoute()
     const currentPage = ref(1)
@@ -228,20 +303,32 @@ export function useSearch(
 
     const filters = computed(() => {
         const categoryFilters: Record<string, FilterType> = {}
-        const categories = sortedCategories(tags.value, formatCategoryName, locale.value).sort(
-            (a, b) => {
-                if (
-                    a.header === b.header &&
-                    a.display_index !== undefined &&
-                    b.display_index !== undefined &&
-                    a.display_index !== b.display_index
-                ) {
-                    return a.display_index - b.display_index
+        const categories = (
+            sortedCategories(tags.value, formatCategoryName, locale.value) as Array<
+                Labrinth.Tags.v2.Category & {
+                    display_index?: number
+                    header_display_name?: string
+                    display_name?: string
+                    icon_url?: string
                 }
-                return 0
-            },
-        )
-        for (const category of categories) {
+            >
+        ).sort((a, b) => {
+            if (
+                a.header === b.header &&
+                a.display_index !== undefined &&
+                b.display_index !== undefined &&
+                a.display_index !== b.display_index
+            ) {
+                return a.display_index - b.display_index
+            }
+            return 0
+        })
+        for (const rawCategory of categories) {
+            const category = rawCategory as Labrinth.Tags.v2.Category & {
+                header_display_name?: string
+                display_name?: string
+                icon_url?: string
+            }
             const filterTypeId = `category_${category.project_type}_${category.header}`
             if (!categoryFilters[filterTypeId]) {
                 categoryFilters[filterTypeId] = {
@@ -574,6 +661,7 @@ export function useSearch(
                 supported_project_types: ['mod', 'plugin', 'datapack'],
                 display: 'toggle',
                 query_param: 'a',
+                supports_negative_filter: false,
                 searchable: false,
                 ordering: -1000,
                 options: excludeableProjectTypes.map((target) => ({
@@ -655,8 +743,10 @@ export function useSearch(
             }
 
             if (option.method === 'or' || option.method === 'and') {
-                const [field, val] = option.value.split(':')
-                if (!field || !val) continue
+                const separator = option.value.indexOf(':')
+                if (separator <= 0 || separator === option.value.length - 1) continue
+                const field = option.value.slice(0, separator)
+                const val = option.value.slice(separator + 1)
 
                 if (filterValue.negative) {
                     if (!negativeByType[field]) {
@@ -745,8 +835,8 @@ export function useSearch(
     const requestParams: Ref<string> = computed(() => {
         const params = [`limit=${maxResults.value}`, `index=${currentSortType.value.name}`]
 
-        if (query.value.length > 0) {
-            params.push(`query=${encodeURIComponent(query.value)}`)
+        if (searchText.value.length > 0) {
+            params.push(`query=${encodeURIComponent(searchText.value)}`)
         }
 
         if (newFilters.value) {
@@ -761,7 +851,13 @@ export function useSearch(
         return `?${params.join('&')}`
     })
 
-    readQueryParams()
+    let initialized = false
+    function initializeQueryParams() {
+        if (initialized) return
+        initialized = true
+        readQueryParams()
+    }
+    if (!deferInitialization) initializeQueryParams()
 
     function readQueryParams() {
         const readParams = new Set<string>()
@@ -811,12 +907,23 @@ export function useSearch(
             }
         })
         loadQueryParam(['s'], (sort) => {
-            currentSortType.value =
-                sortTypes.find((sortType) => sortType.name === sort) ?? sortTypes[0]
+            const name = Array.isArray(sort) ? sort[0] : sort
+            explicitSortType.value = sortTypes.find((sortType) => sortType.name === name)
+            if (!sortPolicy?.automatic && !explicitSortType.value) {
+                explicitSortType.value = sortTypes[0]
+            }
             readParams.add('s')
         })
         loadQueryParam(['m'], (count) => {
-            maxResults.value = Number(count)
+            // A hand-edited or malformed `?m=` must not overwrite the stored
+            // preference: `?m=0` would otherwise persist 0 and reset the user to
+            // the default on the next visit.
+            const parsed = Number(count)
+            if (!Number.isFinite(parsed) || parsed <= 0) return
+            // A URL parameter only affects this session, but an absurd `?m=` must
+            // not reach `limit=` on callers that bypass the browse layout's
+            // options — clamp it to the same ceiling as the stored preference.
+            setMaxResultsProgrammatically(Math.min(parsed, MAX_RESULTS_LIMIT))
             readParams.add('m')
         })
         loadQueryParam(['o'], (offset) => {
@@ -884,8 +991,8 @@ export function useSearch(
     function createPageParams(): LocationQueryRaw {
         const items: Record<string, string[]> = {}
 
-        if (query.value) {
-            items.q = [query.value]
+        if (searchText.value) {
+            items.q = [searchText.value]
         }
 
         currentFilters.value.forEach((filterValue) => {
@@ -915,7 +1022,11 @@ export function useSearch(
             }
         })
 
-        if (currentSortType.value.name !== 'relevance') {
+        // In automatic mode an absent sort parameter follows the query. An
+        // explicit choice must survive navigation even when it equals the default.
+        if (sortPolicy?.automatic) {
+            if (explicitSortType.value) items.s = [explicitSortType.value.name]
+        } else if (currentSortType.value.name !== 'relevance') {
             items.s = [currentSortType.value.name]
         }
         if (maxResults.value !== 20) {
@@ -966,10 +1077,12 @@ export function useSearch(
         toggledGroups,
         currentPage,
         maxResults,
+        setMaxResultsProgrammatically,
         overriddenProvidedFilterTypes,
 
         // Lists
         sortTypes,
+        availableSortTypes,
         filters,
 
         // Computed
@@ -977,6 +1090,8 @@ export function useSearch(
         requestParams,
 
         // Functions
+        initializeQueryParams,
+        resetSort,
         createPageParams,
         createPageParamsString,
     }

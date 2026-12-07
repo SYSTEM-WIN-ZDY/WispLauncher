@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import {
     provideI18n,
     provideNotificationManager,
@@ -9,6 +12,8 @@ import { page } from 'vitest/browser'
 import { computed, defineComponent, h, nextTick, ref, Suspense } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 
+import { useMcpPreview } from '@/features/mcp/preview'
+import { appUpdateState } from '@/providers/app-update'
 import { mountThemed, waitFor } from '@/test/visual-harness'
 
 import AppActionBar from './AppActionBar.vue'
@@ -83,25 +88,74 @@ vi.mock(import('@/composables/browse/install-job-notifications'), () => ({
         stateSignature: computed(() => ''),
         buttons: computed(() => undefined),
         refresh: vi.fn(async () => {}),
+        clearFinishedJobs: vi.fn(),
         dispose: vi.fn(),
     }),
 }))
-vi.mock('@/providers/app-update', () => ({
-    appUpdateState: {
-        downloading: ref(false),
-        downloadPercent: ref(100),
-        downloadProgress: ref(1),
-        finishedDownloading: ref(true),
-        isVisible: ref(true),
-        metered: ref(false),
-        restarting: ref(false),
-    },
-    downloadAvailableAppUpdate: vi.fn(),
-    installAvailableAppUpdate: vi.fn(),
-}))
+vi.mock('@/providers/app-update', () => {
+    const progress = ref(1)
+    return {
+        appUpdateState: {
+            progress,
+            downloading: ref(false),
+            downloadPercent: computed(() => Math.trunc(progress.value * 100)),
+            downloadProgress: progress,
+            finishedDownloading: ref(true),
+            isVisible: ref(true),
+            manualInstall: ref(false),
+            metered: ref(false),
+            restarting: ref(false),
+        },
+        downloadAvailableAppUpdate: vi.fn(),
+        installAvailableAppUpdate: vi.fn(),
+    }
+})
 
 const cleanup: (() => void)[] = []
 afterEach(() => cleanup.splice(0).forEach((dispose) => dispose()))
+
+it('shows preparation without a percentage before the update starts transferring', async () => {
+    const state = appUpdateState
+    cleanup.push(() => {
+        state.downloading.value = false
+        state.finishedDownloading.value = true
+        state.progress.value = 1
+    })
+    state.downloading.value = true
+    state.finishedDownloading.value = false
+    state.progress.value = 0
+    const { wrapper } = await mountTitlebar(true)
+    await waitFor(() => wrapper.find('button[aria-busy="true"]').exists())
+    expect(wrapper.get('button[aria-busy="true"]').text()).toBe('Preparing')
+
+    state.progress.value = 0.25
+    await nextTick()
+    expect(wrapper.get('button[aria-busy="true"]').text()).toContain('25%')
+})
+
+it('keeps the connected AI control and download actions accessible together', async () => {
+    const { wrapper, width } = await mountTitlebar(true)
+    const preview = useMcpPreview()
+    cleanup.push(preview.disconnect)
+    preview.requestConnection('Codex', true)
+    for (const windowWidth of [1100, 1280]) {
+        width.value = windowWidth
+        await page.viewport(windowWidth, 720)
+        await nextTick()
+        const header = wrapper.getComponent(AppTitlebar).element as HTMLElement
+        expect(header.scrollWidth).toBeLessThanOrEqual(header.clientWidth)
+        const connection = wrapper.get('[data-testid="mcp-connection-status"]').element
+        const rect = connection.getBoundingClientRect()
+        expect(
+            connection.contains(
+                document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2),
+            ),
+        ).toBe(true)
+        expect(wrapper.get('button[aria-label="Downloads"]').isVisible()).toBe(true)
+    }
+    await wrapper.get('[data-testid="mcp-connection-status"]').trigger('click')
+    expect(preview.connectedClient.value).toBeNull()
+})
 
 async function mountTitlebar(withActionBar = false) {
     await page.viewport(1100, 720)
@@ -119,7 +173,11 @@ async function mountTitlebar(withActionBar = false) {
                 component: { render: () => null },
                 meta: {
                     breadcrumb: [
-                        { name: 'Discover content', link: '/browse', query: { i: 'demo' } },
+                        {
+                            name: 'Discover content',
+                            link: '/browse',
+                            query: { i: 'demo' },
+                        } as { name: string; link?: string; query?: Record<string, string> },
                         { name: 'Just Enough Items (JEI) / 一个很长的模组名称'.repeat(8) },
                     ],
                 },

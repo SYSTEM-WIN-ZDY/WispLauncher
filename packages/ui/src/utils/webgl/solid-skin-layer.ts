@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import * as THREE from 'three'
 
 export interface SolidSkinLayerDefinition {
@@ -355,7 +358,7 @@ function addSurfaceBox(
     for (const [face, x, normal] of [
         ['east', min.x, [-1, 0, 0]],
         ['west', max.x, [1, 0, 0]],
-    ] as const) {
+    ] satisfies Array<[Face, number, Point]>) {
         const [u0, v0, u1, v1] = rect(face)
         const corners: Point[] =
             normal[0] < 0

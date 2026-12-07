@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 use std::path::PathBuf;
 
 use crate::{
@@ -68,9 +72,9 @@ async fn join_payload(
 ) -> crate::Result<CommandPayload> {
     if server.is_none() && singleplayer_world.is_none() {
         return Err(crate::ErrorKind::InputError(
-			"Join command requires a server or singleplayer_world query parameter".to_string(),
-		)
-		.into());
+            "Join command requires a server or singleplayer_world query parameter".to_string(),
+        )
+        .into());
     }
     launch_payload(id, server, singleplayer_world).await
 }
@@ -94,6 +98,7 @@ fn valid_project_type(value: &str) -> bool {
             | "shader"
             | "plugin"
             | "server"
+            | "schematic"
     )
 }
 
@@ -411,7 +416,7 @@ fn settings_params(
 // 特权双闸：两开关均开启才放行，取不到状态时拒绝
 async fn require_privileged() -> crate::Result<()> {
     let allowed = match crate::State::get().await {
-        Ok(state) => match Settings::get(&state.pool).await {
+        Ok(state) => match Settings::get(&state.data).await {
             Ok(settings) => {
                 settings.allow_external_scheme
                     && settings.allow_privileged_scheme
@@ -454,6 +459,7 @@ fn valid_privileged_setting(key: &str, value: &str) -> bool {
         "collapsed_navigation"
         | "toggle_sidebar"
         | "hide_nametag_skins_page"
+        | "nametag_uses_app_font"
         | "advanced_rendering"
         | "native_decorations"
         | "auto_hide_downloads_button"
@@ -469,6 +475,7 @@ fn valid_privileged_setting(key: &str, value: &str) -> bool {
         | "bypass_curseforge_download_restrictions"
         | "ignore_ssl_errors"
         | "auto_concurrent_downloads"
+        | "force_multiconnection_downloads"
         | "transparent_background"
         | "transparent_background_blur"
         | "custom_window_title_enabled"
@@ -499,9 +506,9 @@ fn valid_privileged_setting(key: &str, value: &str) -> bool {
         ),
         "accent_color" => valid_accent_color(value),
         "sidebar_instance_count" => in_range(value, 0, 50),
-        "max_concurrent_downloads" | "max_concurrent_writes" => {
-            in_range(value, 1, 256)
-        }
+        "max_concurrent_downloads"
+        | "max_concurrent_writes"
+        | "forced_max_concurrent_downloads" => in_range(value, 1, 256),
         "memory_max" => in_range(value, 1, 1_048_576),
         "game_resolution_x" | "game_resolution_y" => in_range(value, 1, 65535),
         "custom_background_blur" => in_range(value, 0, 40),
@@ -511,6 +518,16 @@ fn valid_privileged_setting(key: &str, value: &str) -> bool {
         | "transparent_background_opacity" => in_range(value, 0, 100),
         "locale" | "default_window_title" => {
             !value.trim().is_empty() && value.len() <= 128 && no_control(value)
+        }
+        "default_game_language" => {
+            value.len() <= 32
+                && no_control(value)
+                && (value.trim().is_empty()
+                    || value.bytes().all(|byte| {
+                        byte.is_ascii_alphanumeric()
+                            || byte == b'_'
+                            || byte == b'-'
+                    }))
         }
         // 空串表示清空
         "hooks_pre_launch"
@@ -585,7 +602,7 @@ fn decoded(raw: &str) -> String {
 
 async fn external_scheme_allowed() -> bool {
     match crate::State::get().await {
-        Ok(state) => match Settings::get(&state.pool).await {
+        Ok(state) => match Settings::get(&state.data).await {
             Ok(settings) => settings.allow_external_scheme,
             Err(_) => true,
         },
@@ -596,6 +613,20 @@ async fn external_scheme_allowed() -> bool {
 pub async fn parse_command(
     command_string: &str,
 ) -> crate::Result<CommandPayload> {
+    if crate::third_party_accounts::is_callback(command_string) {
+        crate::third_party_accounts::handle_callback(command_string).await?;
+        return Ok(CommandPayload::OpenSettings {
+            tab: Some("third-party-accounts".to_string()),
+            entry: None,
+        });
+    }
+    if crate::third_party_accounts::is_callback_candidate(command_string) {
+        tracing::debug!("Parsing command: [invalid OAuth callback]");
+        return Err(crate::ErrorKind::InputError(
+            "Invalid OAuth callback URL".to_string(),
+        )
+        .into());
+    }
     tracing::debug!("Parsing command: {}", &command_string);
     if let Some(sublink) = command_string.strip_prefix("axolotl://") {
         if !external_scheme_allowed().await {
@@ -609,10 +640,21 @@ pub async fn parse_command(
     } else {
         let path = PathBuf::from(command_string);
         let path = io::canonicalize(path)?;
-        if let Some(ext) = path.extension()
-            && (ext == "mrpack" || ext == "zip")
-        {
-            return Ok(CommandPayload::RunMRPack { path });
+        // Extensions arrive from the shell, so the case is whatever the file
+        // was saved with; compare the lowercased form instead.
+        let extension = path
+            .extension()
+            .map(|extension| extension.to_string_lossy().to_ascii_lowercase());
+        match extension.as_deref() {
+            Some("mrpack" | "zip") => {
+                return Ok(CommandPayload::RunMRPack { path });
+            }
+            // The schematic workshop parses these formats itself; every other
+            // extension stays an error so an unrelated file is never opened.
+            Some("litematic" | "schem" | "schematic") => {
+                return Ok(CommandPayload::OpenSchematic { path });
+            }
+            _ => {}
         }
         emit_warning(&format!(
             "Invalid command, unrecognized filetype: {}",
@@ -638,13 +680,29 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn invalid_oauth_callback_shapes_never_open_account_settings() {
+        for command in [
+            "axolotl://oauth/other?code=secret",
+            "axolotl://oauth/callback/extra?code=secret",
+            "axolotl://oauth/callback?code=secret#fragment",
+        ] {
+            let error = parse_command(command)
+                .await
+                .err()
+                .expect("invalid callback");
+            assert!(error.to_string().contains("Invalid OAuth callback URL"));
+            assert!(!error.to_string().contains("secret"));
+        }
+    }
+
+    #[tokio::test]
     async fn parses_launch_query_command() {
         let command =
-			parse_command(
-				"axolotl://launch?instance_id=example%20instance&server=example.org%3A25565",
-			)
-			.await
-			.unwrap();
+            parse_command(
+                "axolotl://launch?instance_id=example%20instance&server=example.org%3A25565",
+            )
+            .await
+            .unwrap();
         assert!(matches!(
             command,
             CommandPayload::LaunchInstance { id, server: Some(server), singleplayer_world: None }
@@ -703,5 +761,34 @@ mod tests {
             parse_command("axolotl://install?version=abc123").await.unwrap(),
             CommandPayload::InstallVersion { id } if id == "abc123"
         ));
+    }
+
+    #[tokio::test]
+    async fn parses_schematic_file_arguments_as_workshop_opens() {
+        let directory = tempfile::tempdir().unwrap();
+        for name in [
+            "house.litematic",
+            "house.schem",
+            "house.schematic",
+            // The shell passes whatever case the file was saved with.
+            "upper.LITEMATIC",
+        ] {
+            let path = directory.path().join(name);
+            std::fs::write(&path, b"").unwrap();
+            let command = parse_command(&path.to_string_lossy()).await.unwrap();
+            // Canonicalization reports the name stored on disk, which on a
+            // case-insensitive filesystem is not necessarily the name asked
+            // for, so compare without regard to case.
+            assert!(
+                matches!(
+                    &command,
+                    CommandPayload::OpenSchematic { path: opened }
+                        if opened.file_name().is_some_and(|file| file
+                            .to_string_lossy()
+                            .eq_ignore_ascii_case(name))
+                ),
+                "{name} did not open the schematic workshop"
+            );
+        }
     }
 }

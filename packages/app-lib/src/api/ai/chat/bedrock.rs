@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 use super::*;
 
 pub(super) async fn turn(
@@ -52,17 +55,19 @@ pub(super) async fn turn(
         builder = builder.bearer_auth(token);
     } else {
         let access =
-            read_credential(&model.spec.id, AWS_ACCESS_KEY_ID_CREDENTIAL)?
+            read_credential(model.definition.id, AWS_ACCESS_KEY_ID_CREDENTIAL)?
                 .ok_or_else(|| {
                     input_error("Configure Bedrock AWS credentials".to_string())
                 })?;
-        let secret =
-            read_credential(&model.spec.id, AWS_SECRET_ACCESS_KEY_CREDENTIAL)?
-                .ok_or_else(|| {
-                    input_error("Configure Bedrock AWS credentials".to_string())
-                })?;
+        let secret = read_credential(
+            model.definition.id,
+            AWS_SECRET_ACCESS_KEY_CREDENTIAL,
+        )?
+        .ok_or_else(|| {
+            input_error("Configure Bedrock AWS credentials".to_string())
+        })?;
         let session =
-            read_credential(&model.spec.id, AWS_SESSION_TOKEN_CREDENTIAL)?;
+            read_credential(model.definition.id, AWS_SESSION_TOKEN_CREDENTIAL)?;
         builder = sign_bedrock_request(
             builder,
             &endpoint,
@@ -74,7 +79,7 @@ pub(super) async fn turn(
         )?;
     }
     let value =
-        checked_json(builder.body(body).send().await?, &model.spec.name)
+        checked_json(builder.body(body).send().await?, model.definition.name)
             .await?;
     parse(&value)
 }

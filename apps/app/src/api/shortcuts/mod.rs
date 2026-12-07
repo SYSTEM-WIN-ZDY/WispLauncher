@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 use crate::api::Result;
 use image::{DynamicImage, ImageFormat, imageops::FilterType};
 use sha2::{Digest, Sha256};
@@ -33,6 +37,7 @@ pub fn init<R: Runtime>() -> tauri::plugin::TauriPlugin<R> {
         .build()
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn create_instance_shortcut<R: Runtime>(
     app: AppHandle<R>,
@@ -322,9 +327,9 @@ mod tests {
     fn desktop_shortcut_name_is_safe_on_all_supported_platforms() {
         assert_eq!(
             desktop_shortcut_name("My: Instance?/ "),
-            "Wisp - My_ Instance__"
+            "Axolotl - My_ Instance__"
         );
-        assert_eq!(desktop_shortcut_name(" ... "), "Wisp - Instance");
+        assert_eq!(desktop_shortcut_name(" ... "), "Axolotl - Instance");
     }
 
     #[cfg(target_os = "windows")]

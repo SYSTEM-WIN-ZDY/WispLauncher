@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import {
     createDirectLinkSyncController,
     directLinkSyncChanged,
@@ -9,8 +12,8 @@ import {
     sync_direct_links,
 } from './instance'
 
-export const DIRECT_LINKS_SYNCED_EVENT = 'wisp-direct-links-synced'
-export const DIRECT_LINKS_CHANGED_EVENT = 'wisp-direct-links-changed'
+export const DIRECT_LINKS_SYNCED_EVENT = 'axolotl-direct-links-synced'
+export const DIRECT_LINKS_CHANGED_EVENT = 'axolotl-direct-links-changed'
 
 const sync = createDirectLinkSyncController(sync_direct_links, (report) => {
     window.dispatchEvent(

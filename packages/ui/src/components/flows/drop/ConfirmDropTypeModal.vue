@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <template>
     <NewModal
         ref="modal"
@@ -8,28 +11,43 @@
     >
         <template #title>
             <span class="text-[var(--color-text-primary)]">{{
-                formatMessage(messages.title)
+                formatMessage(isMinecraftRoot ? messages.addMinecraftTitle : messages.title)
             }}</span>
         </template>
 
         <div class="flex flex-col gap-4">
-            <span class="text-[var(--color-text-tertiary)] text-sm">{{ props.fileName }}</span>
+            <p v-if="isMinecraftRoot" class="m-0">
+                {{ formatMessage(messages.addMinecraftPrompt) }}
+            </p>
+            <span class="text-[var(--color-text-tertiary)] text-sm break-all">{{
+                isMinecraftRoot ? minecraftRootPath : props.fileName
+            }}</span>
 
-            <div class="grid grid-cols-2 gap-3">
+            <div v-if="!isMinecraftRoot" class="grid grid-cols-2 gap-3">
                 <BigOptionButton
                     v-for="option in visibleOptions"
-                    :key="`${option.type}-${option.innerBase ?? ''}`"
+                    :key="JSON.stringify([option.type, option.filePath, option.innerBase])"
                     :icon="option.icon"
                     :title="formatMessage(option.titleMsg)"
                     :description="formatMessage(option.descMsg)"
+                    :note="option.sourceLabel"
+                    :disabled="busy"
                     no-icon-border
-                    @click="emit('confirm', option.type, option.innerBase)"
+                    @click="emit('confirm', option.type, option.innerBase, option.filePath)"
                 />
             </div>
         </div>
 
         <template #actions>
-            <div class="flex w-full items-center justify-between">
+            <div v-if="isMinecraftRoot" class="flex w-full justify-end gap-2">
+                <Button type="outlined" @click="emit('confirm', 'instance')">
+                    {{ formatMessage(messages.importMinecraftInstances) }}
+                </Button>
+                <Button color="brand" type="colored" @click="emit('confirm', 'dot_minecraft')">
+                    {{ formatMessage(messages.addMinecraftConfirm) }}
+                </Button>
+            </div>
+            <div v-else class="flex w-full items-center justify-between">
                 <button
                     class="group/help flex items-center gap-2 transition-colors hover:cursor-pointer"
                     @click="emit('help')"
@@ -83,6 +101,23 @@ const messages = defineMessages({
     title: {
         id: 'drop.confirm.title',
         defaultMessage: 'What would you like to import this as?',
+    },
+    addMinecraftTitle: {
+        id: 'drop.confirm.minecraft-root.title',
+        defaultMessage: 'Add .minecraft folder',
+    },
+    addMinecraftPrompt: {
+        id: 'drop.confirm.minecraft-root.prompt',
+        defaultMessage:
+            'This looks like a .minecraft folder. Would you like to add it directly to the launcher?',
+    },
+    addMinecraftConfirm: {
+        id: 'drop.confirm.minecraft-root.add',
+        defaultMessage: 'Yes, add folder',
+    },
+    importMinecraftInstances: {
+        id: 'drop.confirm.minecraft-root.import',
+        defaultMessage: 'No, import instances',
     },
     cancel: {
         id: 'drop.confirm.cancel',
@@ -183,7 +218,9 @@ interface DropOption {
     icon: Component
     titleMsg: { id: string; defaultMessage: string }
     descMsg: { id: string; defaultMessage: string }
+    filePath?: string
     innerBase?: string
+    sourceLabel?: string
 }
 
 const optionByType: Record<string, DropOption> = {
@@ -246,14 +283,28 @@ const optionByType: Record<string, DropOption> = {
 const props = defineProps<{
     classification: ClassificationResult | null
     fileName: string
+    busy?: boolean
 }>()
 
 const emit = defineEmits<{
-    (e: 'confirm', type: string, innerBase?: string): void
+    (e: 'confirm', type: string, innerBase?: string, filePath?: string): void
     (e: 'cancel' | 'help'): void
 }>()
 
 const modal = ref<InstanceType<typeof NewModal> | null>(null)
+
+const minecraftRootPath = computed(
+    () => props.classification?.base_path ?? props.classification?.file_path ?? '',
+)
+const isMinecraftRoot = computed(() => {
+    const classification = props.classification
+    return (
+        classification?.item_type === 'launcher' &&
+        classification.launcher_type === 'Generic' &&
+        minecraftRootPath.value.split(/[\\/]/).filter(Boolean).at(-1)?.toLowerCase() ===
+            '.minecraft'
+    )
+})
 
 function handleCancel() {
     if (props.classification) {
@@ -378,18 +429,29 @@ const visibleOptions = computed((): DropOption[] => {
 
     if (itemType === 'multiple' && classification.choices?.length) {
         const result: DropOption[] = []
+        const root = classification.file_path?.replaceAll('\\', '/').replace(/\/$/, '')
         for (const choice of classification.choices) {
-            const baseOption = optionByType[choice.itemType]
-            if (!baseOption) continue
-            if (choice.itemType === 'resource_pack' && choice.candidates?.length) {
-                for (const candidate of choice.candidates) {
-                    const candidateOption = optionByType[candidate]
-                    if (candidateOption) {
-                        result.push({ ...candidateOption, innerBase: choice.innerBase })
-                    }
+            const path = choice.filePath?.replaceAll('\\', '/')
+            const sourceLabel =
+                path && path !== root
+                    ? root && path.startsWith(`${root}/`)
+                        ? path.slice(root.length + 1)
+                        : path
+                    : choice.innerBase
+            const types =
+                choice.itemType === 'resource_pack' && choice.candidates?.length
+                    ? choice.candidates
+                    : [choice.itemType]
+            for (const candidateType of types) {
+                const option = optionByType[candidateType]
+                if (option) {
+                    result.push({
+                        ...option,
+                        filePath: choice.filePath,
+                        innerBase: choice.innerBase,
+                        sourceLabel,
+                    })
                 }
-            } else {
-                result.push({ ...baseOption, innerBase: choice.innerBase })
             }
         }
         debug('visibleOptions: multiple choices', {

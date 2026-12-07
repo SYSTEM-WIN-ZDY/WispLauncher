@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 //! Minecraft official news from the Minecraft website search API.
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
@@ -50,7 +53,6 @@ pub async fn get_minecraft_news(
         None,
         None,
         &state.api_semaphore,
-        &state.pool,
     )
     .await?;
 

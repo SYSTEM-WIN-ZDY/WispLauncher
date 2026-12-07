@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup lang="ts">
 import { defineMessages, useVIntl } from '@modrinth/ui'
 import { type NbtTag, NbtType } from 'deepslate/nbt'
@@ -57,22 +60,23 @@ const displayValue = computed(() => {
 })
 
 function children(): Array<{ name?: string; tag: NbtTag; path: (string | number)[] }> {
-    if (props.tag.isCompound()) {
-        return [...props.tag.keys()].map((name) => ({
+    const tag = props.tag
+    if (tag.isCompound()) {
+        return [...tag.keys()].map((name) => ({
             name,
-            tag: props.tag.get(name)!,
+            tag: tag.get(name)!,
             path: [...props.path, name],
         }))
     }
-    if (props.tag.isList()) {
-        return Array.from({ length: props.tag.length }, (_, index) => ({
-            tag: props.tag.get(index),
+    if (tag.isList()) {
+        return Array.from({ length: tag.length }, (_, index) => ({
+            tag: tag.get(index)!,
             path: [...props.path, index],
         }))
     }
-    if (props.tag.isArray()) {
-        return Array.from({ length: props.tag.length }, (_, index) => ({
-            tag: props.tag.get(index),
+    if (tag.isArray()) {
+        return Array.from({ length: tag.length }, (_, index) => ({
+            tag: tag.get(index)!,
             path: [...props.path, index],
         }))
     }

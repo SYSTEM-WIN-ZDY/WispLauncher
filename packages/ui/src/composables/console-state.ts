@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import { type Ref, shallowRef, triggerRef } from 'vue'
 
 import { detectLogLevel } from '../layouts/shared/console/composables/log-level.ts'
@@ -9,7 +13,7 @@ const MAX_LOG_LINE_LENGTH = 64 * 1024
 const BATCH_TIMEOUT_MS = 300
 const INITIAL_BATCH_SIZE = 256
 const ENTRY_START_RE = /^\[\d{2}:\d{2}:\d{2}\]/
-const LOG_TRUNCATION_MARKER = ' … [log output truncated by Wisp] … '
+const LOG_TRUNCATION_MARKER = ' … [log output truncated by Axolotl] … '
 
 export interface ConsoleState {
     output: Ref<LogLine[]>

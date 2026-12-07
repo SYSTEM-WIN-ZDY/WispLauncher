@@ -1,10 +1,13 @@
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <!-- 由 S4 集成到 LabRecipeGenerator.vue -->
 <script setup lang="ts">
 import { computed } from 'vue'
 
 import { getSlotDisplay } from '@/lab/recipe-generator/display'
-import type { TextureAtlas } from '@/lab/recipe-generator/resources'
 import type { RecipeSlot, RecipeSlotContext, SlotValue } from '@/lab/recipe-generator/types'
+import type { TextureAtlas } from '@/lab/shared/minecraft/resources'
 
 import RecipeSlotCell from './RecipeSlotCell.vue'
 

@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: LGPL-3.0-only
+
 export type { FeatureConfig } from '../core/abstract-feature'
 export type { AuthConfig } from '../features/auth'
 export type {
@@ -6,7 +10,6 @@ export type {
     CircuitBreakerStorage,
 } from '../features/circuit-breaker'
 export type { BackoffStrategy, RetryConfig } from '../features/retry'
-export type { Archon } from '../modules/archon/types'
 export type { BaseUrlConfig, ClientConfig, RequestHooks } from './client'
 export type { ApiErrorData, ModrinthErrorResponse } from './errors'
 export { isModrinthErrorResponse } from './errors'

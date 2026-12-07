@@ -1,4 +1,7 @@
-import type { MessageDescriptor } from '@modrinth/ui'
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
+import { defineMessage, type MessageDescriptor } from '@modrinth/ui'
 
 import {
     settingsCategoryDefinitions,
@@ -18,15 +21,100 @@ const message = (id: string, defaultMessage: string): MessageDescriptor => ({ id
 
 export const settingsSearchEntries: SettingsSearchEntry[] = [
     {
+        id: 'third-party-shimu',
+        categoryId: 'third-party-accounts',
+        targetId: 'settings-target-third-party-shimu',
+        label: message('app.third-party.shimu', 'Shimu Space'),
+        keywords: [
+            defineMessage({
+                id: 'app.third-party.search',
+                defaultMessage: 'Shimu mcimg OAuth account authorization sign in connect',
+            }),
+        ],
+    },
+    {
+        id: 'mcp-authentication',
+        categoryId: 'mcp',
+        targetId: 'settings-target-mcp-access',
+        label: message('app.mcp.require-auth', 'Require authentication'),
+        description: message(
+            'app.mcp.require-auth-description',
+            'Require clients to provide a connection token. Changing this setting disconnects the current session.',
+        ),
+    },
+    {
+        id: 'mcp-enabled',
+        categoryId: 'mcp',
+        targetId: 'settings-target-mcp-enabled',
+        label: message('app.mcp.enabled', 'Enable MCP'),
+    },
+    {
+        id: 'mcp-access',
+        categoryId: 'mcp',
+        targetId: 'settings-target-mcp-access',
+        label: message('app.mcp.full-access', 'Full access mode'),
+        description: message(
+            'app.mcp.full-access-description',
+            'Allow connections without approval, deletion tools, and direct control of the launcher interface.',
+        ),
+    },
+    {
+        id: 'mcp-clients',
+        categoryId: 'mcp',
+        targetId: 'settings-target-mcp-clients',
+        label: message('app.mcp.setup-title', 'Connect your AI client'),
+        keywords: [
+            defineMessage({
+                id: 'app.mcp.client-search',
+                defaultMessage:
+                    'MCP Model Context Protocol Codex Claude Code Cursor VS Code installation connection agent',
+            }),
+        ],
+    },
+    {
+        id: 'observability-mcp-enabled',
+        categoryId: 'observability-mcp',
+        targetId: 'settings-target-observability-mcp-enabled',
+        label: message('app.observability-mcp.enabled', 'Enable the observability MCP'),
+        description: message(
+            'app.observability-mcp.enabled-description',
+            'Keep the most recent telemetry in memory so a local AI client can read it. Nothing is uploaded, and turning this off drops everything that was kept.',
+        ),
+    },
+    {
+        id: 'observability-mcp-authentication',
+        categoryId: 'observability-mcp',
+        targetId: 'settings-target-observability-mcp-access',
+        label: message('app.observability-mcp.require-auth', 'Require authentication'),
+        description: message(
+            'app.observability-mcp.require-auth-description',
+            'Require clients to provide a connection token. Changing this setting restarts the listener.',
+        ),
+    },
+    {
+        id: 'observability-mcp-clients',
+        categoryId: 'observability-mcp',
+        targetId: 'settings-target-observability-mcp-clients',
+        label: message('app.observability-mcp.debug-title', 'Read telemetry from an AI client'),
+        keywords: [
+            defineMessage({
+                id: 'app.observability-mcp.client-search',
+                defaultMessage:
+                    'observability diagnostics telemetry traces spans metrics events OTLP MCP Codex Claude Code',
+            }),
+        ],
+    },
+    {
         id: 'network-tests',
         categoryId: 'network-connection',
         targetId: 'settings-target-network-tests',
         label: message('app.settings.network.title', 'Connection tests'),
         keywords: [
-            message(
-                'app.settings.network.search',
-                'DNS IP latency speed connectivity diagnostics CurseForge CF Modrinth MR CDN Mojang API proxy',
-            ),
+            defineMessage({
+                id: 'app.settings.network.search',
+                defaultMessage:
+                    'DNS IP latency speed connectivity diagnostics CurseForge CF Modrinth MR CDN Mojang API proxy',
+            }),
         ],
     },
     {
@@ -36,7 +124,7 @@ export const settingsSearchEntries: SettingsSearchEntry[] = [
         label: message('app.appearance-settings.color-theme.title', 'Color theme'),
         description: message(
             'app.appearance-settings.color-theme.description',
-            'Select your preferred color theme for WispLauncher.',
+            'Select your preferred color theme for Axolotl Launcher.',
         ),
     },
     {
@@ -140,6 +228,22 @@ export const settingsSearchEntries: SettingsSearchEntry[] = [
             'app.appearance-settings.sidebar-instance-count.title',
             'Sidebar instance limit',
         ),
+    },
+    {
+        id: 'defaults-game-language',
+        categoryId: 'launch-defaults',
+        targetId: 'settings-target-defaults-game-language',
+        label: message('app.settings.defaults.game-language.title', 'Default game language'),
+        description: message(
+            'app.settings.defaults.game-language.description',
+            'Used the first time an instance launches. Instances that have already been played keep their in-game language.',
+        ),
+        keywords: [
+            defineMessage({
+                id: 'app.settings.defaults.game-language.search',
+                defaultMessage: 'Minecraft game language locale language region',
+            }),
+        ],
     },
     {
         id: 'defaults-window-title',
@@ -364,7 +468,7 @@ export const settingsSearchEntries: SettingsSearchEntry[] = [
         targetId: 'settings-target-appearance-close-behavior',
         label: message(
             'app.appearance-settings.close-behavior.title',
-            'Choose how to close WispLauncher',
+            'Choose how to close Axolotl Launcher',
         ),
         keywords: [
             message('app.appearance-settings.close-behavior.close', 'Close directly'),
@@ -400,6 +504,19 @@ export const settingsSearchEntries: SettingsSearchEntry[] = [
         label: message('app.appearance-settings.hide-nametag.title', 'Hide nametag'),
     },
     {
+        id: 'appearance-nametag-uses-app-font',
+        categoryId: 'interface',
+        targetId: 'settings-target-appearance-nametag-uses-app-font',
+        label: message(
+            'app.appearance-settings.nametag-uses-app-font.title',
+            'Role name tag uses the app font',
+        ),
+        description: message(
+            'app.appearance-settings.nametag-uses-app-font.description',
+            'Shows your role name tag on the skins page in your interface font instead of the Minecraft pixel font.',
+        ),
+    },
+    {
         id: 'appearance-unknown-pack-warning',
         categoryId: 'content-downloads',
         targetId: 'settings-target-appearance-unknown-pack-warning',
@@ -430,7 +547,7 @@ export const settingsSearchEntries: SettingsSearchEntry[] = [
         id: 'language-launcher-language',
         categoryId: 'language-translation',
         targetId: 'settings-target-language',
-        label: message('app.settings.tabs.language', 'Language'),
+        label: defineMessage({ id: 'app.settings.tabs.language', defaultMessage: 'Language' }),
     },
     {
         id: 'translation-service',
@@ -470,12 +587,17 @@ export const settingsSearchEntries: SettingsSearchEntry[] = [
         id: 'log-share',
         categoryId: 'launch-defaults',
         targetId: 'settings-target-log-share',
-        label: message('app.log-share.settings.title', 'Log sharing & AI analysis'),
+        label: defineMessage({
+            id: 'app.log-share.settings.title',
+            defaultMessage: 'Log sharing & AI analysis',
+        }),
         keywords: [
             message('app.log-share.settings.share-provider', 'Log sharing service'),
-            message('app.log-share.settings.ai-source', 'AI analysis source'),
+            defineMessage({
+                id: 'app.log-share.settings.ai-source',
+                defaultMessage: 'AI analysis source',
+            }),
             message('app.logagent.source-local', 'Local LogAgent'),
-            message('app.logagent.source-cloud', 'Cloud LogShare'),
             message('app.logagent.settings.analysis-title', 'Crash analysis'),
             message('app.logagent.settings.sharing-title', 'Diagnostic sharing'),
             message('app.logagent.settings.display-title', 'Analysis display'),
@@ -486,7 +608,12 @@ export const settingsSearchEntries: SettingsSearchEntry[] = [
         categoryId: 'launch-defaults',
         targetId: 'settings-target-shared-logs',
         label: message('app.log-share.shared-logs.title', 'Shared logs'),
-        keywords: [message('app.log-share.settings.title', 'Log sharing & AI analysis')],
+        keywords: [
+            defineMessage({
+                id: 'app.log-share.settings.title',
+                defaultMessage: 'Log sharing & AI analysis',
+            }),
+        ],
     },
     {
         id: 'privacy-telemetry',
@@ -513,7 +640,7 @@ export const settingsSearchEntries: SettingsSearchEntry[] = [
         label: message('app.settings.privacy.external-scheme', 'Allow external links'),
         description: message(
             'app.settings.privacy.external-scheme-description',
-            'Respond to wisp:// links from browsers and other apps.',
+            'Respond to axolotl:// links from browsers and other apps.',
         ),
     },
     {
@@ -523,7 +650,7 @@ export const settingsSearchEntries: SettingsSearchEntry[] = [
         label: message('app.settings.privacy.privileged-scheme', 'Allow privileged link actions'),
         description: message(
             'app.settings.privacy.privileged-scheme-description',
-            'Let wisp:// links change settings and stop game processes.',
+            'Let axolotl:// links change settings and stop game processes.',
         ),
     },
     // The instance-sync category had no entries at all, so none of its rows
@@ -574,7 +701,19 @@ export const settingsSearchEntries: SettingsSearchEntry[] = [
     {
         id: 'java-installations',
         categoryId: 'java-performance',
-        label: message('app.settings.tabs.java-installations', 'Java installations'),
+        label: defineMessage({
+            id: 'app.settings.tabs.java-installations',
+            defaultMessage: 'Java installations',
+        }),
+    },
+    {
+        id: 'java-use-console',
+        categoryId: 'java-performance',
+        targetId: 'settings-target-java-use-console',
+        label: message(
+            'app.settings.java.use-console-java',
+            'Use java instead of javaw when launching Minecraft',
+        ),
     },
     {
         id: 'java-memory',
@@ -595,7 +734,10 @@ export const settingsSearchEntries: SettingsSearchEntry[] = [
         label: message('app.settings.defaults.fullscreen', 'Fullscreen'),
         keywords: [
             message('app.settings.defaults.width', 'Window width'),
-            message('app.settings.tabs.default-instance-options', 'Default instance options'),
+            defineMessage({
+                id: 'app.settings.tabs.default-instance-options',
+                defaultMessage: 'Default instance options',
+            }),
         ],
     },
     {
@@ -629,7 +771,12 @@ export const settingsSearchEntries: SettingsSearchEntry[] = [
         categoryId: 'content-downloads',
         targetId: 'settings-target-resources-download-mirrors',
         label: message('app.settings.resources.download-mirrors', 'Download mirrors'),
-        keywords: [message('app.settings.tabs.resource-management', 'Resource management')],
+        keywords: [
+            defineMessage({
+                id: 'app.settings.tabs.resource-management',
+                defaultMessage: 'Resource management',
+            }),
+        ],
     },
     {
         id: 'resources-curseforge-api-key',
@@ -699,6 +846,23 @@ export const settingsSearchEntries: SettingsSearchEntry[] = [
         keywords: [message('app.settings.resources.proxy-settings', 'Proxy settings')],
     },
     {
+        id: 'resources-force-multiconnection',
+        categoryId: 'content-downloads',
+        targetId: 'settings-target-resources-force-multiconnection',
+        label: message(
+            'app.settings.resources.force-multiconnection',
+            'Force multi-connection downloads',
+        ),
+        keywords: [
+            message('app.settings.resources.experimental', 'Experimental'),
+            message(
+                'app.settings.resources.forced-connection-limit',
+                'Experimental connection limit',
+            ),
+            message('app.settings.resources.forced-connection-limit-custom', 'Custom'),
+        ],
+    },
+    {
         id: 'resources-download-concurrency',
         categoryId: 'content-downloads',
         targetId: 'settings-target-resources-maximum-downloads',
@@ -712,7 +876,10 @@ export const settingsSearchEntries: SettingsSearchEntry[] = [
         label: message('app.settings.resources.proxy-settings', 'Proxy settings'),
         keywords: [
             message('app.settings.resources.proxy-mode', 'Proxy mode'),
-            message('app.settings.tabs.resource-management', 'Resource management'),
+            defineMessage({
+                id: 'app.settings.tabs.resource-management',
+                defaultMessage: 'Resource management',
+            }),
         ],
     },
     {
@@ -738,13 +905,18 @@ export const settingsSearchEntries: SettingsSearchEntry[] = [
         categoryId: 'storage-backups',
         targetId: 'settings-target-resources-database-backups',
         label: message('app.settings.resources.database-backups', 'App database backups'),
-        keywords: [message('app.settings.tabs.resource-management', 'Resource management')],
+        keywords: [
+            defineMessage({
+                id: 'app.settings.tabs.resource-management',
+                defaultMessage: 'Resource management',
+            }),
+        ],
     },
     {
         id: 'storage-app-directory',
         categoryId: 'storage-backups',
         targetId: 'settings-target-storage-app-directory',
-        label: message('app.settings.resources.wisp-data-directory', 'Wisp data directory'),
+        label: message('app.settings.resources.axolotl-data-directory', 'Axolotl data directory'),
     },
     {
         id: 'storage-minecraft-directories',
@@ -756,7 +928,10 @@ export const settingsSearchEntries: SettingsSearchEntry[] = [
         id: 'storage-cache',
         categoryId: 'storage-backups',
         targetId: 'settings-target-storage-overview',
-        label: message('app.settings.resources.app-cache', 'App cache'),
+        label: defineMessage({
+            id: 'app.settings.resources.app-cache',
+            defaultMessage: 'App cache',
+        }),
     },
     {
         id: 'multiplayer-public-nodes',
@@ -786,15 +961,28 @@ export const settingsSearchEntries: SettingsSearchEntry[] = [
         label: message('app.settings.tabs.about', 'About'),
     },
     {
-        id: 'about-replay-tour',
+        id: 'about-replay-oobe',
         categoryId: 'about',
-        targetId: 'settings-target-about-replay-tour',
-        label: message('app.settings.about.replay-onboarding', 'Replay tour'),
+        targetId: 'settings-target-about-replay-oobe',
+        label: message('app.settings.about.replay-oobe', 'Run first-time setup again'),
     },
     {
         id: 'feature-flags',
         categoryId: 'feature-flags',
         label: message('settings.feature-flags.title', 'Feature flags'),
+    },
+    {
+        id: 'advanced-download-info',
+        categoryId: 'logs',
+        targetId: 'settings-target-advanced-download-info',
+        label: message(
+            'app.settings.feature-flags.advanced-download-info',
+            'Advanced download information',
+        ),
+        description: message(
+            'app.settings.feature-flags.advanced-download-info-description',
+            'Show file timings, request speeds and remote addresses in download details. Observations are collected while enabled and included when exporting network connections.',
+        ),
     },
 ]
 

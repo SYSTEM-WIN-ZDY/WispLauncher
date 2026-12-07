@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import { flushPromises, mount } from '@vue/test-utils'
 import { expect, it, vi } from 'vitest'
 import { defineComponent, h } from 'vue'
@@ -6,7 +9,12 @@ import CurseForge from './CurseForge.vue'
 import Project from './Index.vue'
 
 const api = vi.hoisted(() => ({
+    selection: null as unknown,
+    add: vi.fn().mockResolvedValue(true),
+    remove: vi.fn(),
     project: vi.fn(),
+    projectV3: vi.fn().mockResolvedValue(null),
+    background: false,
     versions: vi.fn().mockResolvedValue([]),
     snapshot: vi.fn().mockResolvedValue({ items: [] }),
     instance: vi.fn().mockResolvedValue({
@@ -40,7 +48,7 @@ vi.mock('vue-router', () => ({
 }))
 vi.mock('@/helpers/cache.js', () => ({
     get_project: api.project,
-    get_project_v3: async () => null,
+    get_project_v3: api.projectV3,
     get_team: api.team,
     get_version_many: api.versions,
     get_version: vi.fn(),
@@ -100,7 +108,9 @@ vi.mock('@/helpers/translation', () => ({
 vi.mock('@/i18n.config', async () => ({
     default: { global: { locale: (await import('vue')).ref('en-US') } },
 }))
-vi.mock('@/store/state.js', () => ({ useTheming: () => ({ featureFlags: {} }) }))
+vi.mock('@/store/state.js', () => ({
+    useTheming: () => ({ featureFlags: { project_background: api.background } }),
+}))
 vi.mock('@/store/breadcrumbs', () => ({
     useBreadcrumbs: () => ({ setName: vi.fn(), setNameIcon: vi.fn(), setContext: vi.fn() }),
 }))
@@ -117,40 +127,35 @@ vi.mock('@/providers/content-install', () => ({
 vi.mock('@/providers/content-selection', async () => {
     const { ref } = await import('vue')
     return {
-        makeContentSelectionKey: () => '',
-        injectContentSelection: () => ({
-            targetInstance: ref(null),
-            instances: ref([]),
-            selectedProjects: ref([]),
-            selectedCount: ref(0),
-            state: ref('idle'),
-            progress: ref(null),
-            refreshInstances: api.refreshInstances,
-            refreshInstalledIdentities: vi.fn(),
-            setTarget: vi.fn(),
-            isInstalling: () => false,
-            isSelected: () => false,
-            isInstalledIdentity: () => false,
-        }),
+        makeContentSelectionKey: () => 'project-key',
+        injectContentSelection: () =>
+            (api.selection = {
+                items: ref(new Map()),
+                add: api.add,
+                remove: api.remove,
+                targetInstance: ref(null),
+                instances: ref([]),
+                selectedProjects: ref([]),
+                selectedCount: ref(0),
+                state: ref('idle'),
+                progress: ref(null),
+                refreshInstances: api.refreshInstances,
+                refreshInstalledIdentities: vi.fn(),
+                setTarget: vi.fn(),
+                isInstalling: () => false,
+                isSelected: (key: string) =>
+                    (api.selection as { items: { value: Map<string, unknown> } }).items.value.has(
+                        key,
+                    ),
+                isInstalledIdentity: () => false,
+            }),
     }
 })
 
 vi.mock('@/providers/server-install', async () => {
     const { ref } = await import('vue')
-    return { injectServerInstall: () => ({ installingServerProjects: ref({}) }) }
+    return { injectServerInstall: () => ({ installingServerProjects: ref([]) }) }
 })
-vi.mock('@/providers/setup/server-install-content', () => ({
-    createServerInstallContent: () => ({
-        serverContextServerData: { value: null },
-        isServerContext: { value: false },
-        queuedServerInstallProjectIds: { value: new Set() },
-        serverContentProjectIds: { value: new Set() },
-        isInstallingQueuedServerInstalls: { value: false },
-        watchServerContextChanges: vi.fn(),
-        initServerContext: async () => {},
-        getProjectInstallContext: () => null,
-    }),
-}))
 vi.mock('@/components/browse/BrowseInstanceSelector.vue', () => ({
     default: { render: () => null },
 }))
@@ -173,9 +178,7 @@ vi.mock('@modrinth/ui', async () => {
                 'NavTabs',
                 'OverflowMenu',
                 'ProjectBackgroundGradient',
-                'ProjectHeader',
                 'ProjectPageSkeleton',
-                'ProjectSidebarCompatibility',
                 'ProjectSidebarCreators',
                 'ProjectSidebarDetails',
                 'ProjectSidebarLinks',
@@ -192,6 +195,14 @@ vi.mock('@modrinth/ui', async () => {
                 },
             ]),
         ),
+        ProjectSidebarCompatibility: {
+            render: () => h('section', { 'data-testid': 'project-compatibility' }),
+        },
+        ProjectPageSkeleton: {
+            props: ['title'],
+            setup: (props: { title?: string }) => () =>
+                h('div', { 'data-testid': 'project-skeleton' }, props.title),
+        },
         commonMessages: {
             retryButton: { defaultMessage: 'Retry' },
             backButton: { defaultMessage: 'Back' },
@@ -218,6 +229,7 @@ vi.mock('@modrinth/ui', async () => {
                 () =>
                     h('header', { 'data-testid': 'project-header' }, [
                         h('h1', props.project.title),
+                        h('p', props.project.description),
                         slots.actions?.(),
                     ]),
         }),
@@ -377,7 +389,12 @@ it('keeps installation busy until the target instance has been synchronized', as
         },
     })
     try {
-        await vi.waitFor(() => expect(api.refreshInstances).toHaveBeenCalledWith('target-instance'))
+        await vi.waitFor(() =>
+            expect(api.refreshInstances).toHaveBeenCalledWith(
+                'target-instance',
+                expect.any(Function),
+            ),
+        )
         expect(api.snapshot).toHaveBeenCalledExactlyOnceWith('target-instance', true)
         await flushPromises()
         expect(wrapper.findComponent({ name: 'TargetProjectDetails' }).props('installing')).toBe(
@@ -388,74 +405,130 @@ it('keeps installation busy until the target instance has been synchronized', as
     }
 })
 
-it.each(['cross-provider version', 'snapshot failure'])(
-    'preserves the requested instance when reading %s',
-    async (scenario) => {
-        api.project.mockResolvedValue({
-            id: 'one',
-            slug: 'one',
-            title: 'Target project',
-            project_type: 'mod',
-            versions: [],
-            team: 'team',
-            categories: [],
-            game_versions: [],
-            loaders: [],
-            gallery: [],
+it.each([
+    ['cross-provider version', 'installed-release'],
+    ['updated pack member', 'new-release'],
+    ['legacy updated pack member', 'new-release'],
+    ['snapshot failure', null],
+])('preserves the requested instance when reading %s', async (scenario, expectedVersion) => {
+    api.project.mockResolvedValue({
+        id: 'one',
+        slug: 'one',
+        title: 'Target project',
+        project_type: 'mod',
+        versions: [],
+        team: 'team',
+        categories: [],
+        game_versions: [],
+        loaders: [],
+        gallery: [],
+    })
+    api.refreshInstances.mockReset().mockResolvedValue(undefined)
+    if (scenario === 'snapshot failure') {
+        api.snapshot.mockRejectedValueOnce(new Error('snapshot unavailable'))
+    } else if (scenario === 'cross-provider version') {
+        api.snapshot.mockResolvedValueOnce({
+            items: [
+                {
+                    materializationState: 'present',
+                    provider: 'curseforge',
+                    providerProjectId: '42',
+                    providerReleaseId: '123',
+                    content: {
+                        provider_refs: [
+                            {
+                                provider: 'modrinth',
+                                project_id: 'one',
+                                version_id: 'installed-release',
+                            },
+                        ],
+                    },
+                },
+            ],
         })
-        api.refreshInstances.mockReset().mockResolvedValue(undefined)
-        if (scenario === 'snapshot failure') {
-            api.snapshot.mockRejectedValueOnce(new Error('snapshot unavailable'))
-        } else {
-            api.snapshot.mockResolvedValueOnce({
-                items: [
-                    {
-                        materializationState: 'present',
-                        provider: 'curseforge',
-                        providerProjectId: '42',
-                        providerReleaseId: '123',
-                        content: {
-                            provider_refs: [
-                                {
-                                    provider: 'modrinth',
-                                    project_id: 'one',
-                                    version_id: 'installed-release',
-                                },
-                            ],
+    } else {
+        api.snapshot.mockResolvedValueOnce({
+            items: [
+                {
+                    materializationState: 'missing',
+                    artifactRef: {
+                        release: {
+                            project: { source: 'modrinth', projectId: 'one' },
+                            releaseId: 'missing-release',
                         },
                     },
-                ],
-            })
-        }
-        const wrapper = mount(Project, {
-            global: {
-                stubs: {
-                    Teleport: true,
-                    RouterView: defineComponent({
-                        name: 'TargetProjectDetails',
-                        props: ['instance', 'installedVersion', 'installing'],
-                        setup: () => () => null,
-                    }),
                 },
-                directives: { tooltip: {} },
-            },
+                {
+                    materializationState: 'present',
+                    provider: 'modrinth',
+                    providerProjectId: 'one',
+                    providerReleaseId: 'pack-default',
+                    overrideKind: 'version',
+                    artifactRef: {
+                        release: {
+                            project: {
+                                source:
+                                    scenario === 'updated pack member' ? 'modrinth' : 'curseforge',
+                                projectId: 'one',
+                            },
+                            releaseId:
+                                scenario === 'updated pack member'
+                                    ? 'new-release'
+                                    : 'unrelated-release',
+                        },
+                    },
+                    content: {
+                        enabled: false,
+                        origin_provider: 'modrinth',
+                        provider_refs: [
+                            {
+                                provider: 'modrinth',
+                                project_id: 'one',
+                                version_id:
+                                    scenario === 'updated pack member'
+                                        ? 'stale-release'
+                                        : 'new-release',
+                            },
+                            {
+                                provider: 'modrinth',
+                                project_id: 'one',
+                                version_id: 'pack-default',
+                            },
+                        ],
+                    },
+                },
+            ],
         })
-        try {
-            await vi.waitFor(() =>
-                expect(api.refreshInstances).toHaveBeenCalledWith('target-instance'),
-            )
-            await flushPromises()
-            const details = wrapper.findComponent({ name: 'TargetProjectDetails' })
-            expect(details.props('instance').id).toBe('target-instance')
-            expect(details.props('installing')).toBe(false)
-            expect(details.props('installedVersion')).toBe(
-                scenario === 'snapshot failure' ? null : 'installed-release',
-            )
-        } finally {
-            wrapper.unmount()
-        }
-    },
-)
+    }
+    const wrapper = mount(Project, {
+        global: {
+            stubs: {
+                Teleport: true,
+                RouterView: defineComponent({
+                    name: 'TargetProjectDetails',
+                    props: ['instance', 'installedVersion', 'installing'],
+                    setup: () => () => null,
+                }),
+            },
+            directives: { tooltip: {} },
+        },
+    })
+    try {
+        await vi.waitFor(() =>
+            expect(api.refreshInstances).toHaveBeenCalledWith(
+                'target-instance',
+                expect.any(Function),
+            ),
+        )
+        await flushPromises()
+        const details = wrapper.findComponent({ name: 'TargetProjectDetails' })
+        expect(details.props('instance').id).toBe('target-instance')
+        expect(details.props('installing')).toBe(false)
+        expect(details.props('installedVersion')).toBe(expectedVersion)
+    } finally {
+        wrapper.unmount()
+    }
+})
 
 it('shows the project while release data is still loading', async () => {
     api.project.mockReset().mockResolvedValue({
@@ -483,12 +556,214 @@ it('shows the project while release data is still loading', async () => {
     })
     try {
         await vi.waitFor(() =>
-            expect(wrapper.find('[data-testid="project-header"]').exists()).toBe(true),
+            expect(wrapper.get('[data-testid="project-header"] h1').text()).toBe('Pack'),
         )
         expect(wrapper.find('[data-testid="project-skeleton"]').exists()).toBe(false)
         resolveVersions([])
         await flushPromises()
     } finally {
         wrapper.unmount()
+    }
+})
+
+it('shows the header before v3 classification even with the project background enabled', async () => {
+    api.background = true
+    api.project.mockReset().mockResolvedValue({
+        id: 'one',
+        slug: 'one',
+        title: 'Pack',
+        project_type: 'modpack',
+        versions: [],
+        team: 'team',
+        categories: [],
+        game_versions: [],
+        loaders: [],
+        gallery: [],
+    })
+    let resolve!: (value: unknown) => void
+    api.projectV3.mockImplementationOnce(
+        () =>
+            new Promise((done) => {
+                resolve = done
+            }),
+    )
+    const wrapper = mount(Project, {
+        global: { stubs: { Teleport: true, RouterView: true }, directives: { tooltip: {} } },
+    })
+    try {
+        await vi.waitFor(() =>
+            expect(wrapper.get('[data-testid="project-header"] h1').text()).toBe('Pack'),
+        )
+        expect(wrapper.find('[data-testid="project-skeleton"]').exists()).toBe(false)
+        resolve({ minecraft_server: { region: 'asia' } })
+        await flushPromises()
+        expect(wrapper.get('[data-testid="project-header"] h1').text()).toBe('Pack')
+    } finally {
+        wrapper.unmount()
+        api.background = false
+    }
+})
+
+it('keeps the title and offers local recovery when v3 details fail', async () => {
+    api.projectV3
+        .mockReset()
+        .mockRejectedValueOnce(new Error('v3 unavailable'))
+        .mockResolvedValueOnce({ minecraft_server: null })
+    const wrapper = mount(Project, {
+        global: { stubs: { Teleport: true, RouterView: true }, directives: { tooltip: {} } },
+    })
+    try {
+        await vi.waitFor(() =>
+            expect(wrapper.text()).toContain('Some project details could not be loaded.'),
+        )
+        expect(wrapper.get('[data-testid="project-header"] h1').text()).toBe('Pack')
+        expect(api.projectV3).toHaveBeenCalledTimes(1)
+        expect(wrapper.find('[data-testid="project-compatibility"]').exists()).toBe(false)
+        await wrapper
+            .findAll('button')
+            .find((button) => button.text() === 'Retry')!
+            .trigger('click')
+        await flushPromises()
+        expect(api.projectV3).toHaveBeenCalledTimes(2)
+        expect(api.projectV3).toHaveBeenLastCalledWith('one', 'revalidate')
+        expect(wrapper.find('[data-testid="project-compatibility"]').exists()).toBe(true)
+        expect(wrapper.text()).not.toContain('Some project details could not be loaded.')
+    } finally {
+        wrapper.unmount()
+    }
+})
+
+it('shows the navigation title before the main project request completes', async () => {
+    let resolve!: (value: unknown) => void
+    api.project.mockReset().mockImplementationOnce(
+        () =>
+            new Promise((done) => {
+                resolve = done
+            }),
+    )
+    window.history.replaceState(
+        { projectPreview: { targetPath: '/project/one', title: 'Known title' } },
+        '',
+    )
+    const wrapper = mount(Project, {
+        global: { stubs: { Teleport: true, RouterView: true }, directives: { tooltip: {} } },
+    })
+    try {
+        expect(wrapper.text()).toContain('Known title')
+        wrapper.unmount()
+        resolve({ id: 'one', title: 'Late project' })
+        await flushPromises()
+    } finally {
+        wrapper.unmount()
+        window.history.replaceState({}, '')
+    }
+})
+
+it('keeps the local project target when an old hosting deep link includes sid and wid', async () => {
+    const originalQuery = api.query
+    api.query = { ...originalQuery, sid: 'old-host', wid: 'old-world' } as typeof api.query
+    api.project.mockResolvedValue({
+        id: 'one',
+        slug: 'one',
+        title: 'Public project',
+        project_type: 'mod',
+        versions: [],
+        team: 'team',
+        categories: [],
+        game_versions: [],
+        loaders: [],
+        gallery: [],
+    })
+    api.refreshInstances.mockReset().mockResolvedValue(undefined)
+    api.instance.mockResolvedValue({
+        id: 'target-instance',
+        name: 'Local instance',
+        loader: 'fabric',
+        game_version: '1.21.8',
+    })
+    const wrapper = mount(Project, {
+        global: { stubs: { Teleport: true, RouterView: true }, directives: { tooltip: {} } },
+    })
+    try {
+        await vi.waitFor(() => expect(wrapper.text()).toContain('Public project'))
+        expect(api.refreshInstances).toHaveBeenCalledWith('target-instance', expect.any(Function))
+        const page = wrapper.vm as unknown as {
+            projectInstallContext: { name: string }
+            versionsHref: string
+        }
+        expect(page.projectInstallContext.name).toBe('Local instance')
+        expect(page.versionsHref).toContain('i=target-instance')
+        expect(page.versionsHref).not.toContain('sid=')
+        expect(page.versionsHref).not.toContain('wid=')
+    } finally {
+        wrapper.unmount()
+        api.query = originalQuery
+    }
+})
+
+it('keeps top-level filtered and explicit version installation aligned with the selected release', async () => {
+    const ui = await import('@modrinth/ui')
+    const originalQuery = api.query
+    api.query = { ...originalQuery, g: '1.21.1', l: 'neoforge' } as typeof api.query
+    api.project.mockResolvedValue({
+        id: 'one',
+        title: 'One',
+        description: '',
+        body: '',
+        project_type: 'mod',
+        loaders: ['fabric', 'neoforge'],
+        versions: [],
+        team: 'team',
+        gallery: [],
+        categories: [],
+    })
+    vi.mocked(ui.getLatestMatchingInstallVersion).mockReturnValue({
+        id: 'filtered-release',
+    } as never)
+    vi.mocked(ui.getTargetInstallPreferences).mockReturnValue({
+        gameVersions: ['26.3'],
+        loaders: ['fabric'],
+    })
+    const wrapper = mount(Project, {
+        global: { stubs: { Teleport: true }, directives: { tooltip: {} } },
+    })
+    try {
+        await flushPromises()
+        const selection = api.selection as {
+            targetInstance: { value: unknown }
+            isSelected: () => boolean
+            items: { value: Map<string, object> }
+        }
+        selection.targetInstance.value = { id: 'fabric', game_version: '26.3', loader: 'fabric' }
+        const vm = wrapper.vm as unknown as { install: (id: string | null) => Promise<void> }
+        Object.assign(vm, {
+            projectClassificationReady: true,
+            versionsReady: true,
+            instanceReady: true,
+        })
+        await vm.install(null)
+        expect(ui.getLatestMatchingInstallVersion).toHaveBeenLastCalledWith(expect.any(Array), {
+            gameVersions: ['1.21.1'],
+            loaders: ['neoforge'],
+        })
+        expect(api.add).toHaveBeenLastCalledWith(
+            expect.objectContaining({ versionId: 'filtered-release' }),
+        )
+        selection.items.value.set('project-key', {})
+        api.remove.mockClear()
+        vi.mocked(ui.getLatestMatchingInstallVersion).mockClear()
+        await vm.install(null)
+        expect(api.remove).toHaveBeenCalledOnce()
+        expect(ui.getLatestMatchingInstallVersion).not.toHaveBeenCalled()
+        selection.items.value.set('project-key', { versionId: 'filtered-release' })
+        await vm.install('explicit-release')
+        expect(api.add).toHaveBeenLastCalledWith(
+            expect.objectContaining({ versionId: 'explicit-release' }),
+        )
+    } finally {
+        wrapper.unmount()
+        api.query = originalQuery
+        vi.mocked(ui.getLatestMatchingInstallVersion).mockReset()
+        vi.mocked(ui.getTargetInstallPreferences).mockReset()
     }
 })

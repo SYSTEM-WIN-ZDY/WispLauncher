@@ -1,9 +1,12 @@
-use std::collections::HashSet;
-
-use futures::{Stream, StreamExt, stream};
-use uuid::{Uuid, fmt::Hyphenated};
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
 
 use super::MinecraftSkinVariant;
+use crate::state::media::Media;
+use crate::state::store::Handle;
+use futures::{Stream, stream};
+use uuid::Uuid;
 
 pub mod mojang_api;
 
@@ -35,91 +38,6 @@ pub struct OfflineMinecraftSkin {
     pub variant: MinecraftSkinVariant,
 }
 
-struct OfflineMinecraftSkinRow {
-    texture_key: String,
-    variant: MinecraftSkinVariant,
-}
-
-impl OfflineMinecraftSkin {
-    pub async fn get(
-        minecraft_user_id: Uuid,
-        db: impl sqlx::Acquire<'_, Database = sqlx::Sqlite>,
-    ) -> crate::Result<Option<Self>> {
-        let minecraft_user_id = minecraft_user_id.as_hyphenated();
-
-        Ok(sqlx::query_as!(
-            OfflineMinecraftSkinRow,
-            "SELECT texture_key, variant AS 'variant: MinecraftSkinVariant' \
-            FROM offline_minecraft_skins WHERE minecraft_user_uuid = ?",
-            minecraft_user_id
-        )
-        .fetch_optional(&mut *db.acquire().await?)
-        .await?
-        .map(|row| Self {
-            texture_key: row.texture_key,
-            variant: row.variant,
-        }))
-    }
-
-    pub async fn set(
-        minecraft_user_id: Uuid,
-        texture_key: &str,
-        variant: MinecraftSkinVariant,
-        db: impl sqlx::Acquire<'_, Database = sqlx::Sqlite>,
-    ) -> crate::Result<()> {
-        let minecraft_user_id = minecraft_user_id.as_hyphenated();
-
-        sqlx::query!(
-            "INSERT INTO offline_minecraft_skins (minecraft_user_uuid, texture_key, variant) \
-            VALUES (?, ?, ?) \
-            ON CONFLICT (minecraft_user_uuid) DO UPDATE SET \
-            texture_key = excluded.texture_key, variant = excluded.variant",
-            minecraft_user_id,
-            texture_key,
-            variant
-        )
-        .execute(&mut *db.acquire().await?)
-        .await?;
-
-        Ok(())
-    }
-
-    pub async fn clear(
-        minecraft_user_id: Uuid,
-        db: impl sqlx::Acquire<'_, Database = sqlx::Sqlite>,
-    ) -> crate::Result<()> {
-        let minecraft_user_id = minecraft_user_id.as_hyphenated();
-
-        sqlx::query!(
-            "DELETE FROM offline_minecraft_skins WHERE minecraft_user_uuid = ?",
-            minecraft_user_id
-        )
-        .execute(&mut *db.acquire().await?)
-        .await?;
-
-        Ok(())
-    }
-
-    pub async fn clear_if_texture(
-        minecraft_user_id: Uuid,
-        texture_key: &str,
-        db: impl sqlx::Acquire<'_, Database = sqlx::Sqlite>,
-    ) -> crate::Result<()> {
-        let minecraft_user_id = minecraft_user_id.as_hyphenated();
-
-        sqlx::query!(
-            "DELETE FROM offline_minecraft_skins \
-            WHERE minecraft_user_uuid = ? AND texture_key = ?",
-            minecraft_user_id,
-            texture_key
-        )
-        .execute(&mut *db.acquire().await?)
-        .await?;
-
-        Ok(())
-    }
-}
-
 #[derive(Debug, Clone, Copy)]
 pub enum CustomMinecraftSkinInsertPosition {
     Top,
@@ -127,297 +45,112 @@ pub enum CustomMinecraftSkinInsertPosition {
     At(i64),
 }
 
-struct CustomMinecraftSkinRow {
-    texture_key: String,
-    variant: MinecraftSkinVariant,
-    cape_id: Option<Hyphenated>,
-    display_order: i64,
+fn media(handle: &Handle) -> Media {
+    Media::new(&handle.persistence())
+}
+
+impl OfflineMinecraftSkin {
+    pub async fn get(
+        player: Uuid,
+        handle: &Handle,
+    ) -> crate::Result<Option<Self>> {
+        media(handle).offline_skin(player).await
+    }
+    pub async fn set(
+        player: Uuid,
+        texture: &str,
+        variant: MinecraftSkinVariant,
+        handle: &Handle,
+    ) -> crate::Result<()> {
+        media(handle)
+            .set_offline_skin(player, Some(texture.to_owned()), variant, None)
+            .await
+    }
+    pub async fn clear(player: Uuid, handle: &Handle) -> crate::Result<()> {
+        media(handle)
+            .set_offline_skin(player, None, MinecraftSkinVariant::Unknown, None)
+            .await
+    }
+    pub async fn clear_if_texture(
+        player: Uuid,
+        texture: &str,
+        handle: &Handle,
+    ) -> crate::Result<()> {
+        media(handle)
+            .set_offline_skin(
+                player,
+                None,
+                MinecraftSkinVariant::Unknown,
+                Some(texture.to_owned()),
+            )
+            .await
+    }
 }
 
 impl CustomMinecraftSkin {
     pub async fn add(
-        minecraft_user_id: Uuid,
-        texture_key: &str,
+        player: Uuid,
+        key: &str,
         texture: &[u8],
         variant: MinecraftSkinVariant,
-        cape_id: Option<Uuid>,
-        insert_position: CustomMinecraftSkinInsertPosition,
-        db: impl sqlx::Acquire<'_, Database = sqlx::Sqlite>,
+        cape: Option<Uuid>,
+        position: CustomMinecraftSkinInsertPosition,
+        handle: &Handle,
     ) -> crate::Result<()> {
-        let minecraft_user_id = minecraft_user_id.as_hyphenated();
-        let cape_id = cape_id.map(|id| id.hyphenated());
-
-        let mut transaction = db.begin().await?;
-
-        let existing_order = sqlx::query_scalar!(
-            "SELECT display_order FROM custom_minecraft_skins WHERE minecraft_user_uuid = ? AND texture_key = ?",
-            minecraft_user_id,
-            texture_key
-        )
-        .fetch_optional(&mut *transaction)
-        .await?;
-
-        let display_order = match existing_order {
-            Some(display_order) => display_order,
-            None => match insert_position {
-                CustomMinecraftSkinInsertPosition::Top => {
-                    sqlx::query!(
-                        "UPDATE custom_minecraft_skins SET display_order = display_order + 1 WHERE minecraft_user_uuid = ?",
-                        minecraft_user_id
-                    )
-                    .execute(&mut *transaction)
-                    .await?;
-
-                    0
-                }
-                CustomMinecraftSkinInsertPosition::Bottom => {
-                    sqlx::query_scalar!(
-                        "SELECT COALESCE(MAX(display_order) + 1, 0) AS 'display_order!: i64' \
-                        FROM custom_minecraft_skins WHERE minecraft_user_uuid = ?",
-                        minecraft_user_id
-                    )
-                    .fetch_one(&mut *transaction)
-                    .await?
-                }
-                CustomMinecraftSkinInsertPosition::At(display_order) => {
-                    sqlx::query!(
-                        "UPDATE custom_minecraft_skins SET display_order = display_order + 1 \
-                        WHERE minecraft_user_uuid = ? AND display_order >= ?",
-                        minecraft_user_id,
-                        display_order
-                    )
-                    .execute(&mut *transaction)
-                    .await?;
-
-                    display_order
-                }
-            },
-        };
-
-        sqlx::query!(
-            "DELETE FROM custom_minecraft_skins WHERE minecraft_user_uuid = ? AND texture_key = ?",
-            minecraft_user_id,
-            texture_key
-        )
-        .execute(&mut *transaction)
-        .await?;
-
-        sqlx::query!(
-			"INSERT OR REPLACE INTO custom_minecraft_skin_textures (texture_key, texture) VALUES (?, ?)",
-			texture_key, texture
-		)
-		.execute(&mut *transaction)
-        .await?;
-
-        sqlx::query!(
-			"INSERT INTO custom_minecraft_skins (minecraft_user_uuid, texture_key, variant, cape_id, display_order) VALUES (?, ?, ?, ?, ?)",
-			minecraft_user_id, texture_key, variant, cape_id, display_order
-		)
-		.execute(&mut *transaction)
-		.await?;
-
-        transaction.commit().await?;
-
-        Ok(())
+        media(handle)
+            .skin_add(player, key, texture, variant, cape, position)
+            .await
     }
-
     pub async fn get_by_texture(
-        minecraft_user_id: Uuid,
-        texture_key: &str,
-        db: impl sqlx::Acquire<'_, Database = sqlx::Sqlite>,
+        player: Uuid,
+        key: &str,
+        handle: &Handle,
     ) -> crate::Result<Option<Self>> {
-        let minecraft_user_id = minecraft_user_id.as_hyphenated();
-
-        sqlx::query_as!(
-            CustomMinecraftSkinRow,
-            "SELECT texture_key, variant AS 'variant: MinecraftSkinVariant', cape_id AS 'cape_id: Hyphenated', display_order \
-            FROM custom_minecraft_skins \
-            WHERE minecraft_user_uuid = ? AND texture_key = ?",
-            minecraft_user_id,
-            texture_key
-        )
-        .fetch_optional(&mut *db.acquire().await?)
-        .await?
-        .map(|row| {
-            Ok(Self {
-                texture_key: row.texture_key,
-                variant: row.variant,
-                cape_id: row.cape_id.map(Uuid::from),
-                display_order: row.display_order,
-            })
-        })
-        .transpose()
+        Ok(media(handle)
+            .skins(player)
+            .await?
+            .into_iter()
+            .find(|skin| skin.texture_key == key))
     }
-
     pub async fn get_many(
-        minecraft_user_id: Uuid,
+        player: Uuid,
         offset: u32,
         count: u32,
-        db: impl sqlx::Acquire<'_, Database = sqlx::Sqlite>,
+        handle: &Handle,
     ) -> crate::Result<impl Stream<Item = Self>> {
-        let minecraft_user_id = minecraft_user_id.as_hyphenated();
-
-        Ok(stream::iter(sqlx::query!(
-            "SELECT texture_key, variant AS 'variant: MinecraftSkinVariant', cape_id AS 'cape_id: Hyphenated', display_order \
-            FROM custom_minecraft_skins \
-            WHERE minecraft_user_uuid = ? \
-            ORDER BY display_order ASC, rowid ASC \
-            LIMIT ? OFFSET ?",
-            minecraft_user_id, count, offset
-        )
-        .fetch_all(&mut *db.acquire().await?)
-        .await?)
-        .map(|row| Self {
-            texture_key: row.texture_key,
-            variant: row.variant,
-            cape_id: row.cape_id.map(Uuid::from),
-            display_order: row.display_order,
-        }))
+        Ok(stream::iter(
+            media(handle)
+                .skins(player)
+                .await?
+                .into_iter()
+                .skip(offset as usize)
+                .take(count as usize),
+        ))
     }
-
     pub async fn get_all(
-        minecraft_user_id: Uuid,
-        db: impl sqlx::Acquire<'_, Database = sqlx::Sqlite>,
+        player: Uuid,
+        handle: &Handle,
     ) -> crate::Result<impl Stream<Item = Self>> {
-        // Limit ourselves to 2048 skins, so that memory usage even when storing base64
-        // PNG data of a 64x64 texture with random pixels stays around ~150 MiB
-        Self::get_many(minecraft_user_id, 0, 2048, db).await
+        Self::get_many(player, 0, 2048, handle).await
     }
-
     pub async fn texture_blob(
         &self,
-        db: impl sqlx::Acquire<'_, Database = sqlx::Sqlite>,
+        handle: &Handle,
     ) -> crate::Result<Vec<u8>> {
-        Ok(sqlx::query_scalar!(
-            "SELECT texture FROM custom_minecraft_skin_textures WHERE texture_key = ?",
-            self.texture_key
-        )
-        .fetch_one(&mut *db.acquire().await?)
-        .await?)
+        media(handle).skin_texture(&self.texture_key).await
     }
-
     pub async fn remove(
         &self,
-        minecraft_user_id: Uuid,
-        db: impl sqlx::Acquire<'_, Database = sqlx::Sqlite>,
+        player: Uuid,
+        handle: &Handle,
     ) -> crate::Result<()> {
-        let minecraft_user_id = minecraft_user_id.as_hyphenated();
-
-        sqlx::query!(
-            "DELETE FROM custom_minecraft_skins WHERE minecraft_user_uuid = ? AND texture_key = ?",
-            minecraft_user_id,
-            self.texture_key
-        )
-        .execute(&mut *db.acquire().await?)
-        .await?;
-
-        Ok(())
+        media(handle).skin_remove(player, &self.texture_key).await
     }
-
     pub async fn set_order(
-        minecraft_user_id: Uuid,
-        texture_keys: &[String],
-        db: impl sqlx::Acquire<'_, Database = sqlx::Sqlite>,
+        player: Uuid,
+        keys: &[String],
+        handle: &Handle,
     ) -> crate::Result<()> {
-        let minecraft_user_id = minecraft_user_id.as_hyphenated();
-        let mut transaction = db.begin().await?;
-
-        let existing_rows = sqlx::query!(
-            "SELECT texture_key FROM custom_minecraft_skins \
-            WHERE minecraft_user_uuid = ? \
-            ORDER BY display_order ASC, rowid ASC",
-            minecraft_user_id
-        )
-        .fetch_all(&mut *transaction)
-        .await?;
-
-        let existing_keys = existing_rows
-            .iter()
-            .map(|row| row.texture_key.as_str())
-            .collect::<HashSet<_>>();
-        let mut seen_keys = HashSet::new();
-        let mut ordered_keys = Vec::with_capacity(existing_rows.len());
-
-        for texture_key in texture_keys {
-            if seen_keys.insert(texture_key.as_str())
-                && existing_keys.contains(texture_key.as_str())
-            {
-                ordered_keys.push(texture_key.as_str());
-            }
-        }
-
-        for row in &existing_rows {
-            if seen_keys.insert(row.texture_key.as_str()) {
-                ordered_keys.push(row.texture_key.as_str());
-            }
-        }
-
-        for (display_order, texture_key) in ordered_keys.into_iter().enumerate()
-        {
-            let display_order = display_order as i64;
-
-            sqlx::query!(
-                "UPDATE custom_minecraft_skins SET display_order = ? \
-                WHERE minecraft_user_uuid = ? AND texture_key = ?",
-                display_order,
-                minecraft_user_id,
-                texture_key
-            )
-            .execute(&mut *transaction)
-            .await?;
-        }
-
-        transaction.commit().await?;
-
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::state::Credentials;
-
-    #[tokio::test]
-    async fn persists_offline_skin_selection_per_account() {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!().run(&pool).await.unwrap();
-
-        let credentials = Credentials::offline("SkinTester").unwrap();
-        credentials.upsert(&pool).await.unwrap();
-        OfflineMinecraftSkin::set(
-            credentials.offline_profile.id,
-            "local-test-texture",
-            MinecraftSkinVariant::Slim,
-            &pool,
-        )
-        .await
-        .unwrap();
-
-        let selected =
-            OfflineMinecraftSkin::get(credentials.offline_profile.id, &pool)
-                .await
-                .unwrap()
-                .unwrap();
-        assert_eq!(selected.texture_key, "local-test-texture");
-        assert_eq!(selected.variant, MinecraftSkinVariant::Slim);
-
-        OfflineMinecraftSkin::clear_if_texture(
-            credentials.offline_profile.id,
-            "local-test-texture",
-            &pool,
-        )
-        .await
-        .unwrap();
-        assert!(
-            OfflineMinecraftSkin::get(credentials.offline_profile.id, &pool)
-                .await
-                .unwrap()
-                .is_none()
-        );
+        media(handle).skin_order(player, keys).await
     }
 }

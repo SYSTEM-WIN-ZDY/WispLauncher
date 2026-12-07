@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 //! Reading, writing, and downloading files inside a server's directory.
 
 use std::path::{Path, PathBuf};
@@ -140,7 +143,6 @@ pub(super) async fn download_server_file(
         request,
         &destination,
         &state.download_semaphore,
-        &state.pool,
         Some(progress.as_mut()),
     )
     .await?;

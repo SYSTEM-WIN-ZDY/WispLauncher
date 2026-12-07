@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import './meta'
 
 import type { RouteRecordRaw } from 'vue-router'
@@ -8,16 +11,28 @@ export const discoverRoutes: RouteRecordRaw[] = [
         path: '/resource/:id',
         name: 'ResourceProject',
         component: () => import('@/pages/project/ResourceRoute.vue'),
-        meta: { useContext: true, pageTransitionGroup: 'project' },
+        meta: { requiresNetwork: true, useContext: true, pageTransitionGroup: 'project' },
     },
     {
         path: '/browse/favorites',
         name: 'Favorites',
         component: () => import('@/pages/Favorites.vue'),
         meta: {
+            requiresNetwork: true,
             useContext: true,
             breadcrumb: [{ name: '?FavoritesTitle' }],
             discordActivity: 'Browsing favorites...',
+            pageTransitionGroup: 'browse',
+        },
+    },
+    {
+        path: '/browse/schematic',
+        name: 'DiscoverSchematics',
+        component: () => import('@/pages/Schematics.vue'),
+        meta: {
+            requiresNetwork: true,
+            useContext: true,
+            breadcrumb: [{ name: '?BrowseTitle' }],
             pageTransitionGroup: 'browse',
         },
     },
@@ -26,6 +41,7 @@ export const discoverRoutes: RouteRecordRaw[] = [
         name: 'DiscoverContent',
         component: () => import('@/pages/Browse.vue'),
         meta: {
+            requiresNetwork: true,
             useContext: true,
             breadcrumb: [{ name: '?BrowseTitle' }],
             discordActivity: 'Browsing mods...',
@@ -35,7 +51,9 @@ export const discoverRoutes: RouteRecordRaw[] = [
     {
         path: '/:projectType(mod|plugin|datapack|resourcepack|shader|modpack)/:id/:rest(.*)*',
         redirect: (to) => {
-            const rest = to.params.rest ? `/${[].concat(to.params.rest).join('/')}` : ''
+            const restParam = to.params.rest
+            const restSegments = Array.isArray(restParam) ? restParam : restParam ? [restParam] : []
+            const rest = restSegments.length ? `/${restSegments.join('/')}` : ''
             return `/project/${to.params.id}${rest}${to.hash}`
         },
     },
@@ -45,6 +63,7 @@ export const discoverRoutes: RouteRecordRaw[] = [
         component: () => import('@/pages/project/CurseForge.vue'),
         props: true,
         meta: {
+            requiresNetwork: true,
             useContext: true,
             breadcrumb: [{ name: '?Project' }],
             discordActivity: 'Browsing mods...',
@@ -57,6 +76,7 @@ export const discoverRoutes: RouteRecordRaw[] = [
         component: () => import('@/pages/project/CurseForge.vue'),
         props: true,
         meta: {
+            requiresNetwork: true,
             useContext: true,
             breadcrumb: [
                 { name: '?Project', link: '/project/curseforge/{id}' },
@@ -71,7 +91,11 @@ export const discoverRoutes: RouteRecordRaw[] = [
         name: 'CurseForgeProjectChangelog',
         component: () => import('@/pages/project/CurseForge.vue'),
         props: true,
-        meta: { useContext: true, pageTransitionGroup: 'curseforge-project' },
+        meta: {
+            requiresNetwork: true,
+            useContext: true,
+            pageTransitionGroup: 'curseforge-project',
+        },
     },
     {
         path: '/project/curseforge/:id/gallery',
@@ -79,6 +103,7 @@ export const discoverRoutes: RouteRecordRaw[] = [
         component: () => import('@/pages/project/CurseForge.vue'),
         props: true,
         meta: {
+            requiresNetwork: true,
             useContext: true,
             breadcrumb: [
                 { name: '?Project', link: '/project/curseforge/{id}' },
@@ -94,6 +119,7 @@ export const discoverRoutes: RouteRecordRaw[] = [
         component: () => import('@/pages/project/McArchive.vue'),
         props: true,
         meta: {
+            requiresNetwork: true,
             useContext: true,
             breadcrumb: [{ name: '?Project' }],
             discordActivity: 'Browsing mods...',
@@ -106,10 +132,22 @@ export const discoverRoutes: RouteRecordRaw[] = [
         component: () => import('@/pages/project/PlanetMinecraft.vue'),
         props: true,
         meta: {
+            requiresNetwork: true,
             useContext: true,
             breadcrumb: [{ name: '?Project' }],
             discordActivity: 'Browsing mods...',
             pageTransitionGroup: 'planet-minecraft-project',
+        },
+    },
+    {
+        path: '/project/:source(shimu|reden|buildschematics)/:id/:tab(files)?',
+        name: 'SchematicProject',
+        component: () => import('@/pages/project/Schematic.vue'),
+        meta: {
+            requiresNetwork: true,
+            useContext: true,
+            breadcrumb: [{ name: '?Project' }],
+            pageTransitionGroup: 'shimu-project',
         },
     },
     {
@@ -118,6 +156,7 @@ export const discoverRoutes: RouteRecordRaw[] = [
         component: () => import('@/pages/project/Index.vue'),
         props: true,
         meta: {
+            requiresNetwork: true,
             discordActivity: 'Browsing mods...',
             pageTransitionGroup: 'project',
         },
@@ -127,6 +166,7 @@ export const discoverRoutes: RouteRecordRaw[] = [
                 name: 'Description',
                 component: () => import('@/pages/project/Description.vue'),
                 meta: {
+                    requiresNetwork: true,
                     useContext: true,
                     breadcrumb: [{ name: '?Project' }],
                 },
@@ -136,6 +176,7 @@ export const discoverRoutes: RouteRecordRaw[] = [
                 name: 'Versions',
                 component: () => import('@/pages/project/Versions.vue'),
                 meta: {
+                    requiresNetwork: true,
                     useContext: true,
                     breadcrumb: [
                         { name: '?Project', link: '/project/{id}/' },
@@ -149,6 +190,7 @@ export const discoverRoutes: RouteRecordRaw[] = [
                 component: () => import('@/pages/project/Version.vue'),
                 props: true,
                 meta: {
+                    requiresNetwork: true,
                     useContext: true,
                     breadcrumb: [
                         { name: '?Project', link: '/project/{id}/' },
@@ -161,13 +203,14 @@ export const discoverRoutes: RouteRecordRaw[] = [
                 path: 'changelog',
                 name: 'Changelog',
                 component: () => import('@/pages/project/Changelog.vue'),
-                meta: { useContext: true },
+                meta: { requiresNetwork: true, useContext: true },
             },
             {
                 path: 'gallery',
                 name: 'Gallery',
                 component: () => import('@/pages/project/Gallery.vue'),
                 meta: {
+                    requiresNetwork: true,
                     useContext: true,
                     breadcrumb: [{ name: '?Project', link: '/project/{id}/' }, { name: 'Gallery' }],
                 },

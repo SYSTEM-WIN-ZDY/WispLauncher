@@ -1,3 +1,8 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
+import '@modrinth/ui/directives/tooltip-styles.ts'
+
 import { I18N_INJECTION_KEY } from '@modrinth/ui'
 import { tooltipDirective } from '@modrinth/ui/directives/tooltip.ts'
 import { flushPromises, type VueWrapper } from '@vue/test-utils'
@@ -180,7 +185,9 @@ async function render(
                     locale: ref('zh-CN'),
                     setLocale: () => {},
                     t: (key: string, values?: Record<string, unknown>) => {
-                        const text = (chinese as Record<string, { message: string }>)[key]?.message
+                        const text = (
+                            chinese as Record<string, { message?: string; defaultMessage?: string }>
+                        )[key]?.message
                         return text
                             ? String(new IntlMessageFormat(text, 'zh-CN').format(values))
                             : key

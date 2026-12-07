@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import MarkdownIt from 'markdown-it'
 import xss from 'xss'
 
@@ -35,7 +39,7 @@ export const configuredXss = new FilterXSS({
             float: /^left|right$/,
         },
     },
-    onIgnoreTagAttr: (tag, name, value) => {
+    onIgnoreTagAttr: (tag: string, name: string, value: string) => {
         // Allow iframes from acceptable sources
         if (tag === 'iframe' && name === 'src') {
             const allowedSources = [
@@ -85,7 +89,7 @@ export const configuredXss = new FilterXSS({
             return `${name}="${escapeAttrValue(allowedClasses.join(' '))}"`
         }
     },
-    safeAttrValue(tag, name, value, cssFilter) {
+    safeAttrValue(tag: string, name: string, value: string, cssFilter: (value: string) => string) {
         if (
             (tag === 'img' || tag === 'video' || tag === 'audio' || tag === 'source') &&
             (name === 'src' || name === 'srcset' || name === 'poster') &&

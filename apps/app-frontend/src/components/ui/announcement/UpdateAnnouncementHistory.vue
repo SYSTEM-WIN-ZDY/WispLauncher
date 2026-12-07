@@ -1,21 +1,17 @@
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup lang="ts">
 import { CalendarIcon, HistoryIcon } from '@modrinth/assets'
 import { Accordion, defineMessages, TagItem, useVIntl } from '@modrinth/ui'
-import { computed, onMounted, ref } from 'vue'
+import { computed } from 'vue'
 
 import {
     getAnnouncementByVersion,
     getAnnouncements,
     getLocalizedAnnouncementText,
-    type LauncherAnnouncement,
 } from '@/announcements/catalog'
-import {
-    compareLauncherVersions,
-    getRemoteAnnouncements,
-    isVersionNotNewer,
-    refreshRemoteAnnouncements,
-} from '@/announcements/remote'
-import { WispBrandConfig } from '@/config'
+import { AxolotlBrandConfig } from '@/config'
 import i18n from '@/i18n.config'
 
 import UpdateAnnouncementContent from './UpdateAnnouncementContent.vue'
@@ -45,25 +41,13 @@ const messages = defineMessages({
     },
 })
 
-onMounted(() => {
-    void refreshRemoteAnnouncements().then((announcements) => {
-        remoteAnnouncements.value = announcements
-    })
-})
-
 const locale = computed(() => i18n.global.locale.value)
 const launcherAnnouncements = getAnnouncements()
 const currentAnnouncement = computed(() => getAnnouncementByVersion(props.currentVersion))
-const remoteAnnouncements = ref<LauncherAnnouncement[]>(getRemoteAnnouncements())
-const allAnnouncements = computed(() => [...remoteAnnouncements.value, ...launcherAnnouncements])
 const historyAnnouncements = computed(() =>
-    allAnnouncements.value
-        .filter(
-            (announcement) =>
-                announcement.id !== currentAnnouncement.value?.id &&
-                isVersionNotNewer(announcement.version, props.currentVersion),
-        )
-        .sort((a, b) => compareLauncherVersions(b.version, a.version)),
+    launcherAnnouncements.filter(
+        (announcement) => announcement.id !== currentAnnouncement.value?.id,
+    ),
 )
 </script>
 
@@ -82,7 +66,7 @@ const historyAnnouncements = computed(() =>
             <UpdateAnnouncementContent
                 :announcement="currentAnnouncement"
                 :version="currentVersion"
-                :external-url="currentAnnouncement?.externalUrl ?? WispBrandConfig.website"
+                :external-url="currentAnnouncement?.externalUrl ?? AxolotlBrandConfig.website"
             />
         </div>
 

@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import { reactive } from 'vue'
 
 import type { Skin } from '../skins'
@@ -7,6 +11,7 @@ import { skinPreviewStorage } from '../storage/skin-preview-storage'
 
 export interface RenderResult {
     forwards: string
+    capeMissing?: boolean
 }
 
 export interface RawRenderResult {

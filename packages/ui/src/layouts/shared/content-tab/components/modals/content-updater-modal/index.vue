@@ -1,9 +1,14 @@
+<!-- SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors -->
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <template>
     <NewModal
         ref="modal"
         :max-width="showSimplifiedWarning ? '480px' : 'min(928px, calc(95vw - 10rem))'"
         :width="showSimplifiedWarning ? '480px' : 'min(928px, calc(95vw - 10rem))'"
         :on-hide="handleModalHide"
+        :disable-close="actionLoading"
         :no-padding="!showSimplifiedWarning"
     >
         <template #title>
@@ -22,6 +27,7 @@
         <template v-if="showSimplifiedWarning">
             <div class="p-6">
                 <Admonition type="warning" :body="warning ?? ''" />
+                <p v-if="actionError" class="mb-0 text-red" role="alert">{{ actionError }}</p>
             </div>
         </template>
 
@@ -43,7 +49,7 @@
 
                     <div class="flex-1 overflow-y-auto px-4" :class="isModpack ? 'pb-4' : 'pb-16'">
                         <div
-                            v-if="loading"
+                            v-if="loading && versions.length === 0"
                             class="flex flex-col items-center justify-center h-full gap-2"
                         >
                             <SpinnerIcon
@@ -52,6 +58,16 @@
                             <span class="text-sm text-[var(--color-text-tertiary)]">{{
                                 formatMessage(messages.loadingVersions)
                             }}</span>
+                        </div>
+                        <div
+                            v-else-if="loadingError && versions.length === 0"
+                            class="flex flex-col gap-3 py-4"
+                            role="alert"
+                        >
+                            <p class="m-0">{{ loadingError }}</p>
+                            <Button @click="emit('retry')">{{
+                                formatMessage(commonMessages.retryButton)
+                            }}</Button>
                         </div>
                         <div v-else class="min-h-full">
                             <div class="flex flex-col gap-1.5" role="listbox">
@@ -108,7 +124,25 @@
                                 </button>
                             </div>
                             <div
-                                v-if="filteredVersions.length === 0"
+                                v-if="loading"
+                                class="flex items-center justify-center gap-2 p-4 text-sm text-[var(--color-text-tertiary)]"
+                                role="status"
+                            >
+                                <SpinnerIcon class="size-4 animate-spin" />
+                                {{ formatMessage(messages.loadingMoreVersions) }}
+                            </div>
+                            <div
+                                v-else-if="loadingError"
+                                class="flex flex-col items-start gap-2 p-4 text-sm"
+                                role="alert"
+                            >
+                                <p class="m-0">{{ loadingError }}</p>
+                                <Button @click="emit('retry')">{{
+                                    formatMessage(commonMessages.retryButton)
+                                }}</Button>
+                            </div>
+                            <div
+                                v-else-if="filteredVersions.length === 0"
                                 class="p-4 text-center text-[var(--color-text-tertiary)] text-sm"
                             >
                                 {{ formatMessage(messages.noVersionsFound) }}
@@ -174,7 +208,7 @@
                                         </span>
                                     </div>
                                     <span class="font-medium text-[var(--color-text-default)]">
-                                        {{ formatLongDate(selectedVersion.date_published) }}
+                                        {{ formatPublishedDate(selectedVersion.date_published) }}
                                     </span>
                                 </div>
                                 <div class="flex items-center gap-2">
@@ -243,6 +277,7 @@
                 </div>
             </div>
 
+            <p v-if="actionError" class="m-0 px-4 pt-4 text-red" role="alert">{{ actionError }}</p>
             <div
                 class="w-full flex flex-row items-center gap-4 p-4 border-solid border-x-0 border-b-0 border-t border-surface-4"
             >
@@ -263,7 +298,7 @@
                     }}</span>
                 </div>
                 <div class="flex flex-row gap-2 shrink-0 ml-auto">
-                    <Button type="outlined" @click="handleCancel"
+                    <Button type="outlined" :disabled="actionLoading" @click="handleCancel"
                         ><XIcon />
                         {{ formatMessage(commonMessages.cancelButton) }}
                     </Button>
@@ -306,10 +341,14 @@
         <!-- Simplified warning mode actions -->
         <template v-if="showSimplifiedWarning" #actions>
             <div class="flex gap-3 w-full">
-                <Button @click="handleCancel"
+                <Button :disabled="actionLoading" @click="handleCancel"
                     >{{ formatMessage(commonMessages.cancelButton) }}
                 </Button>
-                <Button type="colored" color="brand" @click="handleSearchCompat"
+                <Button
+                    type="colored"
+                    color="brand"
+                    :disabled="actionLoading"
+                    @click="handleSearchCompat"
                     ><SearchIcon class="size-4" />
                     {{ formatMessage(messages.searchCompatButton) }}
                 </Button>
@@ -372,6 +411,7 @@ import ConfirmModal from '#ui/components/modal/ConfirmModal.vue'
 import NewModal from '#ui/components/modal/NewModal.vue'
 import VersionChannelIndicator from '#ui/components/version/VersionChannelIndicator.vue'
 import { useDebugLogger } from '#ui/composables/debug-logger'
+import { useFormatDateTime } from '#ui/composables/format-date-time'
 import { defineMessages, useVIntl } from '#ui/composables/i18n'
 import { injectTags } from '#ui/providers'
 import { commonMessages } from '#ui/utils/common-messages'
@@ -384,6 +424,12 @@ import { useContentUpdaterFiltering } from './use-content-updater-filtering'
 import { useContentUpdaterSelection } from './use-content-updater-selection'
 
 const { formatMessage } = useVIntl()
+const formatLongDate = useFormatDateTime({ year: 'numeric', month: 'long', day: 'numeric' })
+
+function formatPublishedDate(value?: string) {
+    const date = value ? new Date(value) : null
+    return date && !Number.isNaN(date.getTime()) ? formatLongDate(date) : '—'
+}
 const debug = useDebugLogger('ContentUpdaterModal')
 const tags = injectTags(null)
 
@@ -467,6 +513,10 @@ const messages = defineMessages({
         id: 'instances.updater-modal.loading-versions',
         defaultMessage: 'Loading versions...',
     },
+    loadingMoreVersions: {
+        id: 'instances.updater-modal.loading-more-versions',
+        defaultMessage: 'Loading more versions…',
+    },
     loadingChangelog: {
         id: 'instances.updater-modal.loading-changelog',
         defaultMessage: 'Loading changelog...',
@@ -509,10 +559,12 @@ const props = withDefaults(
         mode?: 'version' | 'incompatibility-warning'
         warning?: string
         actionLoading?: boolean
+        actionError?: string
         /** Keep the modal open until the parent confirms the operation was accepted. */
         hideOnUpdate?: boolean
         /** Whether versions are currently being loaded */
         loading?: boolean
+        loadingError?: string
         /** Whether changelog is being loaded for the selected version */
         loadingChangelog?: boolean
         actionDisabled?: boolean
@@ -528,8 +580,10 @@ const props = withDefaults(
         mode: 'version',
         warning: undefined,
         actionLoading: false,
+        actionError: undefined,
         hideOnUpdate: true,
         loading: false,
+        loadingError: undefined,
         loadingChangelog: false,
         actionDisabled: false,
         actionDisabledTooltip: undefined,
@@ -560,6 +614,7 @@ const defaultHeader = computed(() => {
 const emit = defineEmits<{
     update: [version: Labrinth.Versions.v2.Version, event: MouseEvent]
     cancel: []
+    retry: []
     /** Emitted when user selects a version, so parent can fetch full version data with changelog */
     versionSelect: [version: Labrinth.Versions.v2.Version]
     versionHover: [version: Labrinth.Versions.v2.Version]
@@ -581,6 +636,8 @@ const suppressCancelOnHide = ref(false)
 const { selectedVersion, pinnedInitialVersionId, selectVersion, resetInitialSelection } =
     useContentUpdaterSelection({
         versions: toRef(props, 'versions'),
+        loading: toRef(props, 'loading'),
+        loadingError: toRef(props, 'loadingError'),
         currentVersionId: toRef(props, 'currentVersionId'),
         onVersionSelect: (version) => emit('versionSelect', version),
         debug,
@@ -684,14 +741,6 @@ function getVersionTypeBadgeClasses(version: Labrinth.Versions.v2.Version): stri
     }
 }
 
-function formatLongDate(dateString: string): string {
-    return new Date(dateString).toLocaleDateString('en-US', {
-        year: 'numeric',
-        month: 'long',
-        day: 'numeric',
-    })
-}
-
 function formatLoaderGameVersion(version: Labrinth.Versions.v2.Version): string {
     const loader = capitalizeString(version.loaders[0] || '')
     const gameVersions = formatGameVersions(version)
@@ -729,6 +778,7 @@ function handleVersionMouseLeave() {
 }
 
 function handleVersionSelect(version: Labrinth.Versions.v2.Version) {
+    if (props.actionLoading) return
     if (prefetchTimeout) prefetchTimeout.stop()
     selectVersion(version)
 }
@@ -808,11 +858,13 @@ function emitUpdate(
 }
 
 function handleCancel() {
+    if (props.actionLoading) return
     emit('cancel')
     hide()
 }
 
 function handleSearchCompat() {
+    if (props.actionLoading) return
     emit('searchCompat')
     hide()
 }

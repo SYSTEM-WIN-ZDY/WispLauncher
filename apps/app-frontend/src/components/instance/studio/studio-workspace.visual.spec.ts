@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import { afterEach, expect, it, vi } from 'vitest'
 import { effectScope } from 'vue'
 
@@ -79,7 +82,10 @@ function watcherServices() {
         listen: vi.fn(async (_handler: unknown) => vi.fn()),
         register: vi.fn(async (_id: string) => 'registration'),
         unregister: vi.fn(async (_id: string, _registration: string) => {}),
-        watch: vi.fn(async (_path: string, _handler: (paths: string[]) => void) => vi.fn()),
+        watch: vi.fn(
+            async (_path: string, _handler: (paths: string[]) => void): Promise<() => void> =>
+                vi.fn<() => void>(),
+        ),
     }
 }
 

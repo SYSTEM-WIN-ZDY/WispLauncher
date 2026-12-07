@@ -1,6 +1,13 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 use crate::State;
-use crate::state::CachedLoaderManifest;
-use crate::util::fetch::{FetchSemaphore, fetch, fetch_json, fetch_metadata};
+use crate::scheduler::order::instrument;
+use crate::state::{CachedLoaderManifest, DownloadSourceMode};
+use crate::util::fetch::{
+    FetchSemaphore, ResourceClass, fetch, fetch_json, fetch_metadata,
+    fetch_official, source_mode_for_resource,
+};
 use crate::util::io;
 use daedalus::minecraft::{
     Argument, ArgumentType, JavaVersion, Library, VersionType,
@@ -11,7 +18,6 @@ use daedalus::modded::{
 };
 use reqwest::Method;
 use serde::Deserialize;
-use sqlx::SqlitePool;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -152,38 +158,73 @@ impl<T> Default for MetadataCache<T> {
 }
 
 impl<T: Clone> MetadataCache<T> {
+    #[cfg(test)]
     async fn get_or_fetch<F, Fut>(&self, fetch: F) -> crate::Result<T>
     where
         F: FnOnce() -> Fut,
         Fut: Future<Output = crate::Result<T>>,
     {
+        self.get_or_fetch_with_refresh(false, fetch).await
+    }
+
+    async fn get_or_fetch_with_refresh<F, Fut>(
+        &self,
+        force_refresh: bool,
+        fetch: F,
+    ) -> crate::Result<T>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = crate::Result<T>>,
+    {
+        let requested_at = Instant::now();
         // Keep the lock through the fetch so full and scoped
         // requests share one download, including during background refresh.
+        let _order_value = instrument::hold(
+            "theseus::api::loader_metadata::MetadataCache.value",
+        );
+        // sched-order: theseus::api::loader_metadata::MetadataCache.value
         let mut cached = self.value.lock().await;
         if let Some((fetched_at, metadata)) = cached.as_ref()
-            && fetched_at.elapsed() < LOADER_METADATA_TTL
+            && if force_refresh {
+                *fetched_at >= requested_at
+            } else {
+                fetched_at.elapsed() < LOADER_METADATA_TTL
+            }
         {
             return Ok(metadata.clone());
         }
 
+        instrument::touch(
+            "theseus::api::loader_metadata::MetadataCache.failure",
+        );
+        // sched-order: theseus::api::loader_metadata::MetadataCache.failure temporary
         if let Some((failed_at, error)) = self.failure.lock().await.as_ref()
             && failed_at.elapsed() < LOADER_METADATA_RETRY_DELAY
         {
-            return cached.as_ref().map(|(_, value)| value.clone()).ok_or_else(
-                || crate::Error::from_shared_kind(Arc::clone(error)),
-            );
+            if !force_refresh && let Some((_, value)) = cached.as_ref() {
+                return Ok(value.clone());
+            }
+            return Err(crate::Error::from_shared_kind(Arc::clone(error)));
         }
 
         match fetch().await {
             Ok(metadata) => {
                 *cached = Some((Instant::now(), metadata.clone()));
+                instrument::touch(
+                    "theseus::api::loader_metadata::MetadataCache.failure",
+                );
+                // sched-order: theseus::api::loader_metadata::MetadataCache.failure temporary
                 *self.failure.lock().await = None;
                 Ok(metadata)
             }
             Err(error) => {
+                instrument::touch(
+                    "theseus::api::loader_metadata::MetadataCache.failure",
+                );
+                // sched-order: theseus::api::loader_metadata::MetadataCache.failure temporary
                 *self.failure.lock().await =
                     Some((Instant::now(), Arc::clone(&error.raw)));
-                if let Some((_, metadata)) = cached.as_ref() {
+                if !force_refresh && let Some((_, metadata)) = cached.as_ref() {
                     tracing::warn!(error = %error, "Loader metadata refresh failed; serving cached data");
                     Ok(metadata.clone())
                 } else {
@@ -200,10 +241,25 @@ struct LoaderManifestCache {
 }
 
 impl LoaderManifestCache {
+    #[cfg(test)]
     async fn get_or_fetch<'a, Fut>(
         &self,
         loader: &str,
         game_version: Option<&'a str>,
+        fetch: impl FnOnce(Option<&'a str>) -> Fut,
+    ) -> crate::Result<CachedLoaderManifest>
+    where
+        Fut: Future<Output = crate::Result<CachedLoaderManifest>>,
+    {
+        self.get_or_fetch_with_refresh(loader, game_version, false, fetch)
+            .await
+    }
+
+    async fn get_or_fetch_with_refresh<'a, Fut>(
+        &self,
+        loader: &str,
+        game_version: Option<&'a str>,
+        force_refresh: bool,
         fetch: impl FnOnce(Option<&'a str>) -> Fut,
     ) -> crate::Result<CachedLoaderManifest>
     where
@@ -220,7 +276,9 @@ impl LoaderManifestCache {
         }
         .cache_key;
         let cache = self.entry(cache_key).await;
-        let mut result = cache.get_or_fetch(|| fetch(request_scope)).await?;
+        let mut result = cache
+            .get_or_fetch_with_refresh(force_refresh, || fetch(request_scope))
+            .await?;
         if request_scope != game_version
             && let Some(game_version) = game_version
         {
@@ -329,7 +387,7 @@ pub(crate) async fn fetch_loader_manifest_official_first(
     game_version: Option<&str>,
     fallback_url: &str,
     fetch_semaphore: &FetchSemaphore,
-    pool: &SqlitePool,
+    force_refresh: bool,
 ) -> crate::Result<CachedLoaderManifest> {
     if let Some(game_version) = game_version {
         let unsupported = match loader {
@@ -346,15 +404,20 @@ pub(crate) async fn fetch_loader_manifest_official_first(
         }
     }
     LOADER_MANIFESTS
-        .get_or_fetch(loader, game_version, |request_scope| {
-            fetch_loader_manifest_uncached(
-                loader,
-                request_scope,
-                fallback_url,
-                fetch_semaphore,
-                pool,
-            )
-        })
+        .get_or_fetch_with_refresh(
+            loader,
+            game_version,
+            force_refresh,
+            |request_scope| {
+                fetch_loader_manifest_uncached(
+                    loader,
+                    request_scope,
+                    fallback_url,
+                    fetch_semaphore,
+                    force_refresh,
+                )
+            },
+        )
         .await
 }
 
@@ -363,59 +426,43 @@ async fn fetch_loader_manifest_uncached(
     game_version: Option<&str>,
     fallback_url: &str,
     fetch_semaphore: &FetchSemaphore,
-    pool: &SqlitePool,
+    force_refresh: bool,
 ) -> crate::Result<CachedLoaderManifest> {
     let official = tokio::time::timeout(LOADER_METADATA_TIMEOUT, async {
-        let official = match (loader, game_version) {
+        match (loader, game_version) {
             ("fabric", Some(game_version)) => {
-                fetch_fabric_manifest_for_game(
-                    game_version,
-                    fetch_semaphore,
-                    pool,
-                )
-                .await
+                fetch_fabric_manifest_for_game(game_version, fetch_semaphore)
+                    .await
             }
             ("quilt", Some(game_version)) => {
-                fetch_quilt_manifest_for_game(
-                    game_version,
-                    fetch_semaphore,
-                    pool,
-                )
-                .await
+                fetch_quilt_manifest_for_game(game_version, fetch_semaphore)
+                    .await
             }
             ("legacy_fabric", Some(game_version)) => {
-                fetch_legacy_fabric_manifest(fetch_semaphore, pool)
+                fetch_legacy_fabric_manifest(fetch_semaphore)
                     .await
                     .map(|manifest| scope_manifest(manifest, game_version))
             }
             ("babric", Some(game_version)) => {
-                fetch_babric_manifest_for_game(
-                    game_version,
-                    fetch_semaphore,
-                    pool,
-                )
-                .await
+                fetch_babric_manifest_for_game(game_version, fetch_semaphore)
+                    .await
             }
             ("optifine", Some(game_version)) => {
-                fetch_optifine_manifest(
-                    Some(game_version),
-                    fetch_semaphore,
-                    pool,
-                )
-                .await
+                fetch_optifine_manifest(Some(game_version), fetch_semaphore)
+                    .await
             }
             ("lite_loader", Some(game_version)) => {
-                fetch_liteloader_manifest(fetch_semaphore, pool)
+                fetch_liteloader_manifest(fetch_semaphore)
                     .await
                     .map(|manifest| scope_manifest(manifest, game_version))
             }
             ("cleanroom", Some(game_version)) => {
-                fetch_cleanroom_manifest(fetch_semaphore, pool)
+                fetch_cleanroom_manifest(fetch_semaphore)
                     .await
                     .map(|manifest| scope_manifest(manifest, game_version))
             }
             ("forge", Some(game_version)) => {
-                fetch_forge_manifest(fetch_semaphore, pool)
+                fetch_forge_manifest(fetch_semaphore, force_refresh)
                     .await
                     .map(|manifest| scope_manifest(manifest, game_version))
             }
@@ -423,36 +470,31 @@ async fn fetch_loader_manifest_uncached(
                 fetch_neoforge_manifest(
                     Some(game_version),
                     fetch_semaphore,
-                    pool,
+                    force_refresh,
                 )
                 .await
             }
-            ("fabric", None) => {
-                fetch_fabric_manifest(fetch_semaphore, pool).await
-            }
+            ("fabric", None) => fetch_fabric_manifest(fetch_semaphore).await,
             ("forge", None) => {
-                fetch_forge_manifest(fetch_semaphore, pool).await
+                fetch_forge_manifest(fetch_semaphore, force_refresh).await
             }
             ("neo", None) => {
-                fetch_neoforge_manifest(None, fetch_semaphore, pool).await
+                fetch_neoforge_manifest(None, fetch_semaphore, force_refresh)
+                    .await
             }
-            ("quilt", None) => {
-                fetch_quilt_manifest(fetch_semaphore, pool).await
-            }
+            ("quilt", None) => fetch_quilt_manifest(fetch_semaphore).await,
             ("legacy_fabric", None) => {
-                fetch_legacy_fabric_manifest(fetch_semaphore, pool).await
+                fetch_legacy_fabric_manifest(fetch_semaphore).await
             }
-            ("babric", None) => {
-                fetch_babric_manifest(fetch_semaphore, pool).await
-            }
+            ("babric", None) => fetch_babric_manifest(fetch_semaphore).await,
             ("optifine", None) => {
-                fetch_optifine_manifest(None, fetch_semaphore, pool).await
+                fetch_optifine_manifest(None, fetch_semaphore).await
             }
             ("lite_loader", None) => {
-                fetch_liteloader_manifest(fetch_semaphore, pool).await
+                fetch_liteloader_manifest(fetch_semaphore).await
             }
             ("cleanroom", None) => {
-                fetch_cleanroom_manifest(fetch_semaphore, pool).await
+                fetch_cleanroom_manifest(fetch_semaphore).await
             }
             _ => {
                 return fetch_fallback_manifest(
@@ -460,13 +502,11 @@ async fn fetch_loader_manifest_uncached(
                     game_version,
                     fallback_url,
                     fetch_semaphore,
-                    pool,
                 )
                 .await
                 .map(|metadata| metadata.manifest);
             }
-        };
-        official
+        }
     })
     .await
     .unwrap_or_else(|_| {
@@ -484,11 +524,29 @@ async fn fetch_loader_manifest_uncached(
         }
     });
 
+    complete_loader_manifest(
+        loader,
+        game_version,
+        fallback_url,
+        fetch_semaphore,
+        official,
+    )
+    .await
+}
+
+async fn complete_loader_manifest(
+    loader: &str,
+    game_version: Option<&str>,
+    fallback_url: &str,
+    fetch_semaphore: &FetchSemaphore,
+    official: crate::Result<Manifest>,
+) -> crate::Result<CachedLoaderManifest> {
     match official {
         Ok(manifest) => Ok(CachedLoaderManifest {
             loader: loader.to_string(),
             manifest,
         }),
+        Err(error) if loader == "legacy_fabric" => Err(error),
         Err(error) => {
             tracing::warn!(
                 loader,
@@ -501,7 +559,6 @@ async fn fetch_loader_manifest_uncached(
                 game_version,
                 fallback_url,
                 fetch_semaphore,
-                pool,
             )
             .await
         }
@@ -513,10 +570,9 @@ async fn fetch_fallback_manifest(
     game_version: Option<&str>,
     fallback_url: &str,
     fetch_semaphore: &FetchSemaphore,
-    pool: &SqlitePool,
 ) -> crate::Result<CachedLoaderManifest> {
     let mut manifest: Manifest =
-        fetch_loader_json(fallback_url, fetch_semaphore, pool).await?;
+        fetch_loader_json(fallback_url, fetch_semaphore).await?;
     if loader == "lite_loader" {
         manifest
             .game_versions
@@ -572,20 +628,14 @@ fn validate_manifest(manifest: Manifest) -> crate::Result<Manifest> {
 
 async fn fetch_fabric_manifest(
     fetch_semaphore: &FetchSemaphore,
-    pool: &SqlitePool,
 ) -> crate::Result<Manifest> {
     let game_url = format!("{FABRIC_META_URL}game");
     let loader_url = format!("{FABRIC_META_URL}loader");
     let (games, loaders) = tokio::try_join!(
-        fetch_loader_json::<Vec<MetaGameVersion>>(
-            &game_url,
-            fetch_semaphore,
-            pool
-        ),
+        fetch_loader_json::<Vec<MetaGameVersion>>(&game_url, fetch_semaphore),
         fetch_loader_json::<Vec<FabricLoaderVersion>>(
             &loader_url,
-            fetch_semaphore,
-            pool
+            fetch_semaphore
         ),
     )?;
     Ok(meta_api_manifest(
@@ -596,25 +646,21 @@ async fn fetch_fabric_manifest(
             .collect(),
         "fabric",
         FABRIC_META_URL,
-        0,
+        Some(0),
     ))
 }
 
 async fn fetch_fabric_manifest_for_game(
     game_version: &str,
     fetch_semaphore: &FetchSemaphore,
-    pool: &SqlitePool,
 ) -> crate::Result<Manifest> {
     let url = meta_loader_versions_url(FABRIC_META_URL, game_version);
-    let loaders = fetch_loader_json::<Vec<FabricLoaderMetadata>>(
-        &url,
-        fetch_semaphore,
-        pool,
-    )
-    .await?
-    .into_iter()
-    .map(|metadata| (metadata.loader.version, metadata.loader.stable))
-    .collect();
+    let loaders =
+        fetch_loader_json::<Vec<FabricLoaderMetadata>>(&url, fetch_semaphore)
+            .await?
+            .into_iter()
+            .map(|metadata| (metadata.loader.version, metadata.loader.stable))
+            .collect();
     Ok(meta_api_manifest_for_game(
         game_version,
         loaders,
@@ -626,20 +672,14 @@ async fn fetch_fabric_manifest_for_game(
 
 async fn fetch_quilt_manifest(
     fetch_semaphore: &FetchSemaphore,
-    pool: &SqlitePool,
 ) -> crate::Result<Manifest> {
     let game_url = format!("{QUILT_META_URL}game");
     let loader_url = format!("{QUILT_META_URL}loader");
     let (games, loaders) = tokio::try_join!(
-        fetch_loader_json::<Vec<MetaGameVersion>>(
-            &game_url,
-            fetch_semaphore,
-            pool
-        ),
+        fetch_loader_json::<Vec<MetaGameVersion>>(&game_url, fetch_semaphore),
         fetch_loader_json::<Vec<QuiltLoaderVersion>>(
             &loader_url,
-            fetch_semaphore,
-            pool
+            fetch_semaphore
         ),
     )?;
     Ok(meta_api_manifest(
@@ -653,29 +693,25 @@ async fn fetch_quilt_manifest(
             .collect(),
         "quilt",
         QUILT_META_URL,
-        1,
+        Some(1),
     ))
 }
 
 async fn fetch_quilt_manifest_for_game(
     game_version: &str,
     fetch_semaphore: &FetchSemaphore,
-    pool: &SqlitePool,
 ) -> crate::Result<Manifest> {
     let url = meta_loader_versions_url(QUILT_META_URL, game_version);
-    let loaders = fetch_loader_json::<Vec<QuiltLoaderMetadata>>(
-        &url,
-        fetch_semaphore,
-        pool,
-    )
-    .await?
-    .into_iter()
-    .map(|metadata| {
-        let version = metadata.loader.version;
-        let stable = is_stable_version(&version);
-        (version, stable)
-    })
-    .collect();
+    let loaders =
+        fetch_loader_json::<Vec<QuiltLoaderMetadata>>(&url, fetch_semaphore)
+            .await?
+            .into_iter()
+            .map(|metadata| {
+                let version = metadata.loader.version;
+                let stable = is_stable_version(&version);
+                (version, stable)
+            })
+            .collect();
     Ok(meta_api_manifest_for_game(
         game_version,
         loaders,
@@ -687,12 +723,10 @@ async fn fetch_quilt_manifest_for_game(
 
 async fn fetch_legacy_fabric_manifest(
     fetch_semaphore: &FetchSemaphore,
-    pool: &SqlitePool,
 ) -> crate::Result<Manifest> {
     let metadata: LegacyFabricMetadata = fetch_loader_json(
         LEGACY_FABRIC_META_URL.trim_end_matches('/'),
         fetch_semaphore,
-        pool,
     )
     .await?;
     Ok(meta_api_manifest(
@@ -704,29 +738,26 @@ async fn fetch_legacy_fabric_manifest(
             .collect(),
         "legacy_fabric",
         LEGACY_FABRIC_META_URL,
-        0,
+        None,
     ))
 }
 
 async fn fetch_babric_manifest(
     fetch_semaphore: &FetchSemaphore,
-    pool: &SqlitePool,
 ) -> crate::Result<Manifest> {
-    fetch_babric_manifest_for_game(BABRIC_GAME_VERSION, fetch_semaphore, pool)
-        .await
+    fetch_babric_manifest_for_game(BABRIC_GAME_VERSION, fetch_semaphore).await
 }
 
 async fn fetch_babric_manifest_for_game(
     game_version: &str,
     fetch_semaphore: &FetchSemaphore,
-    pool: &SqlitePool,
 ) -> crate::Result<Manifest> {
     if game_version != BABRIC_GAME_VERSION {
         return Ok(unsupported_loader_manifest(game_version));
     }
     let metadata_url =
         format!("{BABRIC_LOADER_METADATA_URL}maven-metadata.xml");
-    let metadata = fetch_maven_metadata(&metadata_url, fetch_semaphore, pool)
+    let metadata = fetch_maven_metadata(&metadata_url, fetch_semaphore)
         .await
         .ok();
     let versions = metadata
@@ -776,11 +807,10 @@ fn babric_manifest(game_version: &str, versions: Vec<String>) -> Manifest {
 async fn fetch_optifine_manifest(
     game_version: Option<&str>,
     fetch_semaphore: &FetchSemaphore,
-    pool: &SqlitePool,
 ) -> crate::Result<Manifest> {
     let url = optifine_metadata_url(game_version);
     let entries: Vec<OptiFineMetadata> =
-        fetch_loader_json(&url, fetch_semaphore, pool).await?;
+        fetch_loader_json(&url, fetch_semaphore).await?;
     Ok(optifine_manifest(entries, game_version))
 }
 
@@ -824,10 +854,9 @@ fn optifine_manifest(
 
 async fn fetch_liteloader_manifest(
     fetch_semaphore: &FetchSemaphore,
-    pool: &SqlitePool,
 ) -> crate::Result<Manifest> {
     let metadata: serde_json::Value =
-        fetch_loader_json(LITELOADER_META_URL, fetch_semaphore, pool).await?;
+        fetch_loader_json(LITELOADER_META_URL, fetch_semaphore).await?;
     liteloader_manifest(&metadata)
 }
 
@@ -861,20 +890,20 @@ fn liteloader_manifest(
             .and_then(|value| value.as_str())
             .is_none_or(|stream| !stream.eq_ignore_ascii_case("snapshot"));
         game_versions.push(Version {
-			id: game_version.clone(),
-			stable: true,
-			version_group: None,
-			loaders: vec![LoaderVersion {
-				id: version.to_string(),
-				url: LITELOADER_META_URL.to_string(),
-				stable,
-				profile_source: LoaderProfileSource::LiteLoader,
-				fallback_url: Some(
-					"https://bmclapi2.bangbang93.com/maven/com/mumfrey/liteloader/versions.json"
-						.to_string(),
-				),
-			}],
-		});
+            id: game_version.clone(),
+            stable: true,
+            version_group: None,
+            loaders: vec![LoaderVersion {
+                id: version.to_string(),
+                url: LITELOADER_META_URL.to_string(),
+                stable,
+                profile_source: LoaderProfileSource::LiteLoader,
+                fallback_url: Some(
+                    "https://bmclapi2.bangbang93.com/maven/com/mumfrey/liteloader/versions.json"
+                        .to_string(),
+                ),
+            }],
+        });
     }
     game_versions.sort_by(|left, right| compare_versions(&right.id, &left.id));
     Ok(Manifest {
@@ -899,18 +928,13 @@ fn liteloader_latest_entry(
 
 async fn fetch_cleanroom_manifest(
     fetch_semaphore: &FetchSemaphore,
-    pool: &SqlitePool,
 ) -> crate::Result<Manifest> {
     // CleanroomMC's own Maven is the primary source: it is the same channel
     // their website links for downloads and, unlike the anonymous GitHub
     // releases API, it has no per-IP rate limit to exhaust (which otherwise
     // leaves the loader appearing unsupported). GitHub stays as a fallback.
-    match fetch_maven_metadata(
-        CLEANROOM_MAVEN_METADATA_URL,
-        fetch_semaphore,
-        pool,
-    )
-    .await
+    match fetch_maven_metadata(CLEANROOM_MAVEN_METADATA_URL, fetch_semaphore)
+        .await
     {
         Ok(metadata) => Ok(cleanroom_maven_manifest(metadata)),
         Err(maven_error) => {
@@ -918,12 +942,9 @@ async fn fetch_cleanroom_manifest(
                 error = %maven_error,
                 "CleanroomMC maven metadata failed; falling back to GitHub releases"
             );
-            let releases: Vec<GithubRelease> = fetch_loader_json(
-                CLEANROOM_RELEASES_URL,
-                fetch_semaphore,
-                pool,
-            )
-            .await?;
+            let releases: Vec<GithubRelease> =
+                fetch_loader_json(CLEANROOM_RELEASES_URL, fetch_semaphore)
+                    .await?;
             Ok(cleanroom_manifest(releases))
         }
     }
@@ -1034,7 +1055,7 @@ fn meta_api_manifest(
     mut loaders: Vec<(String, bool)>,
     loader: &str,
     official_base_url: &str,
-    fallback_format_version: usize,
+    fallback_format_version: Option<usize>,
 ) -> Manifest {
     loaders.sort_by(|left, right| compare_versions(&right.0, &left.0));
     let group_id = format!("{loader}-official");
@@ -1047,14 +1068,9 @@ fn meta_api_manifest(
             ),
             stable,
             profile_source: LoaderProfileSource::Json,
-            fallback_url: Some(format!(
-                "{}{}{}{}{}",
-                env!("MODRINTH_LAUNCHER_META_URL"),
-                loader,
-                "/v",
-                fallback_format_version,
-                format!("/versions/{version}.json"),
-            )),
+            fallback_url: fallback_format_version.map(|format_version| {
+                fallback_profile_url(loader, format_version, &version)
+            }),
         })
         .collect();
     Manifest {
@@ -1076,15 +1092,65 @@ fn meta_api_manifest(
 
 async fn fetch_forge_manifest(
     fetch_semaphore: &FetchSemaphore,
-    pool: &SqlitePool,
+    force_refresh: bool,
 ) -> crate::Result<Manifest> {
     let metadata_url = format!("{FORGE_MAVEN_URL}maven-metadata.xml");
     let (metadata, promotions) = fetch_forge_indexes(
-        fetch_maven_metadata(&metadata_url, fetch_semaphore, pool),
-        fetch_loader_json(FORGE_PROMOTIONS_URL, fetch_semaphore, pool),
+        fetch_metadata(
+            &metadata_url,
+            |bytes| parse_maven_metadata(&metadata_url, bytes),
+            fetch_semaphore,
+            force_refresh.then(|| {
+                match source_mode_for_resource(ResourceClass::Metadata) {
+                    DownloadSourceMode::OfficialOnly => {
+                        DownloadSourceMode::OfficialOnly
+                    }
+                    _ => DownloadSourceMode::OfficialPreferred,
+                }
+            }),
+        ),
+        fetch_loader_json(FORGE_PROMOTIONS_URL, fetch_semaphore),
     )
     .await?;
     Ok(forge_manifest(metadata, promotions))
+}
+
+/// An exact-version miss is not a transport error, so it needs an independent
+/// catalog lookup even when the primary catalog passed its format validation.
+pub(crate) async fn find_forge_version_in_fallback(
+    game_version: &str,
+    requested: &str,
+) -> crate::Result<Option<LoaderVersion>> {
+    let state = crate::State::get().await?;
+    let url = format!(
+        "{}forge/v0/manifest.json",
+        env!("MODRINTH_LAUNCHER_META_URL")
+    );
+    let bytes = tokio::time::timeout(
+        LOADER_METADATA_TIMEOUT,
+        fetch_official(&url, None, None, None, &state.api_semaphore),
+    )
+    .await
+    .map_err(|_| {
+        crate::ErrorKind::OtherError(
+            "Forge fallback catalog request timed out".into(),
+        )
+        .as_error()
+    })??;
+    let manifest = validate_manifest(serde_json::from_slice(&bytes)?)?;
+    Ok(find_exact_forge_version(manifest, game_version, requested))
+}
+
+fn find_exact_forge_version(
+    manifest: Manifest,
+    game_version: &str,
+    requested: &str,
+) -> Option<LoaderVersion> {
+    scope_manifest(manifest, game_version)
+        .game_versions
+        .into_iter()
+        .flat_map(|version| version.loaders)
+        .find(|version| version.id == requested)
 }
 
 async fn fetch_forge_indexes(
@@ -1185,22 +1251,29 @@ fn add_forge_loader_version(
 async fn fetch_neoforge_manifest(
     game_version: Option<&str>,
     fetch_semaphore: &FetchSemaphore,
-    pool: &SqlitePool,
+    force_refresh: bool,
 ) -> crate::Result<Manifest> {
     let (current, legacy) = fetch_neoforge_indexes(
         game_version,
         || {
-            NEOFORGE_CURRENT_METADATA.get_or_fetch(|| async {
-                let url = format!("{NEOFORGE_MAVEN_URL}maven-metadata.xml");
-                fetch_maven_metadata(&url, fetch_semaphore, pool).await
-            })
+            NEOFORGE_CURRENT_METADATA.get_or_fetch_with_refresh(
+                force_refresh,
+                || async {
+                    let url = format!("{NEOFORGE_MAVEN_URL}maven-metadata.xml");
+                    fetch_maven_metadata(&url, fetch_semaphore).await
+                },
+            )
         },
         || {
-            NEOFORGE_LEGACY_METADATA.get_or_fetch(|| async {
-                let url =
-                    format!("{NEOFORGE_LEGACY_MAVEN_URL}maven-metadata.xml");
-                fetch_maven_metadata(&url, fetch_semaphore, pool).await
-            })
+            NEOFORGE_LEGACY_METADATA.get_or_fetch_with_refresh(
+                force_refresh,
+                || async {
+                    let url = format!(
+                        "{NEOFORGE_LEGACY_MAVEN_URL}maven-metadata.xml"
+                    );
+                    fetch_maven_metadata(&url, fetch_semaphore).await
+                },
+            )
         },
     )
     .await?;
@@ -1312,9 +1385,16 @@ fn scope_manifest(manifest: Manifest, game_version: &str) -> Manifest {
         .game_versions
         .iter()
         .any(|version| version.id == game_version);
-    let scoped = manifest.game_versions.iter().find(|version| {
-        version.id.replace(DUMMY_REPLACE_STRING, game_version) == game_version
-    });
+    let scoped = manifest
+        .game_versions
+        .iter()
+        .find(|version| version.id == game_version)
+        .or_else(|| {
+            manifest.game_versions.iter().find(|version| {
+                version.id.replace(DUMMY_REPLACE_STRING, game_version)
+                    == game_version
+            })
+        });
 
     let (stable, loaders) = scoped.map_or((true, Vec::new()), |version| {
         let loaders = if version.id == DUMMY_REPLACE_STRING
@@ -1348,13 +1428,12 @@ fn scope_manifest(manifest: Manifest, game_version: &str) -> Manifest {
 async fn fetch_maven_metadata(
     url: &str,
     fetch_semaphore: &FetchSemaphore,
-    pool: &SqlitePool,
 ) -> crate::Result<MavenMetadata> {
     fetch_metadata(
         url,
         |bytes| parse_maven_metadata(url, bytes),
         fetch_semaphore,
-        pool,
+        None,
     )
     .await
 }
@@ -1363,7 +1442,7 @@ fn parse_maven_metadata(
     url: &str,
     bytes: &[u8],
 ) -> crate::Result<MavenMetadata> {
-    let xml = std::str::from_utf8(&bytes).map_err(|error| {
+    let xml = std::str::from_utf8(bytes).map_err(|error| {
         crate::ErrorKind::OtherError(format!(
             "Maven metadata at {url} was not UTF-8: {error}"
         ))
@@ -1388,13 +1467,12 @@ fn parse_maven_metadata(
 async fn fetch_loader_json<T: serde::de::DeserializeOwned>(
     url: &str,
     fetch_semaphore: &FetchSemaphore,
-    pool: &SqlitePool,
 ) -> crate::Result<T> {
     fetch_metadata(
         url,
         |bytes| serde_json::from_slice(bytes).map_err(Into::into),
         fetch_semaphore,
-        pool,
+        None,
     )
     .await
 }
@@ -1488,6 +1566,14 @@ fn compare_versions(left: &str, right: &str) -> Ordering {
     }
 }
 
+fn launcher_meta_profile_fallback(loader: &LoaderVersion) -> Option<&str> {
+    // Manifests cached by older builds can still advertise this route.
+    if loader.url.starts_with(LEGACY_FABRIC_META_URL) {
+        return None;
+    }
+    loader.fallback_url.as_deref()
+}
+
 pub(crate) async fn resolve_loader_profile(
     state: &State,
     game_version: &str,
@@ -1505,7 +1591,6 @@ pub(crate) async fn resolve_loader_profile(
                 None,
                 None,
                 &state.api_semaphore,
-                &state.pool,
             )
             .await
         }
@@ -1535,7 +1620,9 @@ pub(crate) async fn resolve_loader_profile(
     match primary {
         Ok(profile) => Ok(profile),
         Err(primary_error) => {
-            let Some(fallback_url) = &loader_version.fallback_url else {
+            let Some(fallback_url) =
+                launcher_meta_profile_fallback(loader_version)
+            else {
                 return Err(primary_error);
             };
             let fallback_url =
@@ -1574,7 +1661,6 @@ pub(crate) async fn resolve_loader_profile(
                         None,
                         None,
                         &state.api_semaphore,
-                        &state.pool,
                     )
                     .await
                 }
@@ -1603,7 +1689,6 @@ async fn resolve_babric_profile(
         None,
         None,
         &state.api_semaphore,
-        &state.pool,
     )
     .await
     {
@@ -1635,7 +1720,6 @@ async fn build_babric_profile(
         None,
         None,
         &state.api_semaphore,
-        &state.pool,
     )
     .await?;
     let launcher_metadata = fetch_json::<BabricLauncherMetadata>(
@@ -1645,7 +1729,6 @@ async fn build_babric_profile(
         None,
         None,
         &state.api_semaphore,
-        &state.pool,
     )
     .await?;
 
@@ -1802,16 +1885,9 @@ async fn resolve_liteloader_profile(
     loader_version: &str,
     url: &str,
 ) -> crate::Result<PartialVersionInfo> {
-    let metadata: serde_json::Value = fetch_json(
-        Method::GET,
-        url,
-        None,
-        None,
-        None,
-        &state.api_semaphore,
-        &state.pool,
-    )
-    .await?;
+    let metadata: serde_json::Value =
+        fetch_json(Method::GET, url, None, None, None, &state.api_semaphore)
+            .await?;
     build_liteloader_profile(&metadata, game_version, loader_version)
 }
 
@@ -1846,9 +1922,9 @@ fn build_liteloader_profile(
         })?;
     if actual_version != loader_version {
         return Err(crate::ErrorKind::InputError(format!(
-			"LiteLoader version {loader_version} is not available for Minecraft {game_version}"
-		))
-		.into());
+            "LiteLoader version {loader_version} is not available for Minecraft {game_version}"
+        ))
+        .into());
     }
     let tweak_class = entry
         .get("tweakClass")
@@ -1918,15 +1994,8 @@ async fn resolve_installer_profile(
     state: &State,
     installer_url: &str,
 ) -> crate::Result<PartialVersionInfo> {
-    let bytes = fetch(
-        installer_url,
-        None,
-        None,
-        None,
-        &state.api_semaphore,
-        &state.pool,
-    )
-    .await?;
+    let bytes =
+        fetch(installer_url, None, None, None, &state.api_semaphore).await?;
     let installer_url = installer_url.to_string();
     let parsed = tokio::task::spawn_blocking(move || {
         parse_installer(bytes.to_vec(), &installer_url)
@@ -1971,7 +2040,6 @@ pub(crate) async fn ensure_installer_artifacts(
         None,
         None,
         &state.api_semaphore,
-        &state.pool,
     )
     .await?;
     let artifacts = tokio::task::spawn_blocking(move || {
@@ -1985,8 +2053,8 @@ fn parse_installer(
     bytes: Vec<u8>,
     installer_url: &str,
 ) -> crate::Result<ParsedInstaller> {
-    let mut archive =
-        zip::ZipArchive::new(Cursor::new(bytes)).map_err(|error| {
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes.as_slice()))
+        .map_err(|error| {
             crate::ErrorKind::OtherError(format!(
                 "Failed to open loader installer: {error}"
             ))
@@ -2007,10 +2075,10 @@ fn parse_installer(
         serde_json::to_vec(version_info)?
     } else {
         return Err(crate::ErrorKind::OtherError(
-			"Loader installer contains no version.json, profile json, or versionInfo"
-				.to_string(),
-		)
-		.as_error());
+            "Loader installer contains no version.json, profile json, or versionInfo"
+                .to_string(),
+        )
+        .as_error());
     };
     let mut installer: InstallerProfile =
         serde_json::from_value(profile_value)?;
@@ -2019,10 +2087,10 @@ fn parse_installer(
     if version_value.get("inheritsFrom").is_none() {
         let minecraft = installer.minecraft.clone().ok_or_else(|| {
             crate::ErrorKind::OtherError(
-				"Loader installer version has no inheritsFrom or minecraft version"
-					.to_string(),
-			)
-			.as_error()
+                "Loader installer version has no inheritsFrom or minecraft version"
+                    .to_string(),
+            )
+            .as_error()
         })?;
         version_value
             .as_object_mut()
@@ -2152,13 +2220,17 @@ fn parse_installer(
             data: artifact_data,
         });
     }
-    let embedded_maven_entries = archive
-        .file_names()
-        .filter_map(|path| {
-            coordinate_from_maven_path(path)
-                .map(|coordinate| (coordinate, path.to_string()))
-        })
-        .collect::<Vec<_>>();
+    let mut embedded_maven_entries = Vec::new();
+    for path in archive.file_names() {
+        let path = path.map_err(|error| {
+            crate::ErrorKind::InputError(format!(
+                "Failed to read installer archive entry name: {error}"
+            ))
+        })?;
+        if let Some(coordinate) = coordinate_from_maven_path(&path) {
+            embedded_maven_entries.push((coordinate, path.into_owned()));
+        }
+    }
     for (coordinate, archive_path) in embedded_maven_entries {
         if artifacts
             .iter()
@@ -2224,8 +2296,8 @@ fn extract_installer_artifacts(
     bytes: Vec<u8>,
     entries: &[(String, String)],
 ) -> crate::Result<Vec<InstallerArtifact>> {
-    let mut archive =
-        zip::ZipArchive::new(Cursor::new(bytes)).map_err(|error| {
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes.as_slice()))
+        .map_err(|error| {
             crate::ErrorKind::OtherError(format!(
                 "Failed to open cached loader installer: {error}"
             ))
@@ -2307,6 +2379,30 @@ mod tests {
     use std::io::Write;
     use zip::write::SimpleFileOptions;
 
+    #[test]
+    fn forge_fallback_requires_exact_game_and_loader_version() {
+        let manifest = forge_manifest(
+            maven_metadata(
+                "",
+                &["1.20.1-47.4.28", "1.20.1-47.4.22", "1.21.1-52.1.0"],
+            ),
+            ForgePromotions::default(),
+        );
+        assert_eq!(
+            find_exact_forge_version(manifest.clone(), "1.20.1", "47.4.28")
+                .unwrap()
+                .id,
+            "47.4.28"
+        );
+        assert!(
+            find_exact_forge_version(manifest.clone(), "1.21.1", "47.4.28")
+                .is_none()
+        );
+        assert!(
+            find_exact_forge_version(manifest, "1.20.1", "47.4.29").is_none()
+        );
+    }
+
     fn maven_metadata(release: &str, versions: &[&str]) -> MavenMetadata {
         MavenMetadata {
             versioning: MavenVersioning {
@@ -2319,6 +2415,169 @@ mod tests {
                 },
             },
         }
+    }
+
+    #[tokio::test]
+    async fn forced_forge_refresh_replaces_fresh_memory_catalog() {
+        let cache = LoaderManifestCache::default();
+        let old = || async {
+            Ok(CachedLoaderManifest {
+                loader: "forge".into(),
+                manifest: forge_manifest(
+                    maven_metadata("", &["1.20.1-47.4.22"]),
+                    ForgePromotions::default(),
+                ),
+            })
+        };
+        cache
+            .get_or_fetch("forge", Some("1.20.1"), |_| old())
+            .await
+            .unwrap();
+        let fresh = cache
+            .get_or_fetch_with_refresh(
+                "forge",
+                Some("1.20.1"),
+                true,
+                |scope| async move {
+                    assert_eq!(scope, None);
+                    Ok(CachedLoaderManifest {
+                        loader: "forge".into(),
+                        manifest: forge_manifest(
+                            maven_metadata(
+                                "",
+                                &["1.20.1-47.4.28", "1.21.1-52.1.0"],
+                            ),
+                            ForgePromotions::default(),
+                        ),
+                    })
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(forge_loaders(&fresh.manifest, "1.20.1")[0].id, "47.4.28");
+        let other = cache
+            .get_or_fetch("forge", Some("1.21.1"), |_| async {
+                panic!(
+                    "refreshed full catalog should serve other game versions"
+                )
+            })
+            .await
+            .unwrap();
+        assert_eq!(forge_loaders(&other.manifest, "1.21.1")[0].id, "52.1.0");
+    }
+
+    #[tokio::test]
+    async fn forced_metadata_refresh_reports_failure_without_destroying_cache()
+    {
+        let cache = MetadataCache::default();
+        cache.get_or_fetch(|| async { Ok(22) }).await.unwrap();
+        let failed = cache
+            .get_or_fetch_with_refresh(true, || async {
+                Err(crate::ErrorKind::OtherError("refresh failed".into())
+                    .as_error())
+            })
+            .await;
+        assert!(failed.unwrap_err().to_string().contains("refresh failed"));
+        assert_eq!(
+            cache
+                .get_or_fetch(|| async { panic!("keep good cache") })
+                .await
+                .unwrap(),
+            22
+        );
+        let retry = cache
+            .get_or_fetch_with_refresh(true, || async {
+                panic!("failure backoff should prevent a retry storm")
+            })
+            .await;
+        assert!(retry.is_err());
+    }
+
+    #[tokio::test]
+    async fn simultaneous_forced_refreshes_share_the_inflight_request() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let cache = MetadataCache::default();
+        cache.get_or_fetch(|| async { Ok(22) }).await.unwrap();
+        let calls = AtomicUsize::new(0);
+        let fetch = || async {
+            calls.fetch_add(1, Ordering::SeqCst);
+            tokio::task::yield_now().await;
+            Ok(28)
+        };
+        let (first, second) = tokio::join!(
+            cache.get_or_fetch_with_refresh(true, fetch),
+            cache.get_or_fetch_with_refresh(true, fetch),
+        );
+        assert_eq!(first.unwrap(), 28);
+        assert_eq!(second.unwrap(), 28);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn database_bypass_propagates_through_loader_memory_cache() {
+        let entry = LOADER_MANIFESTS
+            .entry(
+                daedalus::modded::loader_manifest_metadata("forge").cache_key,
+            )
+            .await;
+        *entry.value.lock().await = Some((
+            Instant::now(),
+            CachedLoaderManifest {
+                loader: "forge".into(),
+                manifest: forge_manifest(
+                    maven_metadata("", &["1.20.1-47.4.22"]),
+                    ForgePromotions::default(),
+                ),
+            },
+        ));
+        *entry.failure.lock().await = Some((
+            Instant::now(),
+            Arc::new(crate::ErrorKind::OtherError(
+                "forced refresh reached memory cache".into(),
+            )),
+        ));
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let semaphore = FetchSemaphore(tokio::sync::Semaphore::new(0));
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            crate::state::CachedEntry::get_loader_manifest(
+                &daedalus::modded::loader_manifest_metadata_for_game(
+                    "forge", "1.20.1",
+                )
+                .cache_key,
+                Some(crate::state::CacheBehaviour::Bypass),
+                &pool,
+                &semaphore,
+            ),
+        )
+        .await;
+        *entry.value.lock().await = None;
+        *entry.failure.lock().await = None;
+        pool.close().await;
+        let error = result.unwrap().unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("forced refresh reached memory cache")
+        );
+    }
+
+    #[test]
+    fn scoped_catalog_prefers_explicit_game_over_earlier_placeholder() {
+        let mut full = forge_manifest(
+            maven_metadata("", &["1.20.1-47.4.28"]),
+            ForgePromotions::default(),
+        );
+        let mut generic = full.game_versions[0].clone();
+        generic.id = DUMMY_REPLACE_STRING.into();
+        generic.loaders.clear();
+        full.game_versions.insert(0, generic);
+        let scoped = scope_manifest(full, "1.20.1");
+        assert_eq!(forge_loaders(&scoped, "1.20.1")[0].id, "47.4.28");
     }
 
     #[tokio::test]
@@ -2375,9 +2634,6 @@ mod tests {
     #[tokio::test]
     async fn known_unsupported_versions_return_without_network_or_database_access()
      {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .connect_lazy("sqlite::memory:")
-            .unwrap();
         let semaphore = FetchSemaphore(tokio::sync::Semaphore::new(0));
         for (loader, game) in [
             ("babric", "1.21.1"),
@@ -2391,7 +2647,7 @@ mod tests {
                     Some(game),
                     "https://invalid.test/manifest.json",
                     &semaphore,
-                    &pool,
+                    false,
                 ),
             )
             .await
@@ -2900,7 +3156,7 @@ mod tests {
             vec![("0.16.9".to_string(), false), ("0.16.14".to_string(), true)],
             "fabric",
             FABRIC_META_URL,
-            0,
+            Some(0),
         );
         let version = &manifest.game_versions[0];
         let loaders = &manifest.version_groups[0].loaders;
@@ -2918,6 +3174,67 @@ mod tests {
                 .unwrap()
                 .ends_with("fabric/v0/versions/0.16.14.json")
         );
+    }
+
+    #[test]
+    fn legacy_fabric_profiles_ignore_obsolete_launcher_meta_fallbacks() {
+        let manifest = meta_api_manifest(
+            vec![MetaGameVersion {
+                version: "1.12.2".into(),
+                stable: true,
+            }],
+            vec![("0.16.14".into(), true)],
+            "legacy_fabric",
+            LEGACY_FABRIC_META_URL,
+            None,
+        );
+        let mut profile = manifest.version_groups[0].loaders[0].clone();
+        assert!(profile.url.starts_with(LEGACY_FABRIC_META_URL));
+        assert!(profile.fallback_url.is_none());
+
+        profile.fallback_url =
+            Some(fallback_profile_url("legacy_fabric", 0, &profile.id));
+        assert!(launcher_meta_profile_fallback(&profile).is_none());
+
+        profile.url =
+            profile.url.replace(LEGACY_FABRIC_META_URL, FABRIC_META_URL);
+        profile.fallback_url =
+            Some(fallback_profile_url("fabric", 0, &profile.id));
+        assert_eq!(
+            launcher_meta_profile_fallback(&profile),
+            profile.fallback_url.as_deref()
+        );
+    }
+
+    #[tokio::test]
+    async fn legacy_fabric_keeps_the_official_manifest_error_without_a_fallback_request()
+     {
+        let semaphore = FetchSemaphore(tokio::sync::Semaphore::new(0));
+        for scope in [None, Some("1.12.2")] {
+            let result = tokio::time::timeout(
+                Duration::from_secs(1),
+                complete_loader_manifest(
+                    "legacy_fabric",
+                    scope,
+                    "https://example.invalid/legacy_fabric/v0/manifest.json",
+                    &semaphore,
+                    Err(crate::ErrorKind::OtherError(
+                        "official legacy catalog unavailable".into(),
+                    )
+                    .into()),
+                ),
+            )
+            .await
+            .expect(
+                "an official failure must not attempt the unsupported fallback",
+            );
+            assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("official legacy catalog unavailable")
+            );
+        }
     }
 
     #[test]
@@ -3221,18 +3538,18 @@ mod tests {
         let options = SimpleFileOptions::default();
         archive.start_file("install_profile.json", options).unwrap();
         archive
-			.write_all(
-				serde_json::json!({
-					"versionInfo": minimal_installer_version("1.7.10-Forge"),
-					"install": {
-						"path": "net.minecraftforge:forge:1.7.10-10.13.4.1614-1.7.10",
-						"filePath": "/forge-universal.jar"
-					}
-				})
-				.to_string()
-				.as_bytes(),
-			)
-			.unwrap();
+            .write_all(
+                serde_json::json!({
+                    "versionInfo": minimal_installer_version("1.7.10-Forge"),
+                    "install": {
+                        "path": "net.minecraftforge:forge:1.7.10-10.13.4.1614-1.7.10",
+                        "filePath": "/forge-universal.jar"
+                    }
+                })
+                .to_string()
+                .as_bytes(),
+            )
+            .unwrap();
         archive.start_file("forge-universal.jar", options).unwrap();
         archive.write_all(b"legacy universal artifact").unwrap();
         let parsed = parse_installer(
@@ -3280,20 +3597,20 @@ mod tests {
         let options = SimpleFileOptions::default();
         archive.start_file("version.json", options).unwrap();
         archive
-			.write_all(
-				serde_json::json!({
-					"id": "1.12.2-Cleanroom-test",
-					"releaseTime": "2026-08-15T20:37:45+00:00",
-					"time": "2026-08-15T20:37:45+00:00",
-					"mainClass": "top.outlands.foundation.boot.Foundation",
-					"javaVersion": {"component": "java-runtime-epsilon", "majorVersion": 25},
-					"libraries": [],
-					"type": "release"
-				})
-				.to_string()
-				.as_bytes(),
-			)
-			.unwrap();
+            .write_all(
+                serde_json::json!({
+                    "id": "1.12.2-Cleanroom-test",
+                    "releaseTime": "2026-08-15T20:37:45+00:00",
+                    "time": "2026-08-15T20:37:45+00:00",
+                    "mainClass": "top.outlands.foundation.boot.Foundation",
+                    "javaVersion": {"component": "java-runtime-epsilon", "majorVersion": 25},
+                    "libraries": [],
+                    "type": "release"
+                })
+                .to_string()
+                .as_bytes(),
+            )
+            .unwrap();
         archive.start_file("install_profile.json", options).unwrap();
         archive
             .write_all(br#"{"minecraft":"1.12.2","json":"/version.json"}"#)

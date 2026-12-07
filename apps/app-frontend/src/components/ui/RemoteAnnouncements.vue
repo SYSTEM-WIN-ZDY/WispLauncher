@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup lang="ts">
 import {
     Button,
@@ -8,7 +11,7 @@ import {
     useVIntl,
 } from '@modrinth/ui'
 import { renderString } from '@modrinth/utils'
-import { fetch as tauriFetch } from '@tauri-apps/plugin-http'
+import { getVersion } from '@tauri-apps/api/app'
 import { openUrl } from '@tauri-apps/plugin-opener'
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 
@@ -21,15 +24,7 @@ import {
     type RemoteAnnouncement,
     safeAnnouncementUrl,
 } from '@/helpers/remote-announcements'
-import { filterRecentAnnouncements } from '@/helpers/remote-announcements-codeberg'
-
-function decodeBase64Json(value: string): string {
-    try {
-        return atob(value)
-    } catch {
-        return ''
-    }
-}
+import { getUpdateChannel } from '@/helpers/settings'
 
 const props = defineProps<{ ready: boolean; previewOnly?: boolean }>()
 const { formatMessage } = useVIntl()
@@ -40,14 +35,6 @@ const messages = defineMessages({
     readAll: {
         id: 'app.remote-announcements.read-all',
         defaultMessage: 'Mark all announcements as read',
-    },
-    deleteItem: {
-        id: 'app.remote-announcements.delete-item',
-        defaultMessage: 'Remove announcement',
-    },
-    deleteAll: {
-        id: 'app.remote-announcements.delete-all',
-        defaultMessage: 'Remove all announcements',
     },
     centerTitle: { id: 'app.remote-announcements.center-title', defaultMessage: 'Announcements' },
     empty: { id: 'app.remote-announcements.empty', defaultMessage: 'No announcements' },
@@ -76,26 +63,20 @@ const active = ref(false)
 const centerOpen = ref(false)
 const startupNotice = ref<RemoteAnnouncement | null>(null)
 const html = computed(() => renderString(selected.value?.content ?? ''))
-const stateKey = 'wisp-remote-announcements-v2'
+const stateKey = 'axolotl-remote-announcements-v2'
 const read = reactive(new Set<string>())
-const deleted = reactive(new Set<string>())
 const queuedThisSession = new Set<string>()
 const startupNotified = new Set<string>()
 let items: RemoteAnnouncement[] = []
 let pending: RemoteAnnouncement[] = []
 let cacheKey = ''
-const CODEBERG_ANNOUNCEMENTS_ENDPOINTS = [
-    'https://codeberg.org/SYSTEM-WIN-ZDY/Wisp-informations/raw/branch/main/announcements.json',
-    'https://codeberg.org/api/v1/repos/SYSTEM-WIN-ZDY/Wisp-informations/contents/announcements.json',
-]
+let endpoint: URL | undefined
 let cacheLoaded = false
 let inFlight = false
 let disposed = false
 let controller: AbortController | undefined
 let interval: ReturnType<typeof setInterval> | undefined
 let advanceTimer: ReturnType<typeof setTimeout> | undefined
-
-const deletedKey = stateKey + ':deleted'
 
 function persist() {
     if (props.previewOnly) return
@@ -109,39 +90,6 @@ function persist() {
     } catch {
         // localStorage may be unavailable (private mode / quota)
     }
-}
-function loadDeleted() {
-    try {
-        const saved = JSON.parse(localStorage.getItem(deletedKey) ?? 'null')
-        if (saved && Array.isArray(saved.deleted)) {
-            for (const key of saved.deleted) if (typeof key === 'string') deleted.add(key)
-        }
-    } catch {
-        // Ignore malformed local delete-state
-    }
-}
-function persistDeleted() {
-    if (props.previewOnly) return
-    try {
-        localStorage.setItem(deletedKey, JSON.stringify({ deleted: [...deleted].slice(-500) }))
-    } catch {
-        // localStorage may be unavailable (private mode / quota)
-    }
-}
-function deleteAnnouncement(item: RemoteAnnouncement) {
-    const key = announcementKey(item)
-    deleted.add(key)
-    pending = pending.filter((entry) => announcementKey(entry) !== key)
-    if (selected.value && announcementKey(selected.value) === key) selected.value = null
-    persistDeleted()
-    emitState()
-}
-function deleteAllAnnouncements() {
-    for (const item of items) deleted.add(announcementKey(item))
-    pending = []
-    if (selected.value) selected.value = null
-    persistDeleted()
-    emitState()
 }
 function emitState() {
     window.dispatchEvent(
@@ -234,12 +182,7 @@ function closed() {
     advanceTimer = setTimeout(advance, 350)
 }
 function sync(next: RemoteAnnouncement[], fresh: boolean) {
-    const includeAll = !fresh || localStorage.getItem(deletedKey + ':seen') !== null
-    const effective = includeAll ? next : filterRecentAnnouncements(next, false)
-    if (!props.previewOnly) localStorage.setItem(deletedKey + ':seen', '1')
-    items = effective.filter(
-        (item) => isAnnouncementActive(item) && !deleted.has(announcementKey(item)),
-    )
+    items = next.filter((item) => isAnnouncementActive(item))
     const keys = new Set(items.map(announcementKey))
     pending = pending.filter((item) => keys.has(announcementKey(item)))
     if (selected.value && !keys.has(announcementKey(selected.value))) selected.value = null
@@ -281,69 +224,32 @@ async function refresh() {
     inFlight = true
     const abort = new AbortController()
     controller = abort
-    const timeout = setTimeout(() => abort.abort(), 30000)
+    const timeout = setTimeout(() => abort.abort(), 10000)
     try {
-        cacheKey = stateKey + ':cache:' + CODEBERG_ANNOUNCEMENTS_ENDPOINTS[0]
+        if (!endpoint) {
+            const [version, channel] = await Promise.all([getVersion(), getUpdateChannel()])
+            endpoint = new URL(
+                import.meta.env.VITE_AXO_ANNOUNCEMENTS_URL ||
+                    'https://admin.axlmc.org/api/public/announcements',
+            )
+            endpoint.searchParams.set('version', version)
+            endpoint.searchParams.set('channel', channel === 'release' ? 'stable' : 'beta')
+            cacheKey = stateKey + ':cache:' + endpoint.href
+        }
         if (disposed || abort.signal.aborted) return
         loadCache()
-
-        for (const target of CODEBERG_ANNOUNCEMENTS_ENDPOINTS.map((url) => new URL(url))) {
-            if (disposed || abort.signal.aborted) return
-            let response: Response
-            try {
-                response = await tauriFetch(target.href, {
-                    signal: abort.signal,
-                    credentials: 'omit',
-                })
-            } catch {
-                continue
-            }
-            if (!response.ok) continue
-            const text = await response.text()
-            if (text.length > 4500000) continue
-            let result: unknown
-            try {
-                result = JSON.parse(text)
-            } catch {
-                continue
-            }
-
-            // /contents/ endpoint wraps the file as base64: { encoding: 'base64', content }
-            let announcements: unknown
-            if (
-                result &&
-                typeof result === 'object' &&
-                !Array.isArray(result) &&
-                (result as Record<string, unknown>).encoding === 'base64'
-            ) {
-                const raw = (result as Record<string, unknown>).content
-                if (typeof raw !== 'string') continue
-                try {
-                    const decoded = JSON.parse(decodeBase64Json(raw))
-                    announcements = Array.isArray(decoded)
-                        ? decoded
-                        : (decoded as Record<string, unknown>).announcements
-                } catch {
-                    continue
-                }
-            } else {
-                announcements = Array.isArray(result)
-                    ? result
-                    : (result as Record<string, unknown>).announcements
-            }
-
-            const parsed = parseAnnouncements(announcements)
-            if (!parsed || !parsed.length) continue
-            sync(parsed, true)
-            try {
-                localStorage.setItem(
-                    cacheKey,
-                    JSON.stringify({ savedAt: Date.now(), items: parsed, deleted: [...deleted] }),
-                )
-            } catch {
-                // Ignore cache write failures
-            }
-            return
+        const response = await fetch(endpoint, { signal: abort.signal, credentials: 'omit' })
+        if (!response.ok) return
+        const text = await response.text()
+        if (text.length > 4500000) return
+        const result = JSON.parse(text)
+        const parsed = parseAnnouncements(result.announcements)
+        if (!parsed || disposed) return
+        sync(parsed, true)
+        try {
+            localStorage.setItem(cacheKey, JSON.stringify({ savedAt: Date.now(), items: parsed }))
+        } catch {
+            // Ignore cache write failures
         }
     } catch {
         // Network/parse failures are non-fatal; next reconnect retries
@@ -392,7 +298,6 @@ function preview(type: RemoteAnnouncement['type'], withAction = false) {
 defineExpose({ preview })
 onMounted(() => {
     if (props.previewOnly) return
-    loadDeleted()
     try {
         const saved = JSON.parse(localStorage.getItem(stateKey) ?? 'null')
         if (saved && Array.isArray(saved.read))
@@ -405,7 +310,8 @@ onMounted(() => {
         if (disposed) return
         void refresh()
         interval = setInterval(() => {
-            refresh()
+            sync(items, false)
+            advance()
         }, 15000)
     }
     // Defer the startup request until after first paint.
@@ -461,24 +367,15 @@ onUnmounted(() => {
             <aside
                 class="flex min-h-0 w-[32%] min-w-[14rem] flex-col border-r border-surface-5 pr-3"
             >
-                <div class="mb-2 flex items-center justify-between gap-2">
+                <div class="mb-2 flex items-center justify-between">
                     <span class="font-semibold text-[var(--color-text-primary)]">{{
                         formatMessage(messages.centerTitle)
                     }}</span>
-                    <div class="flex gap-1">
-                        <Button
-                            v-if="items.some((item) => !read.has(announcementKey(item)))"
-                            @click="markAllRead"
-                            >{{ formatMessage(messages.readAll) }}</Button
-                        >
-                        <Button
-                            v-if="items.length"
-                            type="base"
-                            color="red"
-                            @click="deleteAllAnnouncements"
-                            >{{ formatMessage(messages.deleteAll) }}</Button
-                        >
-                    </div>
+                    <Button
+                        v-if="items.some((item) => !read.has(announcementKey(item)))"
+                        @click="markAllRead"
+                        >{{ formatMessage(messages.readAll) }}</Button
+                    >
                 </div>
                 <div
                     v-if="!items.length"
@@ -487,10 +384,10 @@ onUnmounted(() => {
                     {{ formatMessage(messages.empty) }}
                 </div>
                 <div v-else class="flex min-h-0 flex-col gap-1 overflow-auto">
-                    <div
+                    <button
                         v-for="item in items"
                         :key="announcementKey(item)"
-                        class="group flex cursor-pointer items-start gap-2 rounded-lg p-2 text-left hover:bg-surface-4"
+                        class="flex items-start gap-2 rounded-lg p-2 text-left hover:bg-surface-4"
                         :class="{
                             'bg-surface-4':
                                 selected && announcementKey(selected) === announcementKey(item),
@@ -511,14 +408,7 @@ onUnmounted(() => {
                                 >{{ item.summary || item.content }}</span
                             >
                         </span>
-                        <button
-                            class="shrink-0 text-xs text-[var(--color-text-tertiary)] hover:text-red focus-visible:outline-none"
-                            :aria-label="formatMessage(messages.deleteItem)"
-                            @click.stop="deleteAnnouncement(item)"
-                        >
-                            ×
-                        </button>
-                    </div>
+                    </button>
                 </div>
             </aside>
             <section v-if="selected" class="min-h-0 min-w-0 flex-1 overflow-auto px-1">
@@ -531,10 +421,7 @@ onUnmounted(() => {
                     @auxclick="contentClick"
                     v-html="html"
                 />
-                <div class="mt-4 flex justify-end gap-2">
-                    <Button type="base" color="red" @click="deleteAnnouncement(selected)">
-                        {{ formatMessage(messages.deleteItem) }}
-                    </Button>
+                <div class="mt-4 flex justify-end">
                     <Button
                         v-if="selected.action_url && selected.action_label"
                         type="colored"

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 use std::{
     io::{Cursor, Read, Write},
     path::Path,
@@ -13,12 +16,10 @@ use crate::{
 
 use super::{Credentials, png_util};
 
-pub(crate) const OFFLINE_SKIN_PACK_FILE_NAME: &str =
-    "WispLauncher Offline Skin.zip";
-pub(crate) const OFFLINE_SKIN_PACK_LEGACY_ID: &str =
-    "WispLauncher Offline Skin.zip";
+pub(crate) const OFFLINE_SKIN_PACK_FILE_NAME: &str = "Axolotl Offline Skin.zip";
+pub(crate) const OFFLINE_SKIN_PACK_LEGACY_ID: &str = "Axolotl Offline Skin.zip";
 pub(crate) const OFFLINE_SKIN_PACK_MODERN_ID: &str =
-    "file/WispLauncher Offline Skin.zip";
+    "file/Axolotl Offline Skin.zip";
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct OfflineSkinPackOptions {
@@ -138,7 +139,7 @@ pub(crate) async fn prepare_offline_skin_resource_pack(
 
     let state = State::get().await?;
     let Some(offline_skin) =
-        OfflineMinecraftSkin::get(credentials.offline_profile.id, &state.pool)
+        OfflineMinecraftSkin::get(credentials.offline_profile.id, &state.data)
             .await?
     else {
         remove_pack_if_present(&resource_pack_path).await?;
@@ -150,13 +151,13 @@ pub(crate) async fn prepare_offline_skin_resource_pack(
     let Some(saved_skin) = CustomMinecraftSkin::get_by_texture(
         credentials.offline_profile.id,
         &offline_skin.texture_key,
-        &state.pool,
+        &state.data,
     )
     .await?
     else {
         OfflineMinecraftSkin::clear(
             credentials.offline_profile.id,
-            &state.pool,
+            &state.data,
         )
         .await?;
         remove_pack_if_present(&resource_pack_path).await?;
@@ -165,7 +166,7 @@ pub(crate) async fn prepare_offline_skin_resource_pack(
         });
     };
 
-    let mut texture = saved_skin.texture_blob(&state.pool).await?;
+    let mut texture = saved_skin.texture_blob(&state.data).await?;
     if version.needs_legacy_skin_height()
         && png_util::dimensions(&texture)?.1 == 64
     {
@@ -238,7 +239,7 @@ fn build_resource_pack(
     let mut metadata = json!({
         "pack": {
             "pack_format": pack_format,
-            "description": "WispLauncher offline skin"
+            "description": "Axolotl Launcher offline skin"
         }
     });
 

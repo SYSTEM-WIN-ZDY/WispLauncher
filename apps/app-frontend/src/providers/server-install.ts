@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import type { Labrinth } from '@modrinth/api-client'
 import type { AbstractPopupNotificationManager } from '@modrinth/ui'
 import { createContext } from '@modrinth/ui'
@@ -156,7 +160,9 @@ export function createServerInstall(opts: {
                     : []),
                 {
                     label: 'Instance',
-                    action: () => opts.router.push(`/instance/${encodeURIComponent(project.id)}`),
+                    action: async () => {
+                        await opts.router.push(`/instance/${encodeURIComponent(project.id)}`)
+                    },
                 },
             ],
             autoCloseMs: null,
@@ -192,7 +198,9 @@ export function createServerInstall(opts: {
                     : []),
                 {
                     label: 'Instance',
-                    action: () => opts.router.push(`/instance/${encodeURIComponent(instance.id)}`),
+                    action: async () => {
+                        await opts.router.push(`/instance/${encodeURIComponent(instance.id)}`)
+                    },
                 },
             ],
             autoCloseMs: null,

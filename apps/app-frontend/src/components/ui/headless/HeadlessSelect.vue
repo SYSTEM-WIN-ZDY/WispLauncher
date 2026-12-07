@@ -1,10 +1,12 @@
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <template>
     <div class="relative w-full">
         <SelectRoot :id="id" :name="name" :model-value="modelValue" @update:model-value="onUpdate">
             <SelectTrigger
                 :class="[headlessTokenClasses.selectTrigger, 'w-full']"
                 :aria-label="name || placeholder"
-                :data-onboarding-id="onboardingId"
             >
                 <SelectValue :placeholder="placeholder">
                     {{ selectedLabel }}
@@ -64,14 +66,11 @@ const props = defineProps<{
     placeholder?: string
     id?: string
     name?: string
-    dataOnboardingId?: string
 }>()
 
 const emit = defineEmits<{
     'update:modelValue': [value: T]
 }>()
-
-const onboardingId = computed(() => props.dataOnboardingId)
 
 const selectedLabel = computed(() => {
     if (props.modelValue === undefined) return undefined

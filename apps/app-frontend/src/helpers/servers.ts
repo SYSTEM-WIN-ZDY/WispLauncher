@@ -1,6 +1,10 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import type { ServerTypeId } from '@modrinth/server'
-import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
+
+import { invoke } from '@/helpers/invoke'
 
 export interface ServerLogCursor {
     epoch: number

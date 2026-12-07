@@ -1,17 +1,21 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 //! # Minecraft Skins API
 //!
 //! ## Data Flow
 //!
 //! 1. Frontend calls `get_available_skins()` and `get_available_capes()`
-//! 2. Backend gets the selected Minecraft account and a recent Mojang profile.
-//!    If skins and capes load at the same time, they share the recent profile
-//!    instead of sending the same request twice.
+//! 2. Cached reads use saved credentials and profile metadata without network
+//!    requests. The frontend then refreshes capes followed by skins in the
+//!    background, reusing the recent Mojang profile for the second read.
 //! 3. The skin list is built from three places:
-//!    - saved skin rows in the local app database
+//!    - saved skin metadata in the local media manifest
 //!    - bundled Minecraft default skins
 //!    - the active Mojang skin, if its texture is not represented by a saved
 //!      skin or matching bundled default
-//! 4. While building the list, any saved skin with Mojang's active texture is
+//! 4. During an online refresh, any saved skin with Mojang's active texture is
 //!    updated to Mojang's current model variant and cape, then returned as the
 //!    equipped skin.
 //! 5. Before changing a skin, the current non-default Mojang skin is preserved
@@ -49,7 +53,7 @@
 //! latest profile again whenever the result is unclear.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, LazyLock},
     time::Duration,
 };
@@ -59,6 +63,7 @@ use futures::{StreamExt, TryStreamExt, stream};
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
 use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
 use url::Url;
 use uuid::Uuid;
 
@@ -75,6 +80,7 @@ use crate::{
 };
 
 use super::data::Credentials;
+use super::minecraft_auth::profile_cache;
 
 mod assets {
     mod default {
@@ -84,13 +90,16 @@ mod assets {
     pub use default::DEFAULT_SKINS;
 }
 
+mod cape_texture;
 mod offline;
 pub(crate) use offline::{
     OFFLINE_SKIN_PACK_LEGACY_ID, OFFLINE_SKIN_PACK_MODERN_ID,
     OfflineSkinPackOptions, prepare_offline_skin_resource_pack,
 };
 
+mod player_lookup;
 mod png_util;
+pub use player_lookup::{PlayerSkinLookup, lookup_player_skin};
 
 const SKIN_CHANGE_DEBOUNCE: Duration = Duration::from_secs(10);
 
@@ -98,6 +107,10 @@ static PENDING_SKIN_CHANGE: LazyLock<Mutex<PendingSkinChangeState>> =
     LazyLock::new(|| Mutex::new(PendingSkinChangeState::default()));
 static SKIN_CHANGE_FLUSH_LOCK: LazyLock<Mutex<()>> =
     LazyLock::new(|| Mutex::new(()));
+/// Cancels debounced flushes when the exit barrier takes over. The barrier's
+/// explicit flush is not debounced and ignores this token.
+static SKIN_FLUSH_SHUTDOWN: LazyLock<CancellationToken> =
+    LazyLock::new(CancellationToken::new);
 
 #[derive(Debug, Default)]
 struct PendingSkinChangeState {
@@ -106,7 +119,9 @@ struct PendingSkinChangeState {
 
 #[derive(Debug)]
 struct PendingSkinChangeEntry {
-    change: PendingSkinChange,
+    /// Shared with a running flush so the entry can stay queued until the
+    /// API call succeeds; cancelling the flush then cannot drop it.
+    change: Arc<PendingSkinChange>,
     generation: u64,
 }
 
@@ -219,8 +234,8 @@ pub struct Cape {
     pub id: Uuid,
     /// The name of the cape.
     pub name: Arc<str>,
-    /// The URL of the cape PNG texture.
-    pub texture: Arc<Url>,
+    /// The cape PNG URL, or `None` if its preview texture is unavailable.
+    pub texture: Option<Arc<Url>>,
     /// Whether the cape is currently equipped in the Minecraft profile of its corresponding
     /// player.
     pub is_equipped: bool,
@@ -284,16 +299,81 @@ fn ensure_skin_management_supported(
 
 /// Gets the capes for the selected Minecraft profile.
 /// Only one cape can be equipped.
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn get_available_capes() -> crate::Result<Vec<Cape>> {
-    let state = State::get().await?;
+    get_available_capes_with_cache(false).await
+}
 
-    let selected_credentials = Credentials::get_default_credential(&state.pool)
+/// Change only the selected online profile's cape, after applying pending skin
+/// changes so their associated cape cannot overwrite this explicit choice.
+pub async fn set_equipped_cape(cape_id: Option<Uuid>) -> crate::Result<()> {
+    let state = State::get().await?;
+    let credentials = Credentials::get_default_credential(&state.data)
         .await?
         .ok_or(ErrorKind::NoCredentialsError)?;
+    ensure_skin_management_supported(&credentials)?;
+    if credentials.is_offline() {
+        return Err(ErrorKind::InputError(
+            "Offline profiles do not own Mojang capes".into(),
+        )
+        .into());
+    }
+    flush_pending_skin_change_for_profile(credentials.offline_profile.id)
+        .await?;
+    if let Some(id) = cape_id {
+        let profile =
+            credentials.online_profile_fresh().await.ok_or_else(|| {
+                ErrorKind::OnlineMinecraftProfileUnavailable {
+                    user_name: credentials.offline_profile.name.clone(),
+                }
+            })?;
+        if !profile.capes.iter().any(|cape| cape.id == id) {
+            return Err(ErrorKind::InputError(
+                "Cape does not belong to the selected profile".into(),
+            )
+            .into());
+        }
+        mojang_api::MinecraftCapeOperation::equip(&credentials, id).await?;
+    } else {
+        mojang_api::MinecraftCapeOperation::unequip_any(&credentials).await?;
+    }
+    refresh_profile_cache(&credentials).await;
+    Ok(())
+}
 
-    let Some(profile) = selected_credentials.online_profile_fresh().await
-    else {
+async fn selected_skin_profile(
+    cached_only: bool,
+) -> crate::Result<(Credentials, Option<Arc<MinecraftProfile>>)> {
+    let state = State::get().await?;
+    let credentials = if cached_only {
+        Credentials::get_active_without_refresh(&state.data).await?
+    } else {
+        Credentials::get_default_credential(&state.data).await?
+    }
+    .ok_or(ErrorKind::NoCredentialsError)?;
+    let cache_dir = state.directories.caches_dir().join("minecraft-profiles");
+    let profile = if credentials.is_offline() {
+        None
+    } else if cached_only {
+        profile_cache::read(&cache_dir, &credentials)
+            .await
+            .map(Arc::new)
+    } else {
+        let profile = credentials.online_profile_fresh().await;
+        if let Some(profile) = &profile {
+            profile_cache::write(&cache_dir, &credentials, profile).await;
+        }
+        profile
+    };
+    Ok((credentials, profile))
+}
+
+/// Reads saved cape metadata without refreshing credentials when requested.
+pub async fn get_available_capes_with_cache(
+    cached_only: bool,
+) -> crate::Result<Vec<Cape>> {
+    let (_, profile) = selected_skin_profile(cached_only).await?;
+    let Some(profile) = profile else {
         return Ok(Vec::new());
     };
 
@@ -308,13 +388,43 @@ pub async fn get_available_capes() -> crate::Result<Vec<Cape>> {
         .map(|cape| Cape {
             id: cape.id,
             name: Arc::clone(&cape.name),
-            texture: Arc::clone(&cape.url),
+            texture: Some(Arc::clone(&cape.url)),
             is_equipped: pending_cape_id.map_or_else(
                 || cape.state == MinecraftCharacterExpressionState::Active,
                 |cape_id| cape_id == Some(cape.id),
             ),
         })
         .collect())
+}
+
+/// Returns local cape textures for the WebView without making a missing texture
+/// remove an owned cape or block use of the skin library.
+pub async fn get_available_capes_for_preview(
+    cached_only: bool,
+) -> crate::Result<Vec<Cape>> {
+    let capes = get_available_capes_with_cache(cached_only).await?;
+    if capes.is_empty() {
+        return Ok(capes);
+    }
+
+    let state = State::get().await?;
+    let cache_dir = state.directories.caches_dir().join("minecraft-capes");
+    let client = (!cached_only).then(|| state.download_clients().system);
+    Ok(stream::iter(capes)
+        .map(|mut cape| {
+            let cache_dir = &cache_dir;
+            let client = client.as_ref();
+            async move {
+                if let Some(url) = &cape.texture {
+                    cape.texture =
+                        cape_texture::load(cache_dir, client, url).await;
+                }
+                cape
+            }
+        })
+        .buffered(4)
+        .collect()
+        .await)
 }
 
 /// Gets the skins for the selected Minecraft profile.
@@ -324,22 +434,25 @@ pub async fn get_available_capes() -> crate::Result<Vec<Cape>> {
 /// Saved skins are identified by texture key. If Mojang reports that a saved skin is active with
 /// a different model variant or cape, the saved row is updated and returned as equipped.
 /// Exactly one returned skin is marked as equipped.
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn get_available_skins() -> crate::Result<Vec<Skin>> {
+    get_available_skins_with_cache(false).await
+}
+
+/// Returns the local skin library immediately when `cached_only` is set.
+pub async fn get_available_skins_with_cache(
+    cached_only: bool,
+) -> crate::Result<Vec<Skin>> {
     let state = State::get().await?;
-
-    let selected_credentials = Credentials::get_default_credential(&state.pool)
-        .await?
-        .ok_or(ErrorKind::NoCredentialsError)?;
-
-    let online_profile = selected_credentials.online_profile_fresh().await;
+    let (selected_credentials, online_profile) =
+        selected_skin_profile(cached_only).await?;
     let profile_id = online_profile
         .as_ref()
         .map_or(selected_credentials.offline_profile.id, |profile| {
             profile.id
         });
     let offline_skin = if selected_credentials.is_offline() {
-        OfflineMinecraftSkin::get(profile_id, &state.pool).await?
+        OfflineMinecraftSkin::get(profile_id, &state.data).await?
     } else {
         None
     };
@@ -414,36 +527,38 @@ pub async fn get_available_skins() -> crate::Result<Vec<Skin>> {
     let mut custom_skins = Vec::new();
     let mut saved_default_skins = Vec::new();
 
-    for mut custom_skin in CustomMinecraftSkin::get_all(profile_id, &state.pool)
+    for mut custom_skin in CustomMinecraftSkin::get_all(profile_id, &state.data)
         .await?
         .collect::<Vec<_>>()
         .await
     {
         let is_saved_default_skin =
             is_bundled_skin(&custom_skin.texture_key, custom_skin.variant);
-        let current_skin_sync =
-            if pending_skin.is_some() || current_skin.is_none() {
-                SavedSkinSync {
-                    is_current_skin: custom_skin.texture_key
-                        == current_skin_texture_key.as_ref()
-                        && custom_skin.variant == current_skin_variant
-                        && custom_skin.cape_id == current_cape_id,
-                    settings_changed: false,
-                }
-            } else {
-                sync_saved_skin_with_current_profile(
-                    &mut custom_skin,
-                    &current_skin_texture_key,
-                    current_skin_variant,
-                    current_cape_id,
-                )
-            };
+        let current_skin_sync = if cached_only
+            || pending_skin.is_some()
+            || current_skin.is_none()
+        {
+            SavedSkinSync {
+                is_current_skin: custom_skin.texture_key
+                    == current_skin_texture_key.as_ref()
+                    && custom_skin.variant == current_skin_variant
+                    && custom_skin.cape_id == current_cape_id,
+                settings_changed: false,
+            }
+        } else {
+            sync_saved_skin_with_current_profile(
+                &mut custom_skin,
+                &current_skin_texture_key,
+                current_skin_variant,
+                current_cape_id,
+            )
+        };
 
         let synced_texture_blob = if current_skin_sync.settings_changed {
-            let texture_blob = custom_skin.texture_blob(&state.pool).await?;
+            let texture_blob = custom_skin.texture_blob(&state.data).await?;
 
             if is_saved_default_skin && custom_skin.cape_id.is_none() {
-                custom_skin.remove(profile_id, &state.pool).await?;
+                custom_skin.remove(profile_id, &state.data).await?;
             } else {
                 CustomMinecraftSkin::add(
                     profile_id,
@@ -452,7 +567,7 @@ pub async fn get_available_skins() -> crate::Result<Vec<Skin>> {
                     custom_skin.variant,
                     custom_skin.cape_id,
                     CustomMinecraftSkinInsertPosition::Bottom,
-                    &state.pool,
+                    &state.data,
                 )
                 .await?;
             }
@@ -476,7 +591,7 @@ pub async fn get_available_skins() -> crate::Result<Vec<Skin>> {
 
         let texture_blob = match synced_texture_blob {
             Some(texture_blob) => texture_blob,
-            None => custom_skin.texture_blob(&state.pool).await?,
+            None => custom_skin.texture_blob(&state.data).await?,
         };
 
         custom_skins.push(Skin {
@@ -553,7 +668,7 @@ pub async fn get_available_skins() -> crate::Result<Vec<Skin>> {
 
 /// Adds or updates a skin in the app database and equips it for the current profile.
 /// Bundled default skins are only persisted when they have an associated cape.
-#[tracing::instrument(skip(texture_blob))]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn add_and_equip_custom_skin(
     texture_blob: Bytes,
     variant: MinecraftSkinVariant,
@@ -565,7 +680,7 @@ pub async fn add_and_equip_custom_skin(
     }
 
     let state = State::get().await?;
-    let selected_credentials = Credentials::get_default_credential(&state.pool)
+    let selected_credentials = Credentials::get_default_credential(&state.data)
         .await?
         .ok_or(ErrorKind::NoCredentialsError)?;
     ensure_skin_management_supported(&selected_credentials)?;
@@ -583,7 +698,7 @@ pub async fn add_and_equip_custom_skin(
         variant,
         cape_id,
         CustomMinecraftSkinInsertPosition::Top,
-        &state.pool,
+        &state.data,
     )
     .await?;
 
@@ -592,7 +707,7 @@ pub async fn add_and_equip_custom_skin(
             selected_credentials.offline_profile.id,
             &local_texture_key,
             variant,
-            &state.pool,
+            &state.data,
         )
         .await?;
     } else {
@@ -671,7 +786,7 @@ async fn add_and_equip_custom_skin_now(
         CustomMinecraftSkin::get_by_texture(
             profile.id,
             local_texture_key,
-            &state.pool,
+            &state.data,
         )
         .await?
         .map_or(CustomMinecraftSkinInsertPosition::Top, |skin| {
@@ -690,7 +805,7 @@ async fn add_and_equip_custom_skin_now(
             cape_id: None,
             display_order: 0,
         }
-        .remove(profile.id, &state.pool)
+        .remove(profile.id, &state.data)
         .await
     } else {
         CustomMinecraftSkin::add(
@@ -700,7 +815,7 @@ async fn add_and_equip_custom_skin_now(
             variant,
             cape_id,
             insert_position,
-            &state.pool,
+            &state.data,
         )
         .await
     };
@@ -717,7 +832,7 @@ async fn add_and_equip_custom_skin_now(
             cape_id,
             display_order: 0,
         }
-        .remove(profile.id, &state.pool)
+        .remove(profile.id, &state.data)
         .await?;
     }
 
@@ -734,10 +849,10 @@ async fn add_and_equip_custom_skin_now(
 /// If the skin is already equipped, it will be re-equipped.
 ///
 /// This does not check whether a custom skin exists in the app database.
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn equip_skin(skin: Skin) -> crate::Result<()> {
     let state = State::get().await?;
-    let selected_credentials = Credentials::get_default_credential(&state.pool)
+    let selected_credentials = Credentials::get_default_credential(&state.data)
         .await?
         .ok_or(ErrorKind::NoCredentialsError)?;
     ensure_skin_management_supported(&selected_credentials)?;
@@ -779,14 +894,14 @@ async fn equip_offline_skin_now(
         skin.variant,
         None,
         CustomMinecraftSkinInsertPosition::Bottom,
-        &state.pool,
+        &state.data,
     )
     .await?;
     OfflineMinecraftSkin::set(
         selected_credentials.offline_profile.id,
         &skin.texture_key,
         skin.variant,
-        &state.pool,
+        &state.data,
     )
     .await
 }
@@ -863,7 +978,7 @@ async fn persist_equipped_skin(
         CustomMinecraftSkin::get_by_texture(
             profile.id,
             &skin.texture_key,
-            &state.pool,
+            &state.data,
         )
         .await?
         .map_or(
@@ -885,7 +1000,7 @@ async fn persist_equipped_skin(
             cape_id: None,
             display_order: 0,
         }
-        .remove(profile.id, &state.pool)
+        .remove(profile.id, &state.data)
         .await?;
     } else if texture_key_changed || !matches!(&skin.source, SkinSource::Custom)
     {
@@ -896,7 +1011,7 @@ async fn persist_equipped_skin(
             equipped_skin_variant,
             skin.cape_id,
             insert_position,
-            &state.pool,
+            &state.data,
         )
         .await?;
     }
@@ -908,7 +1023,7 @@ async fn persist_equipped_skin(
             cape_id: skin.cape_id,
             display_order: 0,
         }
-        .remove(profile.id, &state.pool)
+        .remove(profile.id, &state.data)
         .await?;
     }
 
@@ -921,11 +1036,11 @@ async fn persist_equipped_skin(
 /// the currently selected skin is the one being removed. This gives frontend code more options
 /// to decide between unequipping strategies: falling back to other custom skin, to a default
 /// skin, letting the user choose another skin, etc.
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn remove_custom_skin(skin: Skin) -> crate::Result<()> {
     let state = State::get().await?;
 
-    let selected_credentials = Credentials::get_default_credential(&state.pool)
+    let selected_credentials = Credentials::get_default_credential(&state.data)
         .await?
         .ok_or(ErrorKind::NoCredentialsError)?;
     ensure_skin_management_supported(&selected_credentials)?;
@@ -934,7 +1049,7 @@ pub async fn remove_custom_skin(skin: Skin) -> crate::Result<()> {
         OfflineMinecraftSkin::clear_if_texture(
             selected_credentials.offline_profile.id,
             &skin.texture_key,
-            &state.pool,
+            &state.data,
         )
         .await?;
     }
@@ -945,7 +1060,7 @@ pub async fn remove_custom_skin(skin: Skin) -> crate::Result<()> {
         cape_id: skin.cape_id,
         display_order: 0,
     }
-    .remove(selected_credentials.offline_profile.id, &state.pool)
+    .remove(selected_credentials.offline_profile.id, &state.data)
     .await?;
 
     cancel_pending_skin_change_for_skin(
@@ -958,13 +1073,13 @@ pub async fn remove_custom_skin(skin: Skin) -> crate::Result<()> {
 }
 
 /// Persists the custom saved skin order for the currently selected Minecraft profile.
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn set_custom_skin_order(
     texture_keys: Vec<String>,
 ) -> crate::Result<()> {
     let state = State::get().await?;
 
-    let selected_credentials = Credentials::get_default_credential(&state.pool)
+    let selected_credentials = Credentials::get_default_credential(&state.data)
         .await?
         .ok_or(ErrorKind::NoCredentialsError)?;
     ensure_skin_management_supported(&selected_credentials)?;
@@ -972,7 +1087,7 @@ pub async fn set_custom_skin_order(
     CustomMinecraftSkin::set_order(
         selected_credentials.offline_profile.id,
         &texture_keys,
-        &state.pool,
+        &state.data,
     )
     .await
 }
@@ -981,7 +1096,7 @@ pub async fn set_custom_skin_order(
 ///
 /// This is used by the skin editor. If the edited skin is currently equipped, the caller should
 /// queue a separate equip operation after saving the local row.
-#[tracing::instrument(skip(texture_blob))]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn save_custom_skin(
     mut skin: Skin,
     texture_blob: Bytes,
@@ -996,7 +1111,7 @@ pub async fn save_custom_skin(
 
     let state = State::get().await?;
 
-    let selected_credentials = Credentials::get_default_credential(&state.pool)
+    let selected_credentials = Credentials::get_default_credential(&state.data)
         .await?
         .ok_or(ErrorKind::NoCredentialsError)?;
     ensure_skin_management_supported(&selected_credentials)?;
@@ -1016,7 +1131,7 @@ pub async fn save_custom_skin(
         CustomMinecraftSkin::get_by_texture(
             selected_credentials.offline_profile.id,
             &old_texture_key,
-            &state.pool,
+            &state.data,
         )
         .await?
         .map_or(CustomMinecraftSkinInsertPosition::Bottom, |skin| {
@@ -1033,7 +1148,7 @@ pub async fn save_custom_skin(
             cape_id: None,
             display_order: 0,
         }
-        .remove(selected_credentials.offline_profile.id, &state.pool)
+        .remove(selected_credentials.offline_profile.id, &state.data)
         .await?;
     } else {
         CustomMinecraftSkin::add(
@@ -1043,7 +1158,7 @@ pub async fn save_custom_skin(
             variant,
             cape_id,
             insert_position,
-            &state.pool,
+            &state.data,
         )
         .await?;
     }
@@ -1055,7 +1170,7 @@ pub async fn save_custom_skin(
             cape_id: skin.cape_id,
             display_order: 0,
         }
-        .remove(selected_credentials.offline_profile.id, &state.pool)
+        .remove(selected_credentials.offline_profile.id, &state.data)
         .await?;
     }
 
@@ -1075,10 +1190,10 @@ pub async fn save_custom_skin(
 
 /// Unequips the currently equipped skin for the currently selected Minecraft profile, resetting
 /// it to one of the default skins and unequipping any cape.
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn unequip_skin() -> crate::Result<()> {
     let state = State::get().await?;
-    let selected_credentials = Credentials::get_default_credential(&state.pool)
+    let selected_credentials = Credentials::get_default_credential(&state.data)
         .await?
         .ok_or(ErrorKind::NoCredentialsError)?;
     ensure_skin_management_supported(&selected_credentials)?;
@@ -1086,7 +1201,7 @@ pub async fn unequip_skin() -> crate::Result<()> {
     if selected_credentials.is_offline() {
         OfflineMinecraftSkin::clear(
             selected_credentials.offline_profile.id,
-            &state.pool,
+            &state.data,
         )
         .await?;
     } else {
@@ -1130,7 +1245,7 @@ async fn unequip_skin_now(
 /// suited for display purposes, not persistent storage or transmission.
 ///
 /// The normalized texture is returned as PNG bytes.
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn normalize_skin_texture(
     texture: &UrlOrBlob,
 ) -> crate::Result<Bytes> {
@@ -1139,30 +1254,38 @@ pub async fn normalize_skin_texture(
 
 /// Normalizes a skin for previews without applying Minecraft's inner-layer
 /// opacity conversion.
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn normalize_skin_texture_for_preview(
     texture: &UrlOrBlob,
 ) -> crate::Result<Bytes> {
     png_util::normalize_skin_texture_for_preview(texture).await
 }
 
+/// Stops new debounced flushes and cancels a running one. The exit barrier
+/// calls this before its own bounded flush so a scheduled retry cannot race
+/// database shutdown.
+pub fn begin_shutdown_flush() {
+    SKIN_FLUSH_SHUTDOWN.cancel();
+}
+
 /// Sends any pending skin change immediately.
 ///
 /// This is used before launching Minecraft and before closing the app so the debounced
 /// skin selection is still applied for those boundary cases.
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn flush_pending_skin_change() -> crate::Result<()> {
-    flush_pending_skin_change_inner(None).await
+    flush_pending_skin_change_inner(None, false).await
 }
 
 /// Sends any pending skin change for a specific Minecraft account immediately.
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn flush_pending_skin_change_for_profile(
     profile_id: Uuid,
 ) -> crate::Result<()> {
-    flush_pending_skin_change_inner(Some(PendingSkinChangeFilter::Profile(
-        profile_id,
-    )))
+    flush_pending_skin_change_inner(
+        Some(PendingSkinChangeFilter::Profile(profile_id)),
+        false,
+    )
     .await
 }
 
@@ -1175,9 +1298,13 @@ async fn set_pending_skin_change(change: PendingSkinChange) {
             .get(&profile_id)
             .map_or(1, |entry| entry.generation.wrapping_add(1));
 
-        state
-            .pending
-            .insert(profile_id, PendingSkinChangeEntry { change, generation });
+        state.pending.insert(
+            profile_id,
+            PendingSkinChangeEntry {
+                change: Arc::new(change),
+                generation,
+            },
+        );
 
         generation
     };
@@ -1186,21 +1313,38 @@ async fn set_pending_skin_change(change: PendingSkinChange) {
 }
 
 fn schedule_pending_skin_change_flush(profile_id: Uuid, generation: u64) {
-    tokio::spawn(async move {
-        tokio::time::sleep(SKIN_CHANGE_DEBOUNCE).await;
+    if SKIN_FLUSH_SHUTDOWN.is_cancelled() {
+        return;
+    }
 
-        if let Err(error) = flush_pending_skin_change_inner(Some(
-            PendingSkinChangeFilter::Generation {
+    let shutdown = SKIN_FLUSH_SHUTDOWN.clone();
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = shutdown.cancelled() => return,
+            () = tokio::time::sleep(SKIN_CHANGE_DEBOUNCE) => {}
+        }
+
+        if shutdown.is_cancelled() {
+            return;
+        }
+
+        let flush = flush_pending_skin_change_inner(
+            Some(PendingSkinChangeFilter::Generation {
                 profile_id,
                 generation,
-            },
-        ))
-        .await
-        {
-            let _ = crate::event::emit::emit_warning(&format!(
-                "Failed to apply pending Minecraft skin change: {error}"
-            ))
-            .await;
+            }),
+            true,
+        );
+        tokio::select! {
+            _ = shutdown.cancelled() => {},
+            result = flush => {
+                if let Err(error) = result {
+                    let _ = crate::event::emit::emit_warning(&format!(
+                        "Failed to apply pending Minecraft skin change: {error}"
+                    ))
+                    .await;
+                }
+            }
         }
     });
 }
@@ -1213,7 +1357,7 @@ async fn pending_effective_skin_change(
     state
         .pending
         .get(&profile_id)
-        .map(|entry| match &entry.change {
+        .map(|entry| match entry.change.as_ref() {
             PendingSkinChange::AddAndEquipCustom {
                 texture_blob,
                 variant,
@@ -1255,12 +1399,17 @@ enum PendingSkinChangeFilter {
 
 async fn flush_pending_skin_change_inner(
     filter: Option<PendingSkinChangeFilter>,
+    debounce: bool,
 ) -> crate::Result<()> {
     let _guard = SKIN_CHANGE_FLUSH_LOCK.lock().await;
+    if debounce && SKIN_FLUSH_SHUTDOWN.is_cancelled() {
+        return Ok(());
+    }
+    let mut attempted = HashSet::new();
 
     loop {
         let entry = {
-            let mut state = PENDING_SKIN_CHANGE.lock().await;
+            let state = PENDING_SKIN_CHANGE.lock().await;
 
             match filter {
                 Some(PendingSkinChangeFilter::Generation {
@@ -1275,32 +1424,75 @@ async fn flush_pending_skin_change_inner(
                         return Ok(());
                     }
 
-                    state.pending.remove(&profile_id)
+                    Some((
+                        profile_id,
+                        Arc::clone(&entry.change),
+                        entry.generation,
+                    ))
                 }
                 Some(PendingSkinChangeFilter::Profile(profile_id)) => {
-                    state.pending.remove(&profile_id)
-                }
-                None => {
-                    let profile_id = state.pending.keys().next().copied();
-                    profile_id.and_then(|profile_id| {
-                        state.pending.remove(&profile_id)
+                    state.pending.get(&profile_id).map(|entry| {
+                        (
+                            profile_id,
+                            Arc::clone(&entry.change),
+                            entry.generation,
+                        )
                     })
                 }
+                None => state
+                    .pending
+                    .iter()
+                    .find(|(profile_id, _)| !attempted.contains(*profile_id))
+                    .map(|(profile_id, entry)| {
+                        (
+                            *profile_id,
+                            Arc::clone(&entry.change),
+                            entry.generation,
+                        )
+                    }),
             }
         };
 
-        let Some(entry) = entry else {
+        let Some((profile_id, change, generation)) = entry else {
             return Ok(());
         };
 
-        if let Err(error) = execute_pending_skin_change(&entry.change).await {
-            let profile_id = entry.change.profile_id();
-            let generation = entry.generation;
-            let mut state = PENDING_SKIN_CHANGE.lock().await;
-            state.pending.entry(profile_id).or_insert(entry);
-            schedule_pending_skin_change_flush(profile_id, generation);
+        if debounce && SKIN_FLUSH_SHUTDOWN.is_cancelled() {
+            return Ok(());
+        }
+
+        if filter.is_none() {
+            attempted.insert(profile_id);
+        }
+
+        if let Err(error) = execute_pending_skin_change(&change).await {
+            // Keep the entry queued: a cancelled or failed flush must not
+            // drop a change that the API never applied.
+            let still_queued = {
+                let state = PENDING_SKIN_CHANGE.lock().await;
+                state
+                    .pending
+                    .get(&profile_id)
+                    .is_some_and(|entry| entry.generation == generation)
+            };
+            if still_queued {
+                schedule_pending_skin_change_flush(profile_id, generation);
+            }
 
             return Err(error);
+        }
+
+        // Remove only the generation that was flushed; a newer skin selection
+        // made while the request was in flight must survive.
+        {
+            let mut state = PENDING_SKIN_CHANGE.lock().await;
+            if state
+                .pending
+                .get(&profile_id)
+                .is_some_and(|entry| entry.generation == generation)
+            {
+                state.pending.remove(&profile_id);
+            }
         }
 
         if filter.is_some() {
@@ -1341,7 +1533,7 @@ async fn execute_pending_skin_change(
 
 /// Reads and validates a skin texture file from the given path.
 /// Returns the file content as bytes if it's a valid skin texture (PNG with 64x64 or 64x32 dimensions).
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn get_dragged_skin_data(
     path: &std::path::Path,
 ) -> crate::Result<Bytes> {
@@ -1400,7 +1592,7 @@ async fn preserve_current_profile_skin(
     if let Some(saved_skin) = CustomMinecraftSkin::get_by_texture(
         profile.id,
         &current_skin_texture_key,
-        &state.pool,
+        &state.data,
     )
     .await?
     {
@@ -1410,7 +1602,7 @@ async fn preserve_current_profile_skin(
             return Ok(());
         }
 
-        let texture = saved_skin.texture_blob(&state.pool).await?;
+        let texture = saved_skin.texture_blob(&state.data).await?;
         CustomMinecraftSkin::add(
             profile.id,
             &current_skin_texture_key,
@@ -1418,7 +1610,7 @@ async fn preserve_current_profile_skin(
             current_skin.variant,
             current_cape_id,
             CustomMinecraftSkinInsertPosition::Bottom,
-            &state.pool,
+            &state.data,
         )
         .await?;
 
@@ -1440,7 +1632,7 @@ async fn preserve_current_profile_skin(
         current_skin.variant,
         current_cape_id,
         CustomMinecraftSkinInsertPosition::Bottom,
-        &state.pool,
+        &state.data,
     )
     .await?;
 

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import type { ContentItem } from '@modrinth/ui'
 import type { GameVersionTag } from '@modrinth/utils'
 
@@ -295,17 +298,28 @@ export function groupUpgradeIssues(
         byContent: Map<string, Map<string, InstanceUpgradeIssue>>,
         global: InstanceUpgradeIssue[],
     ) {
+        const requestingRoots =
+            issue.code === 'prerelease_only'
+                ? issue.dependencyRequirements
+                      .map((requirement) => requirement.rootContentId)
+                      .filter((id) => itemsById.has(id))
+                : []
         const contentId = issueContentId(issue, itemsById, itemsByProject)
-        if (!contentId) {
+        const contentIds = new Set(
+            requestingRoots.length ? requestingRoots : contentId ? [contentId] : [],
+        )
+        if (!contentIds.size) {
             global.push(issue)
             return
         }
-        const issues = byContent.get(contentId) ?? new Map<string, InstanceUpgradeIssue>()
-        const key = issueIdentity(issue)
-        const existing = issues.get(key)
-        if (!existing || (existing.contentId === null && issue.contentId !== null))
-            issues.set(key, issue)
-        byContent.set(contentId, issues)
+        for (const id of contentIds) {
+            const issues = byContent.get(id) ?? new Map<string, InstanceUpgradeIssue>()
+            const key = issueIdentity(issue)
+            const existing = issues.get(key)
+            if (!existing || (existing.contentId === null && issue.contentId !== null))
+                issues.set(key, issue)
+            byContent.set(id, issues)
+        }
     }
 
     for (const issue of plan.blockingIssues) collect(issue, blockingByContent, globalBlockingIssues)
@@ -598,10 +612,19 @@ export function editableUpgradeRoots(plan: InstanceUpgradePlan) {
             !item.autoDependency &&
             (item.provider === 'modrinth' || item.provider === 'curseforge') &&
             item.projectId !== null &&
-            (item.candidateReleaseIds.length > 0 ||
+            ((item.resolution.action === 'upgrade' && item.candidateReleaseIds.length > 0) ||
                 plan.customConstraints.some(
                     (constraint) => constraint.contentId === item.contentId,
                 )),
+    )
+}
+
+export function canCustomizeUpgrade(plan: InstanceUpgradePlan): boolean {
+    return (
+        plan.blockingIssues.length === 0 ||
+        plan.customConstraints.length > 0 ||
+        (plan.blockingIssues.every((issue) => issue.code === 'search_limit_reached') &&
+            editableUpgradeRoots(plan).length > 0)
     )
 }
 

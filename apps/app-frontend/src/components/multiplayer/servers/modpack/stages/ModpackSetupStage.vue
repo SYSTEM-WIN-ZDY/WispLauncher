@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup lang="ts">
 import { ServerIcon } from '@modrinth/assets'
 import { requiredJavaMajorVersion } from '@modrinth/server'
@@ -31,7 +34,7 @@ const messages = defineMessages({
     unsupportedLoaderDescription: {
         id: 'app.servers.modpack.unsupported-loader-description',
         defaultMessage:
-            'This modpack uses {loader}, but Wisp can only start modpack servers with vanilla, Fabric, or Quilt. Support for {loader} is coming soon.',
+            'This modpack uses {loader}, but Axolotl can only start modpack servers with vanilla, Fabric, or Quilt. Support for {loader} is coming soon.',
     },
 })
 

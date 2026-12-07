@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: LGPL-3.0-only
+
 /**
  * Data for API errors
  */
@@ -25,7 +29,7 @@ export type ApiErrorData = {
 
 /**
  * Modrinth V1 error response format
- * Used by kyros + archon APIs
+ * Used by structured Modrinth HTTP errors
  */
 export type ModrinthErrorResponse = {
     /**

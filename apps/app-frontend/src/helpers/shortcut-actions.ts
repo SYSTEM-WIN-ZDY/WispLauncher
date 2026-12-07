@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import { defineMessages, type KeyBinding, type MessageDescriptor } from '@modrinth/ui'
 import type { RouteLocationNormalizedLoaded } from 'vue-router'
 
@@ -233,7 +236,6 @@ export const SHORTCUT_ACTIONS: ShortcutAction[] = [
         label: messages.navDiscover,
         description: messages.navDiscoverDescription,
         target: (route) => discoverContentTarget(route),
-        unavailable: (context) => context.offline,
     },
     {
         id: 'shortcutNavSkins',
@@ -288,7 +290,6 @@ export const SHORTCUT_ACTIONS: ShortcutAction[] = [
         label: messages.navCreate,
         description: messages.navCreateDescription,
         target: () => '/create',
-        unavailable: (context) => context.offline,
     },
     {
         id: 'shortcutNavSettings',

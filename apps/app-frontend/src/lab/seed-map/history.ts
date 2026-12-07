@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import type { SeedMapEdition } from './backend.ts'
 
 export type SeedMapHistorySource = 'manual' | 'random' | 'instance' | 'share'
@@ -29,7 +32,7 @@ export type SeedMapHistoryDraft = {
 
 type StorageLike = Pick<Storage, 'getItem' | 'setItem'>
 
-export const SEED_MAP_HISTORY_KEY = 'wisp.lab.seed-map.history.v1'
+export const SEED_MAP_HISTORY_KEY = 'axolotl.lab.seed-map.history.v1'
 export const SEED_MAP_HISTORY_LIMIT = 60
 
 const SOURCES: readonly SeedMapHistorySource[] = ['manual', 'random', 'instance', 'share']

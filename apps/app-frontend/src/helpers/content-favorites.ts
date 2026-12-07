@@ -1,4 +1,9 @@
-import { invoke } from '@tauri-apps/api/core'
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
+import type { ContentItem } from '@modrinth/ui'
+
+import { invoke } from '@/helpers/invoke'
 
 import {
     type ResourceCachePolicy,
@@ -51,6 +56,10 @@ export async function prefetchContentFavorites(
     favorites: ContentFavorite[],
     signal?: AbortSignal,
     cachePolicy: ResourceCachePolicy = 'useFresh',
+    onSourceSettled?: (
+        source: FavoriteProvider,
+        metadata: ReadonlyMap<string, SourceProjectMetadata>,
+    ) => void,
 ) {
     const metadata = new Map<string, SourceProjectMetadata>()
     const projects = favorites.flatMap(
@@ -67,42 +76,46 @@ export async function prefetchContentFavorites(
                     source === 'curseforge',
             )
             .map(async (source) => {
-                const ids = [
-                    ...new Set(
-                        projects
-                            .filter((project) => project.source === source)
-                            .map((project) => project.projectId),
-                    ),
-                ]
-                let documents
                 try {
-                    documents = await resourceProjectDocuments(source, ids, signal, cachePolicy)
-                } catch {
-                    signal?.throwIfAborted()
-                    if (cachePolicy === 'onlyCached') {
-                        if (ids.length === 1) return
-                        const cached = await Promise.allSettled(
-                            ids.map((id) =>
-                                resourceProjectDocuments(source, [id], signal, 'onlyCached'),
-                            ),
-                        )
-                        documents = cached.flatMap((result) =>
-                            result.status === 'fulfilled' ? result.value : [],
-                        )
-                    } else {
-                        documents = await resourceProjectDocuments(
-                            source,
-                            ids,
-                            signal,
-                            'onlyCached',
-                        )
+                    const ids = [
+                        ...new Set(
+                            projects
+                                .filter((project) => project.source === source)
+                                .map((project) => project.projectId),
+                        ),
+                    ]
+                    let documents
+                    try {
+                        documents = await resourceProjectDocuments(source, ids, signal, cachePolicy)
+                    } catch {
+                        signal?.throwIfAborted()
+                        if (cachePolicy === 'onlyCached') {
+                            if (ids.length === 1) return
+                            const cached = await Promise.allSettled(
+                                ids.map((id) =>
+                                    resourceProjectDocuments(source, [id], signal, 'onlyCached'),
+                                ),
+                            )
+                            documents = cached.flatMap((result) =>
+                                result.status === 'fulfilled' ? result.value : [],
+                            )
+                        } else {
+                            documents = await resourceProjectDocuments(
+                                source,
+                                ids,
+                                signal,
+                                'onlyCached',
+                            )
+                        }
                     }
+                    for (const document of documents)
+                        metadata.set(
+                            `${source}:${document.metadata.project.projectId}`,
+                            document.metadata,
+                        )
+                } finally {
+                    if (!signal?.aborted) onSourceSettled?.(source, metadata)
                 }
-                for (const document of documents)
-                    metadata.set(
-                        `${source}:${document.metadata.project.projectId}`,
-                        document.metadata,
-                    )
             }),
     )
     signal?.throwIfAborted()
@@ -136,6 +149,26 @@ export const FAVORITE_CONTENT_TYPES: FavoriteContentType[] = [
     'shader',
 ]
 
+/**
+ * What to save for an installed content row, or `null` when the row is not an
+ * online project of a type favorites can hold (a local file, a modpack, ...).
+ */
+export function contentItemFavoriteInput(
+    item: Pick<ContentItem, 'project_type' | 'provider_refs' | 'origin_provider' | 'project'>,
+): ContentFavoriteInput | null {
+    if (!isFavoriteContentType(item.project_type)) return null
+    const reference =
+        item.provider_refs?.find((ref) => ref.provider === item.origin_provider) ??
+        item.provider_refs?.[0]
+    if (!reference) return null
+    return {
+        provider: reference.provider,
+        project_id: String(reference.project_id),
+        content_type: item.project_type,
+        slug: item.project?.slug,
+    }
+}
+
 export function isFavoriteContentType(value: string): value is FavoriteContentType {
     return FAVORITE_CONTENT_TYPES.includes(value as FavoriteContentType)
 }
@@ -154,7 +187,7 @@ export async function listContentFavorites(): Promise<ContentFavorite[]> {
             contentType: ResourceType
             savedAt: number
         }[]
-    >('plugin:wisp-resources|resource_favorites')
+    >('plugin:axolotl-resources|resource_favorites')
     return values.map((value) => ({
         resource_id: value.resourceId,
         locator: value.locator,
@@ -173,7 +206,7 @@ export async function addContentFavorite(favorite: ContentFavoriteInput): Promis
         resourcepack: 'resourcePack',
         datapack: 'dataPack',
     }
-    await invoke('plugin:wisp-resources|resource_favorite_add', {
+    await invoke('plugin:axolotl-resources|resource_favorite_add', {
         project: { source: favorite.provider, projectId: favorite.project_id },
         contentType: types[favorite.content_type],
         locator: favorite.slug ?? null,
@@ -193,7 +226,7 @@ export async function removeContentFavorite(
     provider: FavoriteProvider,
     projectId: string,
 ): Promise<void> {
-    await invoke('plugin:wisp-resources|resource_favorite_remove', {
+    await invoke('plugin:axolotl-resources|resource_favorite_remove', {
         project: { source: provider, projectId },
     })
 }

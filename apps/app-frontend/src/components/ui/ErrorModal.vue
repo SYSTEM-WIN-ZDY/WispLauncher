@@ -1,3 +1,7 @@
+<!-- SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors -->
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup>
 import {
     CheckIcon,
@@ -20,10 +24,11 @@ import {
     NewModal,
     useVIntl,
 } from '@modrinth/ui'
+import { useClipboard } from '@vueuse/core'
 import { computed, ref } from 'vue'
 
 import { ChatIcon } from '@/assets/icons'
-import { WispBrandConfig } from '@/config'
+import { AxolotlBrandConfig } from '@/config'
 import { trackEvent } from '@/helpers/analytics'
 import { login as login_flow, set_default_user } from '@/helpers/auth.js'
 import { install_existing_instance } from '@/helpers/install'
@@ -51,13 +56,13 @@ const messages = defineMessages({
     loaderTitle: { id: 'app.error.loader-title', defaultMessage: 'No loader selected' },
     stateTitle: {
         id: 'app.error.state-title',
-        defaultMessage: 'Error initializing WispLauncher',
+        defaultMessage: 'Error initializing Axolotl Launcher',
     },
     networkIssues: { id: 'app.error.network-issues', defaultMessage: 'Network issues' },
     networkDescription: {
         id: 'app.error.network-description',
         defaultMessage:
-            'WispLauncher had trouble connecting to Microsoft services. This is often caused by a poor connection. Try again, and use our support article if the issue persists.',
+            'Axolotl Launcher had trouble connecting to Microsoft services. This is often caused by a poor connection. Try again, and use our support article if the issue persists.',
     },
     hostsDescription: {
         id: 'app.error.hosts-description',
@@ -114,7 +119,7 @@ const messages = defineMessages({
     permissionsDescription: {
         id: 'app.error.permissions-description',
         defaultMessage:
-            'WispLauncher cannot write to the selected directory. Adjust its permissions and try again, or cancel the directory change.',
+            'Axolotl Launcher cannot write to the selected directory. Adjust its permissions and try again, or cancel the directory change.',
     },
     spaceTitle: { id: 'app.error.space-title', defaultMessage: 'Not enough space' },
     spaceDescription: {
@@ -125,7 +130,7 @@ const messages = defineMessages({
     directoryDescription: {
         id: 'app.error.directory-description',
         defaultMessage:
-            'WispLauncher cannot migrate to the selected directory. Contact support for help or cancel the directory change.',
+            'Axolotl Launcher cannot migrate to the selected directory. Contact support for help or cancel the directory change.',
     },
     retryDirectory: {
         id: 'app.error.retry-directory',
@@ -143,7 +148,7 @@ const messages = defineMessages({
     stateDescription: {
         id: 'app.error.state-description',
         defaultMessage:
-            'WispLauncher failed to load correctly. A file may be corrupted or an essential file may be missing.',
+            'Axolotl Launcher failed to load correctly. A file may be corrupted or an essential file may be missing.',
     },
     stateFixIntro: {
         id: 'app.error.state-fix-intro',
@@ -160,7 +165,7 @@ const messages = defineMessages({
     stateDatabaseNewerDescription: {
         id: 'app.error.state-database-newer-description',
         defaultMessage:
-            'The database was last opened by a newer version of Wisp, which upgraded it to a format this version cannot read. Your instances and settings are still there.',
+            'The database was last opened by a newer version of Axolotl, which upgraded it to a format this version cannot read. Your instances and settings are still there.',
     },
     stateDatabaseNewerFixIntro: {
         id: 'app.error.state-database-newer-fix-intro',
@@ -168,16 +173,16 @@ const messages = defineMessages({
     },
     stateDatabaseNewerFixUpdate: {
         id: 'app.error.state-database-newer-fix-update',
-        defaultMessage: 'Reinstall the newer version of Wisp - it opens this database as it is.',
+        defaultMessage: 'Reinstall the newer version of Axolotl - it opens this database as it is.',
     },
     stateDatabaseNewerFixDowngrade: {
         id: 'app.error.state-database-newer-fix-downgrade',
         defaultMessage:
-            'If you are trying out a build rather than using the launcher normally, revert the database with scripts/wisp/downgrade-app-db.mjs instead.',
+            'If you are trying out a build rather than using the launcher normally, revert the database with scripts/axolotl/downgrade-app-db.mjs instead.',
     },
     loaderDescription: {
         id: 'app.error.loader-description',
-        defaultMessage: 'WispLauncher could not find a loader version for this instance.',
+        defaultMessage: 'Axolotl Launcher could not find a loader version for this instance.',
     },
     loaderFix: {
         id: 'app.error.loader-fix',
@@ -203,7 +208,7 @@ const errorCollapsed = ref(false)
 
 const title = ref(formatMessage(messages.genericTitle))
 const errorType = ref('unknown')
-const supportLink = ref(WispBrandConfig.supportUrl)
+const supportLink = ref(AxolotlBrandConfig.supportUrl)
 const metadata = ref({})
 
 defineExpose({
@@ -214,7 +219,7 @@ defineExpose({
         if (errorVal.message && errorVal.message.includes('Minecraft authentication error:')) {
             title.value = formatMessage(messages.minecraftAuthTitle)
             errorType.value = 'minecraft_auth'
-            supportLink.value = WispBrandConfig.supportUrl
+            supportLink.value = AxolotlBrandConfig.supportUrl
 
             if (
                 errorVal.message.includes('existing connection was forcibly closed') ||
@@ -228,11 +233,11 @@ defineExpose({
         } else if (errorVal.message && errorVal.message.includes('User is not logged in')) {
             title.value = formatMessage(messages.minecraftSignInTitle)
             errorType.value = 'minecraft_sign_in'
-            supportLink.value = WispBrandConfig.supportUrl
+            supportLink.value = AxolotlBrandConfig.supportUrl
         } else if (errorVal.message && errorVal.message.includes('Move directory error:')) {
             title.value = formatMessage(messages.directoryTitle)
             errorType.value = 'directory_move'
-            supportLink.value = WispBrandConfig.supportUrl
+            supportLink.value = AxolotlBrandConfig.supportUrl
 
             if (errorVal.message.includes('directory is not writable')) {
                 metadata.value.readOnly = true
@@ -247,23 +252,23 @@ defineExpose({
         ) {
             title.value = formatMessage(messages.loaderTitle)
             errorType.value = 'no_loader_version'
-            supportLink.value = WispBrandConfig.supportUrl
+            supportLink.value = AxolotlBrandConfig.supportUrl
             metadata.value.instanceId = context.instanceId
         } else if (
             errorVal.message &&
-            errorVal.message.includes('was created by a newer Wisp build')
+            errorVal.message.includes('was created by a newer Axolotl build')
         ) {
             title.value = formatMessage(messages.stateTitle)
             errorType.value = 'state_db_newer'
-            supportLink.value = WispBrandConfig.supportUrl
+            supportLink.value = AxolotlBrandConfig.supportUrl
         } else if (source === 'state_init') {
             title.value = formatMessage(messages.stateTitle)
             errorType.value = 'state_init'
-            supportLink.value = WispBrandConfig.supportUrl
+            supportLink.value = AxolotlBrandConfig.supportUrl
         } else {
             title.value = formatMessage(messages.genericTitle)
             errorType.value = 'unknown'
-            supportLink.value = WispBrandConfig.supportUrl
+            supportLink.value = AxolotlBrandConfig.supportUrl
             metadata.value = {}
         }
 
@@ -333,15 +338,7 @@ const debugInfo = computed(
     () => error.value.message ?? error.value ?? formatMessage(messages.noErrorMessage),
 )
 
-const copied = ref(false)
-
-async function copyToClipboard(text) {
-    await navigator.clipboard.writeText(text)
-    copied.value = true
-    setTimeout(() => {
-        copied.value = false
-    }, 3000)
-}
+const { copy: copyToClipboard, copied } = useClipboard({ copiedDuring: 3000 })
 
 const exportingLogs = ref(false)
 
@@ -366,7 +363,7 @@ async function exportLogs() {
                         <h3>{{ formatMessage(messages.networkIssues) }}</h3>
                         <p>
                             {{ formatMessage(messages.networkDescription) }}
-                            <a :href="WispBrandConfig.supportUrl">
+                            <a :href="AxolotlBrandConfig.supportUrl">
                                 {{ formatMessage(messages.supportArticle) }}
                             </a>
                         </p>
@@ -375,7 +372,7 @@ async function exportLogs() {
                         <h3>{{ formatMessage(messages.networkIssues) }}</h3>
                         <p>
                             {{ formatMessage(messages.hostsDescription) }}
-                            <a :href="WispBrandConfig.supportUrl">
+                            <a :href="AxolotlBrandConfig.supportUrl">
                                 {{ formatMessage(messages.supportArticle) }}
                             </a>
                         </p>

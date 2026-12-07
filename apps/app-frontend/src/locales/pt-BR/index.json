@@ -66,7 +66,7 @@
     "message": "Renderização avançada"
   },
   "app.appearance-settings.color-theme.description": {
-    "message": "Escolha seu tema de cores preferido para o WispLauncher."
+    "message": "Escolha seu tema de cores preferido para o Axolotl Launcher."
   },
   "app.appearance-settings.color-theme.title": {
     "message": "Tema de cores"
@@ -169,9 +169,6 @@
   },
   "app.browse.server-instance-content-warning": {
     "message": "Adicionar conteúdo talvez quebre a compatibilidade ao entrar no servidor. Qualquer conteúdo adicionado será perdido ao atualizar o conteúdo da instância do servidor."
-  },
-  "app.browse.server.installing": {
-    "message": "Instalando"
   },
   "app.content-install.no-compatible-versions": {
     "message": "Nenhuma versão disponível corresponde a {compatibilityLabel}. Selecione uma versão para instalar mesmo assim. As dependências não serão instaladas automaticamente."
@@ -486,10 +483,10 @@
     "message": "Iniciar sessão"
   },
   "app.skins.sign-in.description": {
-    "message": "Inicie sessão na sua conta do Minecraft para usar os recursos de gerenciamento de skins no WispLauncher."
+    "message": "Inicie sessão na sua conta do Minecraft para usar os recursos de gerenciamento de skins no Axolotl Launcher."
   },
-  "app.skins.sign-in.wisp-alt": {
-    "message": "WispLauncher"
+  "app.skins.sign-in.axolotl-alt": {
+    "message": "Axolotl Launcher"
   },
   "app.skins.sign-in.title": {
     "message": "Por favor, inicie sessão"
@@ -498,10 +495,10 @@
     "message": "Seletor de skins"
   },
   "app.update-popup.body.download-complete": {
-    "message": "O WispLauncher v{version} já foi instalado. Recarregue para atualizar agora ou ela será feita automaticamente ao fechar o WispLauncher."
+    "message": "O Axolotl Launcher v{version} já foi instalado. Recarregue para atualizar agora ou ela será feita automaticamente ao fechar o Axolotl Launcher."
   },
   "app.update-popup.body.metered": {
-    "message": "O WispLauncher v{version} já está disponível! Já que sua rede é limitada, não a instalamos automaticamente."
+    "message": "O Axolotl Launcher v{version} já está disponível! Já que sua rede é limitada, não a instalamos automaticamente."
   },
   "app.update-popup.changelog": {
     "message": "Mudanças"
@@ -541,69 +538,6 @@
   },
   "app.world.world-item.players-online": {
     "message": "{count} ativo(s)"
-  },
-  "friends.action.add-friend": {
-    "message": "Adicionar amigo"
-  },
-  "friends.action.view-friend-requests": {
-    "message": "{count} {count, plural, one {pedido} other {pedidos}} de amizade"
-  },
-  "friends.add-friend.submit": {
-    "message": "Enviar pedido de amizade"
-  },
-  "friends.add-friend.title": {
-    "message": "Adicionar um amigo"
-  },
-  "friends.add-friend.username.description": {
-    "message": "Pode diferir do nome de usuário do Minecraft!"
-  },
-  "friends.add-friend.username.placeholder": {
-    "message": "Insira o nome de usuário..."
-  },
-  "friends.add-friend.username.title": {
-    "message": "Qual o nome de usuário do seu amigo no Modrinth?"
-  },
-  "friends.add-friends-to-share": {
-    "message": "<link>Adicione amigos</link> para ver o que eles estão jogando!"
-  },
-  "friends.friend.cancel-request": {
-    "message": "Cancelar pedido"
-  },
-  "friends.friend.remove-friend": {
-    "message": "Remover amigo"
-  },
-  "friends.friend.request-sent": {
-    "message": "Pedido de amizade enviado"
-  },
-  "friends.friend.view-profile": {
-    "message": "Ver perfil"
-  },
-  "friends.heading": {
-    "message": "Amigos"
-  },
-  "friends.heading.active": {
-    "message": "Ativo"
-  },
-  "friends.heading.offline": {
-    "message": "Offline"
-  },
-  "friends.heading.online": {
-    "message": "Online"
-  },
-  "friends.heading.pending": {
-    "message": "Pendente"
-  },
-  "friends.no-friends-match": {
-    "message": "Nenhum amigo corresponde a \"{query}\""
-  },
-  "friends.search-friends-placeholder": {
-    "message": "Buscar amigos..."
-  },
-  "friends.section.heading": {
-    "message": "{title} - {count}"
-  },
-  "friends.sign-in-to-add-friends": {
-    "message": "<link>Inicie uma sessão com o Modrinth</link> para adicionar amigos e ver o que eles estão jogando!"
   },
   "instance.add-server.add-and-play": {
     "message": "Adicionar e jogar"

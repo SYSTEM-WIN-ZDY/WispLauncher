@@ -1,4 +1,9 @@
-import { Channel, invoke } from '@tauri-apps/api/core'
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
+import { Channel } from '@tauri-apps/api/core'
+
+import { invoke } from '@/helpers/invoke'
 
 export type StorageNodeType =
     | 'instances'
@@ -125,23 +130,49 @@ export interface CacheCleanupResult {
 
 export type StorageScanEvent =
     | { kind: 'cached'; tree: StorageTree }
-    | { kind: 'progress'; completed: number; total: number; category: StorageNodeType }
+    | {
+          kind: 'progress'
+          completed: number
+          total: number
+          category: StorageNodeType
+          visited: number
+      }
 
 export function scanStorage(
     force: boolean,
+    requestId: string,
     progress?: (event: StorageScanEvent) => void,
-): Promise<StorageTree> {
+): Promise<StorageTree | null> {
     const onProgress = new Channel<StorageScanEvent>()
     onProgress.onmessage = progress ?? (() => {})
-    return invoke('plugin:storage|storage_scan', { force, onProgress })
+    return invoke('plugin:storage|storage_scan', { force, requestId, onProgress })
 }
 
-export function analyzeMeta(): Promise<MetaAnalysis> {
-    return invoke('plugin:storage|storage_meta_analyze')
+export function cancelStorageScan(requestId: string): Promise<void> {
+    return invoke('plugin:storage|storage_scan_cancel', { requestId })
+}
+
+export function analyzeMeta(
+    requestId: string,
+    progress: (visited: number) => void,
+): Promise<MetaAnalysis | null> {
+    const onProgress = new Channel<number>()
+    onProgress.onmessage = progress
+    return invoke('plugin:storage|storage_meta_analyze', { requestId, onProgress })
 }
 
 export function cleanMeta(id: string, groups: string[]): Promise<MetaCleanupResult> {
     return invoke('plugin:storage|storage_meta_clean', { id, groups })
+}
+
+export interface RecoveryHistoryReport {
+    unavailable: number
+    dismissible: string[]
+    dismissed: number
+}
+
+export function reviewRecoveryHistory(approved: string[] = []): Promise<RecoveryHistoryReport> {
+    return invoke('plugin:storage|storage_recovery_history', { approved })
 }
 
 export function openStoragePaths(paths: StoragePath[]): Promise<StorageOpenResult> {

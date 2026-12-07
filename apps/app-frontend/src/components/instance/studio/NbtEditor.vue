@@ -1,7 +1,12 @@
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup lang="ts">
 import { defineMessages, useVIntl } from '@modrinth/ui'
 import { NbtString, NbtTag } from 'deepslate/nbt'
 import { computed, ref, watch } from 'vue'
+
+import { errorText } from '@/helpers/error-text'
 
 import NbtTreeNode from './NbtTreeNode.vue'
 import StudioEditor from './StudioEditor.vue'
@@ -42,7 +47,7 @@ function parseContent(content: string) {
         root.value = parsed
         parseError.value = ''
     } catch (error) {
-        parseError.value = error instanceof Error ? error.message : String(error)
+        parseError.value = errorText(error)
     }
 }
 
@@ -170,7 +175,7 @@ function editValue(path: (string | number)[], value: string) {
         parseError.value = ''
         updateContent()
     } catch (error) {
-        parseError.value = error instanceof Error ? error.message : String(error)
+        parseError.value = errorText(error)
     }
 }
 
@@ -212,7 +217,7 @@ function addValue(path: (string | number)[], input: string) {
         parseError.value = ''
         updateContent()
     } catch (error) {
-        parseError.value = error instanceof Error ? error.message : String(error)
+        parseError.value = errorText(error)
     }
 }
 

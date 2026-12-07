@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import {
     BaseChatModel,
     type BaseChatModelCallOptions,
@@ -38,7 +41,7 @@ function serializeMessage(message: BaseMessage): ModelMessage {
 
 /** Keeps credentials and transport in Rust while preserving opaque provider state. */
 export class LogAgentModel extends BaseChatModel<ModelOptions> {
-    modelName = 'wisp-logagent:diagnostics'
+    modelName = 'axolotl-logagent:diagnostics'
     private gateway: AgentGateway
 
     constructor(gateway: AgentGateway) {
@@ -47,7 +50,7 @@ export class LogAgentModel extends BaseChatModel<ModelOptions> {
     }
 
     _llmType() {
-        return 'wisp-logagent'
+        return 'axolotl-logagent'
     }
 
     get callKeys() {
@@ -55,7 +58,11 @@ export class LogAgentModel extends BaseChatModel<ModelOptions> {
     }
 
     bindTools(tools: BindToolsInput[]) {
-        return this.withConfig({ tools: tools.map((tool) => convertToOpenAITool(tool)) })
+        return this.withConfig({
+            // `ToolDefinition` is an interface, so spread it into a plain object that
+            // satisfies the `Record<string, unknown>[]` call option.
+            tools: tools.map((tool) => ({ ...convertToOpenAITool(tool) })),
+        })
     }
 
     async _generate(

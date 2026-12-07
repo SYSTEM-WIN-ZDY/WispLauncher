@@ -1,3 +1,7 @@
+<!-- SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors -->
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 
@@ -127,7 +131,9 @@ function getBottomClearance() {
         return 0
     }
 
-    return 44
+    // Reserve the bar's full rendered height, including its padding, so floating
+    // controls clear it even when the centered toolbar reaches the right edge.
+    return barEl.value?.offsetHeight || 44
 }
 
 function updateFloatingActionBarState(isShown = shown.value) {
@@ -292,7 +298,7 @@ onUnmounted(() => {
 
 @media (any-hover: none) and (max-width: 640px) {
     .floating-action-bar.bottom-0 {
-        bottom: var(--size-mobile-navbar-height);
+        bottom: var(--size-mobile-navbar-height, 0px);
     }
 }
 </style>

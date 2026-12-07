@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import { existsSync, readdirSync, readFileSync, lstatSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -26,6 +29,7 @@ function walk(directory) {
         const relativePath = relative(root, path).replaceAll('\\', '/')
         if (relativePath === '.agents/tmp' || relativePath.startsWith('.agents/tmp/')) return []
         if (relativePath === '.agents/cache' || relativePath.startsWith('.agents/cache/')) return []
+        if (relativePath === '.agents/plans' || relativePath.startsWith('.agents/plans/')) return []
         if (entry.isSymbolicLink()) return [path]
         if (entry.isDirectory()) return walk(path)
         return [path]
@@ -46,6 +50,7 @@ const trackedGuidance = files.filter((file) => {
     return (
         path === 'AGENTS.md' ||
         /(^|\/)AGENTS\.md$/.test(path) ||
+        path === 'REVIEW.md' ||
         path === 'CONTRIBUTING.md' ||
         path.startsWith('.agents/') ||
         path.startsWith('standards/') ||

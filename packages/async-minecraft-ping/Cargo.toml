@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Jay Vana and async-minecraft-ping contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
 [package]
 name = "async-minecraft-ping"
 version = "0.8.0"
@@ -12,7 +15,7 @@ categories = ["api-bindings", "asynchronous"]
 
 [dependencies]
 async-trait = "0.1"
-hickory-resolver = { version = "0.24", optional = true }
+hickory-resolver = { workspace = true, optional = true }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "1.0"
@@ -23,7 +26,7 @@ features = ["io-util", "net", "time"]
 
 [dev-dependencies]
 anyhow = "1.0"
-structopt = "0.3"
+clap = { version = "4.5", features = ["derive"] }
 
 [dev-dependencies.tokio]
 version = "1.15"

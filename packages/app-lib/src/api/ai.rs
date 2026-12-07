@@ -1,46 +1,36 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 //! AI provider catalog, credentials, and text-generation adapters.
 
 pub mod chat;
-mod codex_exec;
-mod credentials;
-
-pub use codex_exec::{CodexExecResult, CodexUsage};
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hmac::{Hmac, Mac};
-use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use keyring::Entry;
 use reqwest::{Response, StatusCode};
+use ring::rand::SystemRandom;
+use ring::signature::{RSA_PKCS1_SHA256, RsaKeyPair};
+use rustls_pki_types::{PrivateKeyDer, pem::PemObject};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::Row;
 use url::Url;
 use uuid::Uuid;
 
-use crate::state::DirectoryInfo;
+use crate::state::documents;
+use crate::state::documents::ai::{AiDocument, ProviderConfig};
+use crate::util::oauth_credentials as credentials;
 use crate::{ErrorKind, State};
 
-const CATALOG_SOURCE: &str = "LobeHub 49204982cab98bfa2f2fb6831a34d5018a2af6be";
+const CATALOG_SOURCE: &str = "LobeHub 061f4d9fa334d5555b06bd7d95a0ce6078e9153c";
 const KEYRING_PREFIX: &str = "ai-provider";
-const OAUTH_CREDENTIAL: &str = "oauth";
 const API_KEY_CREDENTIAL: &str = "api-key";
-
-/// Read a stored credential for a provider. Exposed to the `codex_exec`
-/// module, which must not hand the value to the frontend itself.
-pub(crate) fn read_provider_credential(
-    provider_id: &str,
-    credential: &str,
-) -> crate::Result<Option<String>> {
-    read_credential(provider_id, credential)
-}
-
 const AWS_ACCESS_KEY_ID_CREDENTIAL: &str = "aws-access-key-id";
 const AWS_SECRET_ACCESS_KEY_CREDENTIAL: &str = "aws-secret-access-key";
 const AWS_SESSION_TOKEN_CREDENTIAL: &str = "aws-session-token";
@@ -51,7 +41,7 @@ const OAUTH_REFRESH_SKEW_SECONDS: u64 = 120;
 const OAUTH_DEFAULT_TOKEN_TTL_SECONDS: u64 = 60 * 60;
 
 static AI_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
-    reqwest::Client::builder()
+    crate::util::http::client_builder()
         .timeout(Duration::from_secs(45))
         .user_agent(crate::launcher_user_agent())
         .build()
@@ -59,7 +49,7 @@ static AI_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
 });
 
 static AI_TRANSLATION_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
-    reqwest::Client::builder()
+    crate::util::http::client_builder()
         .timeout(Duration::from_secs(90))
         .user_agent(crate::launcher_user_agent())
         .build()
@@ -73,7 +63,6 @@ static OAUTH_REFRESH_LOCK: LazyLock<tokio::sync::Mutex<()>> =
 static OAUTH_POLL_LOCK: LazyLock<tokio::sync::Mutex<()>> =
     LazyLock::new(|| tokio::sync::Mutex::new(()));
 static OAUTH_CREDENTIAL_LOCK: Mutex<()> = Mutex::new(());
-static FALLBACK_SECRET_LOCK: Mutex<()> = Mutex::new(());
 static VERTEX_ACCESS_TOKEN: LazyLock<Mutex<Option<CachedVertexAccessToken>>> =
     LazyLock::new(|| Mutex::new(None));
 
@@ -149,115 +138,46 @@ pub struct AiProviderDefinition {
     pub sponsored: bool,
 }
 
-/// A provider that can be either a bundled catalog entry or a user-created
-/// custom one (persisted in `ai_provider_configs` with a `custom:`-prefixed
-/// id). Custom providers always use `AiAuthType::ApiKey` and `show_model_fetcher = false`
-/// (model discovery is not exposed for arbitrary OpenAI-compatible endpoints);
-/// the UI lets the user type model ids explicitly.
-#[derive(Debug, Clone, Serialize)]
-pub struct AiProviderSpec {
-    pub id: String,
-    pub name: String,
-    pub protocol: AiProtocol,
-    pub auth_type: AiAuthType,
-    pub default_endpoint: String,
-    pub check_model: String,
-    pub show_model_fetcher: bool,
-    pub required_settings: Vec<String>,
-    #[serde(default)]
-    pub sponsored: bool,
-    /// True for user-created / imported providers; false for catalog entries.
-    #[serde(default)]
-    pub is_custom: bool,
-    /// Origin tool the provider was imported from (`codex`, `openclaw`, `gemini`, `ccswitch`).
-    #[serde(default)]
-    pub import_source: Option<String>,
-}
-
-impl AiProviderSpec {
-    fn from_catalog(definition: &'static AiProviderDefinition) -> Self {
-        Self {
-            id: definition.id.to_string(),
-            name: definition.name.to_string(),
-            protocol: definition.protocol,
-            auth_type: definition.auth_type,
-            default_endpoint: definition.default_endpoint.to_string(),
-            check_model: definition.check_model.to_string(),
-            show_model_fetcher: definition.show_model_fetcher,
-            required_settings: definition
-                .required_settings
-                .iter()
-                .map(|value| value.to_string())
-                .collect(),
-            sponsored: definition.sponsored,
-            is_custom: false,
-            import_source: None,
-        }
-    }
-
-    fn from_custom(
-        provider_id: &str,
-        name: &str,
-        protocol: AiProtocol,
-        endpoint: &str,
-        import_source: Option<&str>,
-    ) -> Self {
-        Self {
-            id: provider_id.to_string(),
-            name: name.to_string(),
-            protocol,
-            auth_type: AiAuthType::ApiKey,
-            default_endpoint: endpoint.to_string(),
-            check_model: String::new(),
-            show_model_fetcher: false,
-            required_settings: Vec::new(),
-            sponsored: false,
-            is_custom: true,
-            import_source: import_source.map(str::to_string),
-        }
-    }
-}
-
 macro_rules! provider {
-	($id:literal, $name:literal, $protocol:ident, $endpoint:literal, $model:literal, $fetch:literal) => {
-		AiProviderDefinition {
-			id: $id,
-			name: $name,
-			protocol: AiProtocol::$protocol,
-			auth_type: AiAuthType::ApiKey,
-			default_endpoint: $endpoint,
-			check_model: $model,
-			show_model_fetcher: $fetch,
-			required_settings: &[],
-			sponsored: false,
-		}
-	};
-	($id:literal, $name:literal, $protocol:ident, $endpoint:literal, $model:literal, $fetch:literal, $auth:ident) => {
-		AiProviderDefinition {
-			id: $id,
-			name: $name,
-			protocol: AiProtocol::$protocol,
-			auth_type: AiAuthType::$auth,
-			default_endpoint: $endpoint,
-			check_model: $model,
-			show_model_fetcher: $fetch,
-			required_settings: &[],
-			sponsored: false,
-		}
-	};
-	($id:literal, $name:literal, $protocol:ident, $endpoint:literal, $model:literal, $fetch:literal, [$($setting:literal),*]) => {
-		AiProviderDefinition {
-			id: $id,
-			name: $name,
-			protocol: AiProtocol::$protocol,
-			auth_type: AiAuthType::ApiKey,
-			default_endpoint: $endpoint,
-			check_model: $model,
-			show_model_fetcher: $fetch,
-			required_settings: &[$($setting),*],
-			sponsored: false,
-		}
-	};
+    ($id:literal, $name:literal, $protocol:ident, $endpoint:literal, $model:literal, $fetch:literal) => {
+        AiProviderDefinition {
+            id: $id,
+            name: $name,
+            protocol: AiProtocol::$protocol,
+            auth_type: AiAuthType::ApiKey,
+            default_endpoint: $endpoint,
+            check_model: $model,
+            show_model_fetcher: $fetch,
+            required_settings: &[],
+            sponsored: false,
+        }
+    };
+    ($id:literal, $name:literal, $protocol:ident, $endpoint:literal, $model:literal, $fetch:literal, $auth:ident) => {
+        AiProviderDefinition {
+            id: $id,
+            name: $name,
+            protocol: AiProtocol::$protocol,
+            auth_type: AiAuthType::$auth,
+            default_endpoint: $endpoint,
+            check_model: $model,
+            show_model_fetcher: $fetch,
+            required_settings: &[],
+            sponsored: false,
+        }
+    };
+    ($id:literal, $name:literal, $protocol:ident, $endpoint:literal, $model:literal, $fetch:literal, [$($setting:literal),*]) => {
+        AiProviderDefinition {
+            id: $id,
+            name: $name,
+            protocol: AiProtocol::$protocol,
+            auth_type: AiAuthType::ApiKey,
+            default_endpoint: $endpoint,
+            check_model: $model,
+            show_model_fetcher: $fetch,
+            required_settings: &[$($setting),*],
+            sponsored: false,
+        }
+    };
 }
 
 // Text-capable providers from LobeHub's model bank. Image-only providers and
@@ -285,22 +205,6 @@ const PROVIDERS: &[AiProviderDefinition] = &[
         Openai,
         "https://api.360.cn/v1",
         "360gpt-turbo",
-        true
-    ),
-    provider!(
-        "agens",
-        "Agnes AI",
-        Openai,
-        "https://apihub.agnes-ai.com/v1",
-        "agnes-2.5-flash",
-        true
-    ),
-    provider!(
-        "agens-cn",
-        "Agnes AI 中国",
-        Openai,
-        "https://api.agnes-ai.cn/v1",
-        "agnes-2.5-flash",
         true
     ),
     provider!(
@@ -396,13 +300,22 @@ const PROVIDERS: &[AiProviderDefinition] = &[
         true,
         ["account_id"]
     ),
-    // Sponsored listing; kept out of LobeHub syncs by
-    // scripts/axolotl/sync-lobehub-models.mjs. See SPONSORED_PROVIDERS.
+    // Sponsored listing; scripts/axolotl/sync-lobehub-models.mjs syncs its
+    // models from CodeFlow's public pricing API instead of LobeHub. See
+    // SPONSORED_PROVIDERS.
     provider!(
         "codeflow",
         "CodeFlow",
         Openai,
         "https://codeflow.sh/v1",
+        "gpt-6.1-sol",
+        true
+    ),
+    provider!(
+        "fastai",
+        "FastAI",
+        Openai,
+        "https://api.fastaitoken.com/v1",
         "gpt-6.1-sol",
         true
     ),
@@ -923,7 +836,7 @@ const PROVIDERS: &[AiProviderDefinition] = &[
 /// Sponsored provider ids. These listings are part of paid partnerships and
 /// must survive LobeHub model syncing; scripts/axolotl/sync-lobehub-models.mjs
 /// refuses to rewrite ai.rs when any of them is missing.
-const SPONSORED_PROVIDERS: &[&str] = &["codeflow"];
+const SPONSORED_PROVIDERS: &[&str] = &["codeflow", "fastai"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AiSettings {
@@ -969,14 +882,6 @@ pub struct AiProviderConfig {
     pub configured_credentials: Vec<String>,
     pub oauth_connected: bool,
     pub models: Vec<AiProviderModel>,
-    /// True when this provider was created by the user or imported from a
-    /// local agent tool; false for bundled catalog entries.
-    #[serde(default)]
-    pub is_custom: bool,
-    /// Origin tool (`codex`, `openclaw`, `gemini`, `ccswitch`) when the
-    /// provider was imported; `None` otherwise.
-    #[serde(default)]
-    pub import_source: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -994,49 +899,6 @@ pub struct AiProviderConfigUpdate {
     pub endpoint: String,
     #[serde(default)]
     pub settings: HashMap<String, String>,
-}
-
-/// Request to create a brand-new custom provider. The backend assigns a
-/// `provider_id` of the form `custom:{uuid}` and persists it in
-/// `ai_provider_configs` alongside any models the caller supplies.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AiCustomProviderCreate {
-    /// Human-readable name. Required.
-    pub name: String,
-    /// Protocol to use. Required (e.g. `openai` for any OpenAI-compatible endpoint).
-    pub protocol: String,
-    /// Endpoint URL. Required for `openai`/`anthropic`; ignored for local providers.
-    pub endpoint: String,
-    /// Optional API key; will be stored in the credential store (or the
-    /// keyring fallback file when the OS keyring is unavailable).
-    #[serde(default)]
-    pub api_key: Option<String>,
-    /// Optional initial model list. Each entry is persisted with
-    /// `source = 'custom'` so it is preserved on later loads.
-    #[serde(default)]
-    pub models: Vec<AiCustomModelSeed>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AiCustomModelSeed {
-    pub model_id: String,
-    #[serde(default)]
-    pub display_name: Option<String>,
-}
-
-/// Result of creating a custom provider; the caller should remember
-/// `provider_id` so subsequent `ai_update_provider` / `ai_update_model` /
-/// `ai_set_api_key` calls can target it.
-#[derive(Debug, Clone, Serialize)]
-pub struct AiCustomProviderCreated {
-    pub provider_id: String,
-    pub name: String,
-    pub protocol: AiProtocol,
-    pub endpoint: String,
-    /// The API key you just stored (or `None` when no key was supplied).
-    pub has_api_key: bool,
-    /// Models persisted with this provider, in the order you supplied them.
-    pub models: Vec<AiProviderModel>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1342,6 +1204,48 @@ fn vertex_jwt_claims(
     }
 }
 
+fn vertex_jwt_assertion(
+    account: &VertexServiceAccount,
+    issued_at: u64,
+) -> crate::Result<String> {
+    let invalid_key =
+        || input_error("Vertex AI private key is invalid".to_string());
+    let private_key =
+        PrivateKeyDer::from_pem_slice(account.private_key.as_bytes())
+            .map_err(|_| invalid_key())?;
+    let key_pair = match private_key {
+        PrivateKeyDer::Pkcs1(key) => {
+            RsaKeyPair::from_der(key.secret_pkcs1_der())
+        }
+        PrivateKeyDer::Pkcs8(key) => {
+            RsaKeyPair::from_pkcs8(key.secret_pkcs8_der())
+        }
+        _ => return Err(invalid_key()),
+    }
+    .map_err(|_| invalid_key())?;
+    let message = format!(
+        "{}.{}",
+        URL_SAFE_NO_PAD.encode(br#"{"typ":"JWT","alg":"RS256"}"#),
+        URL_SAFE_NO_PAD.encode(serde_json::to_vec(&vertex_jwt_claims(
+            account, issued_at,
+        ))?),
+    );
+    let mut signature = vec![0; key_pair.public().modulus_len()];
+    key_pair
+        .sign(
+            &RSA_PKCS1_SHA256,
+            &SystemRandom::new(),
+            message.as_bytes(),
+            &mut signature,
+        )
+        .map_err(|error| {
+            ErrorKind::OtherError(format!(
+                "Could not sign the Vertex AI access token request: {error}"
+            ))
+        })?;
+    Ok(format!("{message}.{}", URL_SAFE_NO_PAD.encode(signature)))
+}
+
 #[derive(Debug, Clone, Copy)]
 struct OAuthDefinition {
     client_id: &'static str,
@@ -1390,7 +1294,7 @@ fn input_error(message: String) -> crate::Error {
     ErrorKind::InputError(message).into()
 }
 
-fn resolve_provider_definition(
+fn provider_definition(
     provider_id: &str,
 ) -> crate::Result<&'static AiProviderDefinition> {
     PROVIDERS
@@ -1399,44 +1303,6 @@ fn resolve_provider_definition(
         .ok_or_else(|| {
             input_error(format!("Unknown AI provider: {provider_id}"))
         })
-}
-
-/// Resolve a provider that may be either a bundled catalog entry or a
-/// user-created custom provider (`custom:{uuid}` ids persisted in
-/// `ai_provider_configs`). Catalog entries are returned by reference;
-/// custom providers are synthesised from the stored row.
-async fn resolve_provider(provider_id: &str) -> crate::Result<AiProviderSpec> {
-    if let Some(definition) = PROVIDERS.iter().find(|p| p.id == provider_id) {
-        return Ok(AiProviderSpec::from_catalog(definition));
-    }
-    if !provider_id.starts_with("custom:") {
-        return Err(input_error(format!("Unknown AI provider: {provider_id}")));
-    }
-    let state = State::get().await?;
-    let row = sqlx::query(
-        "SELECT custom_name, protocol, endpoint FROM ai_provider_configs WHERE provider_id = ?",
-    )
-    .bind(provider_id)
-    .fetch_optional(&state.pool)
-    .await?;
-    let Some(row) = row else {
-        return Err(input_error(format!(
-            "Custom AI provider was not found: {provider_id}"
-        )));
-    };
-    let protocol_str = row.get::<String, _>("protocol");
-    let protocol = AiProtocol::from_str(&protocol_str)?;
-    let endpoint: String = row.get("endpoint");
-    Ok(AiProviderSpec::from_custom(
-        provider_id,
-        row.get::<Option<String>, _>("custom_name")
-            .as_deref()
-            .filter(|name| !name.trim().is_empty())
-            .unwrap_or("Custom provider"),
-        protocol,
-        &endpoint,
-        None,
-    ))
 }
 
 fn normalize_endpoint(endpoint: &str, fallback: &str) -> crate::Result<String> {
@@ -1520,7 +1386,7 @@ fn credential_entry(
     provider_id: &str,
     credential: &str,
 ) -> crate::Result<Entry> {
-    validate_provider_id(provider_id)?;
+    provider_definition(provider_id)?;
     // Same name the data directory uses, so a build with its own directory
     // (AXOLOTL_DATA_DIR_SUFFIX) also keeps its own credentials. A release
     // resolves to the plain identifier and is unaffected.
@@ -1537,10 +1403,6 @@ fn credential_entry(
 }
 
 fn credential_names(provider_id: &str) -> &'static [&'static str] {
-    // Custom providers always store a single API key credential.
-    if provider_id.starts_with("custom:") {
-        return &[API_KEY_CREDENTIAL];
-    }
     match provider_id {
         "bedrock" => &[
             API_KEY_CREDENTIAL,
@@ -1557,17 +1419,7 @@ fn validate_credential_name(
     provider_id: &str,
     credential: &str,
 ) -> crate::Result<()> {
-    // Custom providers always use ApiKey auth; only block OAuth flows that
-    // cannot store an API key.
-    if provider_id.starts_with("custom:") {
-        if credential != API_KEY_CREDENTIAL {
-            return Err(input_error(format!(
-                "Unsupported credential for custom provider {provider_id}"
-            )));
-        }
-        return Ok(());
-    }
-    let definition = resolve_provider_definition(provider_id)?;
+    let definition = provider_definition(provider_id)?;
     if definition.auth_type == AiAuthType::OAuthDeviceFlow {
         return Err(input_error(
             "This provider uses OAuth authorization instead of stored credentials"
@@ -1577,19 +1429,9 @@ fn validate_credential_name(
     if !credential_names(provider_id).contains(&credential) {
         return Err(input_error(format!(
             "Unsupported credential for {}",
-            &definition.name
+            definition.name
         )));
     }
-    Ok(())
-}
-
-/// Synchronous check: the provider id is either a catalog entry or a
-/// `custom:`-prefixed id. Used in code paths that cannot `await`.
-fn validate_provider_id(provider_id: &str) -> crate::Result<()> {
-    if provider_id.starts_with("custom:") {
-        return Ok(());
-    }
-    resolve_provider_definition(provider_id)?;
     Ok(())
 }
 
@@ -1599,6 +1441,20 @@ fn read_credential(
 ) -> crate::Result<Option<String>> {
     Ok(read_stored_credential(provider_id, credential)?
         .filter(|value| !value.trim().is_empty()))
+}
+
+fn read_stored_credential(
+    provider_id: &str,
+    credential: &str,
+) -> crate::Result<Option<String>> {
+    match credential_entry(provider_id, credential)?.get_password() {
+        Ok(value) => Ok(Some(value)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(error) => Err(ErrorKind::OtherError(format!(
+            "Could not read the system credential store: {error}"
+        ))
+        .into()),
+    }
 }
 
 fn write_credential(
@@ -1613,182 +1469,27 @@ fn write_credential(
     )
 }
 
-const FALLBACK_SECRET_FILE: &str = "ai-secrets.json";
-
-/// Whether the OS credential store has a usable backend right now. On Linux
-/// this is false when no secret-service provider (e.g. gnome-keyring/KWallet)
-/// is available; the app then falls back to a local file so AI providers can
-/// still be configured.
-fn os_keyring_available() -> bool {
-    Entry::new(
-        &crate::brand::app_data_dir_identifier(crate::brand::BUNDLE_IDENTIFIER),
-        "availability-probe",
-    )
-    .is_ok()
-}
-
-fn fallback_secrets_path() -> crate::Result<PathBuf> {
-    DirectoryInfo::global_handle_if_ready()
-        .map(|directories| directories.settings_dir.join(FALLBACK_SECRET_FILE))
-        .ok_or_else(|| {
-            ErrorKind::OtherError(
-                "Launcher state is not ready for AI credential storage"
-                    .to_string(),
-            )
-            .as_error()
-        })
-}
-
-fn credential_key(provider_id: &str, credential: &str) -> String {
-    format!("{provider_id}:{credential}")
-}
-
-fn read_fallback_secret(
-    provider_id: &str,
-    credential: &str,
-) -> crate::Result<Option<String>> {
-    let _guard = FALLBACK_SECRET_LOCK.lock().map_err(|_| {
-        ErrorKind::OtherError("AI credential store lock poisoned".to_string())
-            .as_error()
-    })?;
-    let path = fallback_secrets_path()?;
-    if !path.exists() {
-        return Ok(None);
-    }
-    let text = std::fs::read_to_string(&path).map_err(|error| {
-        ErrorKind::FSError(format!(
-            "Could not read the AI credential fallback store: {error}"
-        ))
-        .as_error()
-    })?;
-    let secrets: HashMap<String, String> =
-        serde_json::from_str(&text).unwrap_or_default();
-    Ok(secrets
-        .get(&credential_key(provider_id, credential))
-        .cloned()
-        .filter(|value| !value.trim().is_empty()))
-}
-
-fn write_fallback_secret(
-    provider_id: &str,
-    credential: &str,
-    value: Option<&str>,
-) -> crate::Result<()> {
-    let _guard = FALLBACK_SECRET_LOCK.lock().map_err(|_| {
-        ErrorKind::OtherError("AI credential store lock poisoned".to_string())
-            .as_error()
-    })?;
-    let path = fallback_secrets_path()?;
-    let mut secrets: HashMap<String, String> = if path.exists() {
-        std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
-    } else {
-        HashMap::new()
-    };
-    let key = credential_key(provider_id, credential);
-    if let Some(value) = value.map(str::trim).filter(|value| !value.is_empty())
-    {
-        secrets.insert(key, value.to_string());
-    } else {
-        secrets.remove(&key);
-    }
-    if let Some(directory) = path.parent() {
-        std::fs::create_dir_all(directory).map_err(|error| {
-            ErrorKind::FSError(format!(
-                "Could not create the AI credential directory: {error}"
-            ))
-            .as_error()
-        })?;
-    }
-    let temporary = path.with_extension("json.tmp");
-    let bytes = serde_json::to_vec_pretty(&secrets).map_err(|error| {
-        ErrorKind::OtherError(format!(
-            "Could not serialize AI credentials: {error}"
-        ))
-        .as_error()
-    })?;
-    std::fs::write(&temporary, &bytes).map_err(|error| {
-        ErrorKind::FSError(format!(
-            "Could not write the AI credential fallback store: {error}"
-        ))
-        .as_error()
-    })?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(
-            &temporary,
-            std::fs::Permissions::from_mode(0o600),
-        );
-    }
-    std::fs::rename(&temporary, &path).map_err(|error| {
-        ErrorKind::FSError(format!(
-            "Could not commit the AI credential fallback store: {error}"
-        ))
-        .as_error()
-    })
-}
-
-fn read_stored_credential(
-    provider_id: &str,
-    credential: &str,
-) -> crate::Result<Option<String>> {
-    if !os_keyring_available() {
-        return read_fallback_secret(provider_id, credential);
-    }
-    // The keyring is authoritative; the fallback file is only consulted when
-    // no entry exists so a value written while the keyring was unavailable
-    // (for example after the user later starts GNOME Keyring) is not lost.
-    let keyring_value =
-        match credential_entry(provider_id, credential)?.get_password() {
-            Ok(value) if !value.trim().is_empty() => Some(value),
-            Ok(_) => None,
-            Err(keyring::Error::NoEntry) => None,
-            Err(error) => {
-                return Err(ErrorKind::OtherError(format!(
-                    "Could not read the system credential store: {error}"
-                ))
-                .into());
-            }
-        };
-    match keyring_value {
-        Some(value) => Ok(Some(value)),
-        None => read_fallback_secret(provider_id, credential),
-    }
-}
-
 fn write_stored_credential(
     provider_id: &str,
     credential: &str,
     value: Option<&str>,
 ) -> crate::Result<()> {
-    let trimmed = value.map(str::trim).filter(|value| !value.is_empty());
-    if !os_keyring_available() {
-        return write_fallback_secret(provider_id, credential, trimmed);
-    }
     let entry = credential_entry(provider_id, credential)?;
-    match trimmed {
+    match value {
         Some(value) => entry.set_password(value).map_err(|error| {
             ErrorKind::OtherError(format!(
                 "Could not write the system credential store: {error}"
             ))
             .as_error()
-        })?,
+        }),
         None => match entry.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => {}
-            Err(error) => {
-                return Err(ErrorKind::OtherError(format!(
-                    "Could not update the system credential store: {error}"
-                ))
-                .into());
-            }
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(error) => Err(ErrorKind::OtherError(format!(
+                "Could not update the system credential store: {error}"
+            ))
+            .into()),
         },
     }
-    // Mirror into the fallback so later reads stay consistent regardless of
-    // keyring availability.
-    write_fallback_secret(provider_id, credential, trimmed)
 }
 
 fn read_oauth_credentials(
@@ -1803,10 +1504,10 @@ fn read_oauth_credentials(
         .map(|value| {
             serde_json::from_str(&value).map_err(|_| {
                 ErrorKind::OtherError(
-					"Stored AI OAuth credentials are invalid; reconnect the provider"
-						.to_string(),
-				)
-				.as_error()
+                    "Stored AI OAuth credentials are invalid; reconnect the provider"
+                        .to_string(),
+                )
+                .as_error()
             })
         })
         .transpose()
@@ -1858,47 +1559,60 @@ pub fn catalog() -> Vec<AiProviderDefinition> {
 
 async fn discard_legacy_openai_secret() -> crate::Result<()> {
     let state = State::get().await?;
-    let cleanup = sqlx::query_scalar::<_, i64>(
-        "SELECT legacy_openai_credential_cleanup FROM ai_settings WHERE id = 0",
-    )
-    .fetch_one(&state.pool)
-    .await?
-        != 0;
-    if !cleanup {
+    let documents = documents::Documents::new(&state);
+    if !documents::ai::read(&documents)
+        .await?
+        .legacy_openai_credential_cleanup
+    {
         return Ok(());
     }
     write_credential("openai", API_KEY_CREDENTIAL, None)?;
-    sqlx::query(
-        "UPDATE ai_settings SET legacy_openai_credential_cleanup = FALSE WHERE id = 0",
-    )
-    .execute(&state.pool)
-    .await?;
-    Ok(())
+    documents::ai::set_legacy_openai_credential_cleanup(&documents, false).await
+}
+
+async fn read_ai_document(state: &State) -> crate::Result<AiDocument> {
+    documents::ai::read(&documents::Documents::new(state)).await
 }
 
 async fn load_provider_models(
     provider_id: &str,
 ) -> crate::Result<Vec<AiProviderModel>> {
     let state = State::get().await?;
-    let rows = sqlx::query(
-		"SELECT model_id, display_name, enabled, source FROM ai_provider_models WHERE provider_id = ? ORDER BY display_name, model_id",
-	)
-	.bind(provider_id)
-	.fetch_all(&state.pool)
-	.await?;
-    let mut stored = rows
-        .into_iter()
-        .map(|row| {
-            let model = AiProviderModel {
-                id: row.get("model_id"),
-                name: row.get::<String, _>("display_name"),
-                enabled: row.get::<i64, _>("enabled") != 0,
-                source: row.get("source"),
-            };
-            (model.id.clone(), model)
+    let document = read_ai_document(&state).await?;
+    Ok(models_from_document(&document, provider_id))
+}
+
+fn models_from_document(
+    document: &AiDocument,
+    provider_id: &str,
+) -> Vec<AiProviderModel> {
+    let stored = document
+        .models
+        .iter()
+        .filter(|model| model.provider_id == provider_id)
+        .map(|model| AiProviderModel {
+            id: model.model_id.clone(),
+            name: model.display_name.clone(),
+            enabled: model.enabled,
+            source: model.source.clone(),
         })
+        .collect();
+    merge_provider_models(builtin_models(provider_id), stored)
+}
+
+/// Overlays saved rows on the bundled models. A `builtin` row only records a
+/// toggle or rename of a bundled model, so once a catalog sync drops that model
+/// the row is ignored rather than resurfacing a model the provider may no
+/// longer serve. Custom and fetched rows are the user's own and are kept.
+fn merge_provider_models(
+    bundled: &[BuiltinModel],
+    stored: Vec<AiProviderModel>,
+) -> Vec<AiProviderModel> {
+    let mut stored = stored
+        .into_iter()
+        .map(|model| (model.id.clone(), model))
         .collect::<HashMap<_, _>>();
-    let mut models = builtin_models(provider_id)
+    let mut models = bundled
         .iter()
         .map(|builtin| {
             let saved = stored.remove(&builtin.id);
@@ -1916,14 +1630,17 @@ async fn load_provider_models(
             }
         })
         .collect::<Vec<_>>();
-    let mut additional = stored.into_values().collect::<Vec<_>>();
+    let mut additional = stored
+        .into_values()
+        .filter(|model| model.source != "builtin")
+        .collect::<Vec<_>>();
     additional.sort_by(|left, right| {
         left.name
             .cmp(&right.name)
             .then_with(|| left.id.cmp(&right.id))
     });
     models.extend(additional);
-    Ok(models)
+    models
 }
 
 fn builtin_models(provider_id: &str) -> &[BuiltinModel] {
@@ -1934,159 +1651,125 @@ fn builtin_models(provider_id: &str) -> &[BuiltinModel] {
         .unwrap_or_default()
 }
 
-async fn load_provider_config(
-    spec: &AiProviderSpec,
+fn load_provider_config(
+    document: &AiDocument,
+    definition: &AiProviderDefinition,
 ) -> crate::Result<AiProviderConfig> {
-    let state = State::get().await?;
-    let row = sqlx::query(
-        "SELECT custom_name, protocol, enabled, endpoint, settings FROM ai_provider_configs WHERE provider_id = ?",
-    )
-    .bind(&spec.id)
-    .fetch_optional(&state.pool)
-    .await?;
-    let (custom_name, protocol, enabled, endpoint, settings) = match row {
-        Some(row) => {
-            let settings = serde_json::from_str::<HashMap<String, String>>(
-                &row.get::<String, _>("settings"),
-            )
-            .unwrap_or_default();
-            (
-                row.get("custom_name"),
-                AiProtocol::from_str(&row.get::<String, _>("protocol"))?,
-                row.get::<i64, _>("enabled") != 0,
-                normalize_endpoint(
-                    &row.get::<String, _>("endpoint"),
-                    &spec.default_endpoint,
-                )?,
-                settings,
-            )
-        }
+    let (custom_name, protocol, enabled, endpoint, settings) = match document
+        .providers
+        .get(definition.id)
+    {
+        Some(config) => (
+            config.custom_name.clone(),
+            AiProtocol::from_str(&config.protocol)?,
+            config.enabled,
+            normalize_endpoint(&config.endpoint, definition.default_endpoint)?,
+            config
+                .settings
+                .iter()
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect(),
+        ),
         None => (
             None,
-            spec.protocol,
+            definition.protocol,
             false,
-            spec.default_endpoint.clone(),
+            definition.default_endpoint.to_string(),
             HashMap::new(),
         ),
     };
-    let mut models = load_provider_models(&spec.id).await?;
-    if models.is_empty() && !spec.check_model.is_empty() {
+    let mut models = models_from_document(document, definition.id);
+    if models.is_empty() && !definition.check_model.is_empty() {
         models.push(AiProviderModel {
-            id: spec.check_model.clone(),
-            name: spec.check_model.clone(),
+            id: definition.check_model.to_string(),
+            name: definition.check_model.to_string(),
             enabled: true,
             source: "builtin".to_string(),
         });
     }
     let mut configured_credentials = Vec::new();
-    for credential in credential_names(&spec.id) {
-        if read_credential(&spec.id, credential)?.is_some() {
-            configured_credentials.push(credential.to_string());
+    for credential in credential_names(definition.id) {
+        if read_credential(definition.id, credential)?.is_some() {
+            configured_credentials.push((*credential).to_string());
         }
     }
     Ok(AiProviderConfig {
-        provider_id: spec.id.clone(),
+        provider_id: definition.id.to_string(),
         custom_name,
         protocol,
         enabled,
         endpoint,
         settings,
-        has_api_key: read_credential(&spec.id, API_KEY_CREDENTIAL)?.is_some(),
+        has_api_key: read_credential(definition.id, API_KEY_CREDENTIAL)?
+            .is_some(),
         configured_credentials,
-        oauth_connected: read_oauth_credentials(&spec.id)?.is_some(),
+        oauth_connected: read_oauth_credentials(definition.id)?.is_some(),
         models,
-        is_custom: spec.is_custom,
-        import_source: spec.import_source.clone(),
     })
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn get_state() -> crate::Result<AiState> {
     discard_legacy_openai_secret().await?;
     let state = State::get().await?;
-    let enabled = sqlx::query_scalar::<_, i64>(
-        "SELECT enabled FROM ai_settings WHERE id = 0",
-    )
-    .fetch_one(&state.pool)
-    .await?
-        != 0;
+    let document = read_ai_document(&state).await?;
     let mut providers = Vec::with_capacity(PROVIDERS.len());
     for definition in PROVIDERS {
-        let spec = AiProviderSpec::from_catalog(definition);
-        providers.push(load_provider_config(&spec).await?);
-    }
-    // Merge user-created custom providers (provider_id LIKE 'custom:%').
-    let custom_rows = sqlx::query(
-        "SELECT provider_id, custom_name, protocol, endpoint FROM ai_provider_configs WHERE provider_id LIKE 'custom:%' ORDER BY custom_name, provider_id",
-    )
-    .fetch_all(&state.pool)
-    .await?;
-    for row in custom_rows {
-        let provider_id = row.get::<String, _>("provider_id");
-        let protocol = AiProtocol::from_str(&row.get::<String, _>("protocol"))?;
-        let spec = AiProviderSpec::from_custom(
-            &provider_id,
-            row.get::<Option<String>, _>("custom_name")
-                .as_deref()
-                .filter(|name| !name.trim().is_empty())
-                .unwrap_or("Custom provider"),
-            protocol,
-            &row.get::<String, _>("endpoint"),
-            None,
-        );
-        providers.push(load_provider_config(&spec).await?);
+        providers.push(load_provider_config(&document, definition)?);
     }
     Ok(AiState {
-        settings: AiSettings { enabled },
+        settings: AiSettings {
+            enabled: document.enabled,
+        },
         catalog_source: CATALOG_SOURCE,
         providers,
     })
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn update_settings(settings: AiSettings) -> crate::Result<()> {
     let state = State::get().await?;
-    sqlx::query("UPDATE ai_settings SET enabled = ? WHERE id = 0")
-        .bind(settings.enabled)
-        .execute(&state.pool)
-        .await?;
-    Ok(())
+    documents::ai::set_enabled(
+        &documents::Documents::new(&state),
+        settings.enabled,
+    )
+    .await
 }
 
-#[tracing::instrument(skip(update))]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn update_provider(
     update: AiProviderConfigUpdate,
 ) -> crate::Result<()> {
-    let spec = resolve_provider(&update.provider_id).await?;
+    let definition = provider_definition(&update.provider_id)?;
     let endpoint =
-        normalize_endpoint(&update.endpoint, &spec.default_endpoint)?;
+        normalize_endpoint(&update.endpoint, definition.default_endpoint)?;
     if update.enabled
         && endpoint.is_empty()
-        && spec.protocol != AiProtocol::Bedrock
-        && spec.id != "vertexai"
+        && definition.protocol != AiProtocol::Bedrock
+        && definition.id != "vertexai"
     {
         return Err(input_error(
             "Configure the provider endpoint before enabling it".to_string(),
         ));
     }
-    let settings = serde_json::to_string(&update.settings)
-        .map_err(|error| ErrorKind::OtherError(error.to_string()))?;
     let state = State::get().await?;
-    sqlx::query(
-		"INSERT INTO ai_provider_configs (provider_id, custom_name, protocol, enabled, endpoint, settings) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(provider_id) DO UPDATE SET custom_name = excluded.custom_name, protocol = excluded.protocol, enabled = excluded.enabled, endpoint = excluded.endpoint, settings = excluded.settings",
-	)
-	.bind(&spec.id)
-	.bind(update.custom_name.map(|value| value.trim().to_string()))
-	.bind(spec.protocol.as_str())
-	.bind(update.enabled)
-	.bind(endpoint)
-	.bind(settings)
-	.execute(&state.pool)
-	.await?;
-    Ok(())
+    documents::ai::upsert_provider(
+        &documents::Documents::new(&state),
+        definition.id.to_string(),
+        ProviderConfig {
+            custom_name: update
+                .custom_name
+                .map(|value| value.trim().to_string()),
+            protocol: definition.protocol.as_str().to_string(),
+            enabled: update.enabled,
+            endpoint,
+            settings: update.settings.into_iter().collect(),
+        },
+    )
+    .await
 }
 
-#[tracing::instrument(skip(secret))]
+#[tracing::instrument(skip_all, level = "info")]
 pub fn set_api_key(
     provider_id: String,
     secret: Option<String>,
@@ -2094,7 +1777,7 @@ pub fn set_api_key(
     set_credential(provider_id, API_KEY_CREDENTIAL.to_string(), secret)
 }
 
-#[tracing::instrument(skip(secret))]
+#[tracing::instrument(skip_all, level = "info")]
 pub fn set_credential(
     provider_id: String,
     credential: String,
@@ -2112,19 +1795,25 @@ pub fn set_credential(
     Ok(())
 }
 
-#[tracing::instrument(skip(update))]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn update_model(update: AiModelUpdate) -> crate::Result<()> {
-    resolve_provider(&update.provider_id).await?;
-    let model_id = update.model_id.trim();
+    let AiModelUpdate {
+        provider_id,
+        model_id,
+        display_name,
+        enabled,
+    } = update;
+    provider_definition(&provider_id)?;
+    let model_id = model_id.trim().to_string();
     if model_id.is_empty() {
         return Err(input_error("AI model ID cannot be empty".to_string()));
     }
-    let display_name = if update.display_name.trim().is_empty() {
-        model_id
+    let display_name = if display_name.trim().is_empty() {
+        model_id.clone()
     } else {
-        update.display_name.trim()
+        display_name.trim().to_string()
     };
-    let source = if builtin_models(&update.provider_id)
+    let source = if builtin_models(&provider_id)
         .iter()
         .any(|model| model.id == model_id)
     {
@@ -2133,34 +1822,30 @@ pub async fn update_model(update: AiModelUpdate) -> crate::Result<()> {
         "custom"
     };
     let state = State::get().await?;
-    sqlx::query(
-		"INSERT INTO ai_provider_models (provider_id, model_id, display_name, enabled, source) VALUES (?, ?, ?, ?, ?) ON CONFLICT(provider_id, model_id) DO UPDATE SET display_name = excluded.display_name, enabled = excluded.enabled, source = CASE WHEN excluded.source = 'builtin' THEN 'builtin' ELSE ai_provider_models.source END",
-	)
-	.bind(&update.provider_id)
-	.bind(model_id)
-	.bind(display_name)
-	.bind(update.enabled)
-	.bind(source)
-	.execute(&state.pool)
-	.await?;
-    Ok(())
+    documents::ai::upsert_model(
+        &documents::Documents::new(&state),
+        provider_id,
+        model_id,
+        display_name,
+        enabled,
+        source.to_string(),
+    )
+    .await
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn remove_model(
     provider_id: String,
     model_id: String,
 ) -> crate::Result<()> {
-    resolve_provider(&provider_id).await?;
+    provider_definition(&provider_id)?;
     let state = State::get().await?;
-    sqlx::query(
-        "DELETE FROM ai_provider_models WHERE provider_id = ? AND model_id = ?",
+    documents::ai::remove_model(
+        &documents::Documents::new(&state),
+        &provider_id,
+        &model_id,
     )
-    .bind(provider_id)
-    .bind(model_id)
-    .execute(&state.pool)
-    .await?;
-    Ok(())
+    .await
 }
 
 fn endpoint_with_path(base: &str, path: &str) -> String {
@@ -2532,13 +2217,13 @@ async fn fresh_oauth_credentials(
 }
 
 async fn complete_openai(
-    definition: &AiProviderSpec,
+    definition: &AiProviderDefinition,
     config: &AiProviderConfig,
     request: &AiTextRequest,
 ) -> crate::Result<String> {
     let (token, account_id) =
         if definition.auth_type == AiAuthType::OAuthDeviceFlow {
-            let credentials = fresh_oauth_credentials(&definition.id).await?;
+            let credentials = fresh_oauth_credentials(definition.id).await?;
             (
                 if definition.id == "githubcopilot" {
                     credentials.bearer_token.unwrap_or_default()
@@ -2549,7 +2234,7 @@ async fn complete_openai(
             )
         } else {
             (
-                read_credential(&definition.id, API_KEY_CREDENTIAL)?
+                read_credential(definition.id, API_KEY_CREDENTIAL)?
                     .unwrap_or_default(),
                 None,
             )
@@ -2557,7 +2242,7 @@ async fn complete_openai(
     if definition.auth_type != AiAuthType::None && token.is_empty() {
         return Err(input_error(format!(
             "Configure credentials for {} before using it",
-            &definition.name
+            definition.name
         )));
     }
     let copilot_auto = if definition.id == "githubcopilot"
@@ -2573,8 +2258,8 @@ async fn complete_openai(
             .json(&json!({ "prompt": request.user_prompt }))
             .send()
             .await
-            .map_err(|error| ai_network_error(&definition.name, error))?,
-            &definition.name,
+            .map_err(|error| ai_network_error(definition.name, error))?,
+            definition.name,
         )
         .await?;
         Some(serde_json::from_value::<CopilotAutoSelection>(value).map_err(
@@ -2622,8 +2307,8 @@ async fn complete_openai(
             .json(&body)
             .send()
             .await
-            .map_err(|error| ai_network_error(&definition.name, error))?,
-            &definition.name,
+            .map_err(|error| ai_network_error(definition.name, error))?,
+            definition.name,
         )
         .await?;
         return value
@@ -2708,8 +2393,8 @@ async fn complete_openai(
             builder
                 .send()
                 .await
-                .map_err(|error| ai_network_error(&definition.name, error))?,
-            &definition.name,
+                .map_err(|error| ai_network_error(definition.name, error))?,
+            definition.name,
         )
         .await;
     }
@@ -2736,9 +2421,8 @@ async fn complete_openai(
         .json(&body)
         .send()
         .await
-        .map_err(|error| ai_network_error(&definition.name, error))?;
-        return checked_openai_response_stream(response, &definition.name)
-            .await;
+        .map_err(|error| ai_network_error(definition.name, error))?;
+        return checked_openai_response_stream(response, definition.name).await;
     }
     let endpoint = match config.protocol {
         AiProtocol::Azure => {
@@ -2774,7 +2458,7 @@ async fn complete_openai(
     apply_openai_response_format(&mut body, request);
     let mut builder = opencode_headers(
         text_client(request).post(endpoint).json(&body),
-        &definition.id,
+        definition.id,
         Uuid::new_v4(),
     );
     if !token.is_empty() {
@@ -2795,8 +2479,8 @@ async fn complete_openai(
         builder
             .send()
             .await
-            .map_err(|error| ai_network_error(&definition.name, error))?,
-        &definition.name,
+            .map_err(|error| ai_network_error(definition.name, error))?,
+        definition.name,
     )
     .await?;
     openai_content(&value).ok_or_else(|| {
@@ -2809,11 +2493,11 @@ async fn complete_openai(
 }
 
 async fn complete_anthropic(
-    definition: &AiProviderSpec,
+    definition: &AiProviderDefinition,
     config: &AiProviderConfig,
     request: &AiTextRequest,
 ) -> crate::Result<String> {
-    let api_key = read_credential(&definition.id, API_KEY_CREDENTIAL)?
+    let api_key = read_credential(definition.id, API_KEY_CREDENTIAL)?
         .ok_or_else(|| {
             input_error(format!(
                 "Configure credentials for {} before using it",
@@ -2838,7 +2522,7 @@ async fn complete_anthropic(
         opencode_headers(
             text_client(request)
                 .post(endpoint_with_path(&config.endpoint, "/v1/messages")),
-            &definition.id,
+            definition.id,
             Uuid::new_v4(),
         )
         .header("x-api-key", api_key)
@@ -2846,8 +2530,8 @@ async fn complete_anthropic(
         .json(&body)
         .send()
         .await
-        .map_err(|error| ai_network_error(&definition.name, error))?,
-        &definition.name,
+        .map_err(|error| ai_network_error(definition.name, error))?,
+        definition.name,
     )
     .await?;
     value
@@ -2996,7 +2680,7 @@ fn sign_bedrock_request(
 }
 
 async fn complete_bedrock(
-    definition: &AiProviderSpec,
+    definition: &AiProviderDefinition,
     config: &AiProviderConfig,
     request: &AiTextRequest,
 ) -> crate::Result<String> {
@@ -3022,7 +2706,7 @@ async fn complete_bedrock(
         .header("Accept", "application/json")
         .header("Content-Type", "application/json")
         .body(body.clone());
-    let api_key = read_credential(&definition.id, API_KEY_CREDENTIAL)?;
+    let api_key = read_credential(definition.id, API_KEY_CREDENTIAL)?;
     let use_api_key = match config.settings.get("auth_mode").map(String::as_str)
     {
         Some("api-key") => true,
@@ -3035,7 +2719,7 @@ async fn complete_bedrock(
         })?);
     } else {
         let access_key_id =
-            read_credential(&definition.id, AWS_ACCESS_KEY_ID_CREDENTIAL)?
+            read_credential(definition.id, AWS_ACCESS_KEY_ID_CREDENTIAL)?
                 .ok_or_else(|| {
                     input_error(
                 "Configure a Bedrock API key or AWS credentials before using it"
@@ -3043,15 +2727,14 @@ async fn complete_bedrock(
             )
                 })?;
         let secret_access_key =
-            read_credential(&definition.id, AWS_SECRET_ACCESS_KEY_CREDENTIAL)?
+            read_credential(definition.id, AWS_SECRET_ACCESS_KEY_CREDENTIAL)?
                 .ok_or_else(|| {
-                    input_error(
-                        "Configure the Bedrock AWS secret access key"
-                            .to_string(),
-                    )
-                })?;
+                input_error(
+                    "Configure the Bedrock AWS secret access key".to_string(),
+                )
+            })?;
         let session_token =
-            read_credential(&definition.id, AWS_SESSION_TOKEN_CREDENTIAL)?;
+            read_credential(definition.id, AWS_SESSION_TOKEN_CREDENTIAL)?;
         builder = sign_bedrock_request(
             builder,
             &endpoint,
@@ -3066,8 +2749,8 @@ async fn complete_bedrock(
         builder
             .send()
             .await
-            .map_err(|error| ai_network_error(&definition.name, error))?,
-        &definition.name,
+            .map_err(|error| ai_network_error(definition.name, error))?,
+        definition.name,
     )
     .await?;
     bedrock_content(&value).ok_or_else(|| {
@@ -3099,19 +2782,7 @@ async fn vertex_access_token(
         return Ok((account, cached.access_token));
     }
     let issued_at = now_seconds();
-    let claims = vertex_jwt_claims(&account, issued_at);
-    let assertion = jsonwebtoken::encode(
-        &Header::new(Algorithm::RS256),
-        &claims,
-        &EncodingKey::from_rsa_pem(account.private_key.as_bytes()).map_err(
-            |_| input_error("Vertex AI private key is invalid".to_string()),
-        )?,
-    )
-    .map_err(|error| {
-        ErrorKind::OtherError(format!(
-            "Could not sign the Vertex AI access token request: {error}"
-        ))
-    })?;
+    let assertion = vertex_jwt_assertion(&account, issued_at)?;
     let value = checked_json(
         AI_CLIENT
             .post(&account.token_uri)
@@ -3170,12 +2841,12 @@ fn google_content(value: &Value, provider: &str) -> crate::Result<String> {
 }
 
 async fn complete_vertex(
-    definition: &AiProviderSpec,
+    definition: &AiProviderDefinition,
     config: &AiProviderConfig,
     request: &AiTextRequest,
 ) -> crate::Result<String> {
     let service_account =
-        read_credential(&definition.id, VERTEX_SERVICE_ACCOUNT_CREDENTIAL)?
+        read_credential(definition.id, VERTEX_SERVICE_ACCOUNT_CREDENTIAL)?
             .ok_or_else(|| {
                 input_error(
             "Configure Vertex AI service-account credentials before using it"
@@ -3224,19 +2895,19 @@ async fn complete_vertex(
             .json(&body)
             .send()
             .await
-            .map_err(|error| ai_network_error(&definition.name, error))?,
-        &definition.name,
+            .map_err(|error| ai_network_error(definition.name, error))?,
+        definition.name,
     )
     .await?;
-    google_content(&value, &definition.name)
+    google_content(&value, definition.name)
 }
 
 async fn complete_google(
-    definition: &AiProviderSpec,
+    definition: &AiProviderDefinition,
     config: &AiProviderConfig,
     request: &AiTextRequest,
 ) -> crate::Result<String> {
-    let api_key = read_credential(&definition.id, API_KEY_CREDENTIAL)?
+    let api_key = read_credential(definition.id, API_KEY_CREDENTIAL)?
         .ok_or_else(|| {
             input_error(format!(
                 "Configure credentials for {} before using it",
@@ -3260,15 +2931,15 @@ async fn complete_google(
             .json(&body)
             .send()
             .await
-            .map_err(|error| ai_network_error(&definition.name, error))?,
-        &definition.name,
+            .map_err(|error| ai_network_error(definition.name, error))?,
+        definition.name,
     )
     .await?;
-    google_content(&value, &definition.name)
+    google_content(&value, definition.name)
 }
 
 async fn complete_ollama(
-    definition: &AiProviderSpec,
+    definition: &AiProviderDefinition,
     config: &AiProviderConfig,
     request: &AiTextRequest,
 ) -> crate::Result<String> {
@@ -3292,8 +2963,8 @@ async fn complete_ollama(
             .json(&body)
             .send()
             .await
-            .map_err(|error| ai_network_error(&definition.name, error))?,
-        &definition.name,
+            .map_err(|error| ai_network_error(definition.name, error))?,
+        definition.name,
     )
     .await?;
     value
@@ -3308,11 +2979,11 @@ async fn complete_ollama(
 }
 
 async fn complete_cloudflare(
-    definition: &AiProviderSpec,
+    definition: &AiProviderDefinition,
     config: &AiProviderConfig,
     request: &AiTextRequest,
 ) -> crate::Result<String> {
-    let token = read_credential(&definition.id, API_KEY_CREDENTIAL)?
+    let token = read_credential(definition.id, API_KEY_CREDENTIAL)?
         .ok_or_else(|| {
             input_error(
                 "Configure a Cloudflare API token before using it".to_string(),
@@ -3347,8 +3018,8 @@ async fn complete_cloudflare(
             .json(&body)
             .send()
             .await
-            .map_err(|error| ai_network_error(&definition.name, error))?,
-        &definition.name,
+            .map_err(|error| ai_network_error(definition.name, error))?,
+        definition.name,
     )
     .await?;
     value
@@ -3364,21 +3035,15 @@ async fn complete_cloudflare(
         })
 }
 
-#[tracing::instrument(skip(request), fields(provider_id = %request.provider_id, model_id = %request.model_id))]
+#[tracing::instrument(skip_all, level = "info", fields(provider_id = %request.provider_id, model_id = %request.model_id))]
 pub async fn complete_text(request: AiTextRequest) -> crate::Result<String> {
     let state = State::get().await?;
-    let enabled = sqlx::query_scalar::<_, i64>(
-        "SELECT enabled FROM ai_settings WHERE id = 0",
-    )
-    .fetch_one(&state.pool)
-    .await?
-        != 0;
-    if !enabled {
+    let document = read_ai_document(&state).await?;
+    if !document.enabled {
         return Err(input_error("AI features are disabled".to_string()));
     }
-    let spec = resolve_provider(&request.provider_id).await?;
-    let definition = &spec;
-    let config = load_provider_config(definition).await?;
+    let definition = provider_definition(&request.provider_id)?;
+    let config = load_provider_config(&document, definition)?;
     if !config.enabled {
         return Err(input_error(format!("{} is disabled", definition.name)));
     }
@@ -3416,7 +3081,7 @@ pub async fn complete_text(request: AiTextRequest) -> crate::Result<String> {
     }
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn test_provider(
     provider_id: String,
     model_id: String,
@@ -3425,150 +3090,11 @@ pub async fn test_provider(
         provider_id,
         model_id,
         system_prompt: "Reply with a short plain-text greeting.".to_string(),
-        user_prompt: "Hello from WispLauncher".to_string(),
+        user_prompt: "Hello from Axolotl Launcher".to_string(),
         mode: AiTextMode::Default,
         response_format: AiTextResponseFormat::Text,
     })
     .await
-}
-
-/// Runs one launcher-agent turn through the OpenAI Codex CLI (`codex exec`)
-/// instead of the raw chat-completions loop. Credentials never leave Rust:
-/// the API key is read from the credential store and handed to the spawned
-/// process through an environment variable, while the launcher tools are
-/// exposed to Codex over a local stdio MCP server that proxies calls back
-/// into the webview.
-#[tracing::instrument(skip_all)]
-pub async fn codex_agent_turn(
-    provider_id: &str,
-    model_id: &str,
-    prompt: &str,
-    tools: Vec<serde_json::Value>,
-    emit: &(impl Fn(&str, &str) + Sync),
-) -> crate::Result<CodexExecResult> {
-    let state = get_state().await?;
-    let config = state
-        .providers
-        .into_iter()
-        .find(|entry| {
-            entry.provider_id == provider_id
-                && entry
-                    .models
-                    .iter()
-                    .any(|model| model.enabled && model.id == model_id)
-        })
-        .ok_or_else(|| {
-            input_error(
-                "Select an enabled AI provider and model before using Codex"
-                    .to_string(),
-            )
-        })?;
-    if !state.settings.enabled || !config.enabled {
-        return Err(input_error(
-            "Enable the selected AI provider and model before using Codex"
-                .to_string(),
-        ));
-    }
-    let spec = resolve_provider(provider_id).await?;
-    codex_exec::codex_exec_turn(&spec, &config, model_id, prompt, tools, emit)
-        .await
-}
-
-#[tracing::instrument(skip(create))]
-pub async fn create_custom_provider(
-    create: AiCustomProviderCreate,
-) -> crate::Result<AiCustomProviderCreated> {
-    let name = create.name.trim().to_string();
-    if name.is_empty() {
-        return Err(input_error(
-            "Custom provider name cannot be empty".to_string(),
-        ));
-    }
-    let protocol = AiProtocol::from_str(create.protocol.trim())?;
-    let provider_id = format!("custom:{}", Uuid::new_v4().to_string());
-    let spec = AiProviderSpec::from_custom(
-        &provider_id,
-        &name,
-        protocol,
-        create.endpoint.trim(),
-        None,
-    );
-    let endpoint =
-        normalize_endpoint(&create.endpoint, &spec.default_endpoint)?;
-    if endpoint.is_empty() && protocol != AiProtocol::Ollama {
-        return Err(input_error(
-            "Configure the provider endpoint before saving".to_string(),
-        ));
-    }
-    let settings =
-        serde_json::to_string::<HashMap<String, String>>(&HashMap::new())
-            .map_err(|error| ErrorKind::OtherError(error.to_string()))?;
-    let state = State::get().await?;
-    sqlx::query(
-        "INSERT INTO ai_provider_configs (provider_id, custom_name, protocol, enabled, endpoint, settings) VALUES (?, ?, ?, ?, ?, ?)",
-    )
-    .bind(&provider_id)
-    .bind(Some(name.clone()))
-    .bind(protocol.as_str())
-    .bind(true)
-    .bind(&endpoint)
-    .bind(settings)
-    .execute(&state.pool)
-    .await?;
-
-    // Store the API key if provided (resolves to the keyring fallback file
-    // on systems without a secret-service daemon).
-    let has_api_key = if let Some(key) = create
-        .api_key
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        write_credential(&provider_id, API_KEY_CREDENTIAL, Some(key))?;
-        true
-    } else {
-        false
-    };
-
-    // Persist initial models. Each seed becomes a `custom`-source row so it
-    // is not overwritten by the bundled catalog on later loads.
-    let mut persisted_models: Vec<AiProviderModel> = Vec::new();
-    for seed in &create.models {
-        let model_id = seed.model_id.trim().to_string();
-        if model_id.is_empty() {
-            continue;
-        }
-        let display_name = seed
-            .display_name
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| model_id.clone());
-        sqlx::query(
-            "INSERT INTO ai_provider_models (provider_id, model_id, display_name, enabled, source) VALUES (?, ?, ?, TRUE, 'custom') ON CONFLICT(provider_id, model_id) DO UPDATE SET display_name = excluded.display_name",
-        )
-        .bind(&provider_id)
-        .bind(&model_id)
-        .bind(&display_name)
-        .execute(&state.pool)
-        .await?;
-        persisted_models.push(AiProviderModel {
-            id: model_id,
-            name: display_name,
-            enabled: true,
-            source: "custom".to_string(),
-        });
-    }
-
-    Ok(AiCustomProviderCreated {
-        provider_id,
-        name,
-        protocol,
-        endpoint,
-        has_api_key,
-        models: persisted_models,
-    })
 }
 
 fn is_text_model(model: &Value, id: &str, protocol: AiProtocol) -> bool {
@@ -3686,22 +3212,26 @@ fn discovered_models(
     models
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn fetch_models(
     provider_id: String,
 ) -> crate::Result<Vec<AiProviderModel>> {
-    let spec = resolve_provider(&provider_id).await?;
-    if !spec.show_model_fetcher {
+    let definition = provider_definition(&provider_id)?;
+    if !definition.show_model_fetcher {
         return Err(input_error(format!(
             "{} does not expose model discovery",
-            spec.name
+            definition.name
         )));
     }
-    let config = load_provider_config(&spec).await?;
-    let key = if spec.auth_type == AiAuthType::OAuthDeviceFlow {
-        fresh_oauth_credentials(&spec.id).await?.access_token
+    let config = {
+        let state = State::get().await?;
+        let document = read_ai_document(&state).await?;
+        load_provider_config(&document, definition)?
+    };
+    let key = if definition.auth_type == AiAuthType::OAuthDeviceFlow {
+        fresh_oauth_credentials(definition.id).await?.access_token
     } else {
-        read_credential(&spec.id, API_KEY_CREDENTIAL)?.unwrap_or_default()
+        read_credential(definition.id, API_KEY_CREDENTIAL)?.unwrap_or_default()
     };
     let (endpoint, mut builder) = match config.protocol {
         AiProtocol::Google => {
@@ -3756,7 +3286,8 @@ pub async fn fetch_models(
     {
         builder = if config.protocol == AiProtocol::Azure {
             builder.header("api-key", key)
-        } else if config.protocol == AiProtocol::AzureAi && spec.id != "github"
+        } else if config.protocol == AiProtocol::AzureAi
+            && definition.id != "github"
         {
             builder.header("api-key", key)
         } else {
@@ -3767,33 +3298,33 @@ pub async fn fetch_models(
         builder
             .send()
             .await
-            .map_err(|error| ai_network_error(&spec.name, error))?,
-        &spec.name,
+            .map_err(|error| ai_network_error(definition.name, error))?,
+        definition.name,
     )
     .await?;
     let models = discovered_models(&value, config.protocol);
     if models.is_empty() {
         return Err(ErrorKind::OtherError(format!(
             "{} returned no text models from {endpoint}",
-            spec.name
+            definition.name
         ))
         .into());
     }
     let state = State::get().await?;
+    let documents = documents::Documents::new(&state);
     for (id, name) in &models {
-        sqlx::query(
-			"INSERT INTO ai_provider_models (provider_id, model_id, display_name, enabled, source) VALUES (?, ?, ?, TRUE, 'remote') ON CONFLICT(provider_id, model_id) DO UPDATE SET display_name = CASE WHEN ai_provider_models.source = 'custom' THEN ai_provider_models.display_name ELSE excluded.display_name END",
-		)
-		.bind(&provider_id)
-		.bind(id)
-		.bind(name)
-		.execute(&state.pool)
-		.await?;
+        documents::ai::upsert_discovered_model(
+            &documents,
+            provider_id.clone(),
+            id.to_string(),
+            name.to_string(),
+        )
+        .await?;
     }
     load_provider_models(&provider_id).await
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn begin_oauth(
     provider_id: String,
 ) -> crate::Result<OAuthDeviceCode> {
@@ -3939,7 +3470,7 @@ fn oauth_error_status(value: &Value) -> Option<OAuthPollStatus> {
     }
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn poll_oauth(flow_id: Uuid) -> crate::Result<OAuthPollStatus> {
     poll_oauth_with_storage(flow_id, write_oauth_credentials).await
 }
@@ -4162,7 +3693,7 @@ fn complete_oauth(
     Ok(OAuthPollStatus::Success)
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub fn disconnect_oauth(provider_id: String) -> crate::Result<()> {
     oauth_definition(&provider_id).ok_or_else(|| {
         input_error(format!(
@@ -4178,7 +3709,7 @@ mod tests {
 
     #[test]
     fn opencode_session_headers_are_stable_and_provider_scoped() {
-        let client = reqwest::Client::builder()
+        let client = crate::util::http::client_builder()
             .user_agent(crate::launcher_user_agent())
             .build()
             .unwrap();
@@ -4335,13 +3866,13 @@ mod tests {
 
     #[test]
     fn catalog_matches_lobehub_text_provider_scope() {
-        assert_eq!(PROVIDERS.len(), 82);
+        assert_eq!(PROVIDERS.len(), 81);
         for excluded in ["bfl", "comfyui", "fal", "replicate", "lobehub"] {
             assert!(!PROVIDERS.iter().any(|provider| provider.id == excluded));
         }
         for oauth in ["githubcopilot", "chatgpt", "supergrok"] {
             assert_eq!(
-                resolve_provider_definition(oauth).unwrap().auth_type,
+                provider_definition(oauth).unwrap().auth_type,
                 AiAuthType::OAuthDeviceFlow
             );
         }
@@ -4362,11 +3893,51 @@ mod tests {
                 .filter(|provider| SPONSORED_PROVIDERS.contains(&provider.id))
                 .all(|provider| provider.sponsored)
         );
-        assert!(
+        assert_eq!(
             catalog
                 .iter()
-                .any(|provider| provider.id == "codeflow" && provider.sponsored)
+                .filter(|provider| provider.sponsored)
+                .map(|provider| provider.id)
+                .collect::<Vec<_>>(),
+            ["codeflow", "fastai"]
         );
+    }
+
+    #[test]
+    fn saved_rows_of_models_dropped_from_the_catalog_are_ignored() {
+        let builtin = [BuiltinModel {
+            id: "kept".to_string(),
+            name: "Kept".to_string(),
+            enabled: true,
+        }];
+        let saved = |id: &str, name: &str, source: &str| AiProviderModel {
+            id: id.to_string(),
+            name: name.to_string(),
+            enabled: false,
+            source: source.to_string(),
+        };
+        let models = merge_provider_models(
+            &builtin,
+            vec![
+                saved("kept", "Renamed", "builtin"),
+                saved("dropped", "Dropped", "builtin"),
+                saved("fetched", "Fetched", "remote"),
+                saved("added", "Added", "custom"),
+            ],
+        );
+        assert_eq!(
+            models
+                .iter()
+                .map(|model| (model.id.as_str(), model.source.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("kept", "builtin"),
+                ("added", "custom"),
+                ("fetched", "remote")
+            ]
+        );
+        assert_eq!(models[0].name, "Renamed");
+        assert!(!models[0].enabled);
     }
 
     #[test]
@@ -4537,7 +4108,7 @@ mod tests {
             "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8"
         );
         let request = sign_bedrock_request(
-            reqwest::Client::new().post(
+            crate::util::http::client_builder().build().unwrap().post(
                 "https://bedrock-runtime.us-east-1.amazonaws.com/model/example/invoke",
             ),
             "https://bedrock-runtime.us-east-1.amazonaws.com/model/example/invoke",
@@ -4601,5 +4172,123 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    fn vertex_signing_key() -> &'static rsa::RsaPrivateKey {
+        use rand::{SeedableRng, rngs::StdRng};
+        static KEY: LazyLock<rsa::RsaPrivateKey> = LazyLock::new(|| {
+            rsa::RsaPrivateKey::new(
+                &mut StdRng::seed_from_u64(0x5253_3235_36),
+                2048,
+            )
+            .unwrap()
+        });
+        &KEY
+    }
+
+    fn vertex_signing_account(private_key: String) -> VertexServiceAccount {
+        VertexServiceAccount {
+            client_email: "service@example.test".into(),
+            private_key,
+            project_id: "project".into(),
+            token_uri: default_google_token_uri(),
+        }
+    }
+
+    #[test]
+    fn vertex_assertions_match_the_previous_encoder_for_pkcs1_and_pkcs8() {
+        use rsa::pkcs1::EncodeRsaPrivateKey;
+        use rsa::pkcs8::{EncodePrivateKey, LineEnding};
+        let key = vertex_signing_key();
+        let pkcs1 = key.to_pkcs1_pem(LineEnding::LF).unwrap().to_string();
+        let pkcs8 = key.to_pkcs8_pem(LineEnding::LF).unwrap().to_string();
+        for private_key in [pkcs1, pkcs8.clone(), pkcs8.replace('\n', "\r\n")] {
+            let account = vertex_signing_account(private_key);
+            let previous = jsonwebtoken::encode(
+                &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256),
+                &vertex_jwt_claims(&account, 100),
+                &jsonwebtoken::EncodingKey::from_rsa_pem(
+                    account.private_key.as_bytes(),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(vertex_jwt_assertion(&account, 100).unwrap(), previous);
+        }
+    }
+
+    #[test]
+    fn vertex_assertions_verify_independently_and_reject_tampered_claims() {
+        use rsa::pkcs8::{EncodePrivateKey, EncodePublicKey, LineEnding};
+        let key = vertex_signing_key();
+        let public_key = rsa::RsaPublicKey::from(key)
+            .to_public_key_pem(LineEnding::LF)
+            .unwrap();
+        let verification_key =
+            jsonwebtoken::DecodingKey::from_rsa_pem(public_key.as_bytes())
+                .unwrap();
+        let account = vertex_signing_account(
+            key.to_pkcs8_pem(LineEnding::LF).unwrap().to_string(),
+        );
+        let token = vertex_jwt_assertion(&account, 100).unwrap();
+        let mut validation =
+            jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::RS256);
+        validation.validate_exp = false;
+        validation.set_audience(&[&account.token_uri]);
+        validation.set_issuer(&[&account.client_email]);
+        let verified = jsonwebtoken::decode::<Value>(
+            &token,
+            &verification_key,
+            &validation,
+        )
+        .unwrap();
+        assert_eq!(verified.header.typ.as_deref(), Some("JWT"));
+        assert_eq!(
+            verified.claims,
+            serde_json::to_value(vertex_jwt_claims(&account, 100)).unwrap()
+        );
+        let parts: Vec<_> = token.split('.').collect();
+        let mut claims = verified.claims;
+        claims["scope"] = json!("tampered");
+        let tampered = format!(
+            "{}.{}.{}",
+            parts[0],
+            URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap()),
+            parts[2]
+        );
+        let error = jsonwebtoken::decode::<Value>(
+            &tampered,
+            &verification_key,
+            &validation,
+        )
+        .unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            jsonwebtoken::errors::ErrorKind::InvalidSignature
+        ));
+    }
+
+    #[test]
+    fn vertex_assertions_reject_invalid_non_rsa_and_weak_keys() {
+        use rand::{SeedableRng, rngs::StdRng};
+        use rsa::pkcs8::{EncodePrivateKey, LineEnding};
+        let ec = p256::SecretKey::from_slice(&[1; 32]).unwrap();
+        let weak =
+            rsa::RsaPrivateKey::new(&mut StdRng::seed_from_u64(1024), 1024)
+                .unwrap();
+        for private_key in [
+            "not a PEM private key".to_string(),
+            ec.to_pkcs8_pem(LineEnding::LF).unwrap().to_string(),
+            weak.to_pkcs8_pem(LineEnding::LF).unwrap().to_string(),
+        ] {
+            let account = vertex_signing_account(private_key);
+            let error = vertex_jwt_assertion(&account, 100).unwrap_err();
+            assert!(matches!(error.raw.as_ref(), ErrorKind::InputError(_)));
+            assert!(
+                error
+                    .to_string()
+                    .contains("Vertex AI private key is invalid")
+            );
+        }
     }
 }

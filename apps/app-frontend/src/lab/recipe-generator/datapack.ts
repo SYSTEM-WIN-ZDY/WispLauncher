@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import { save } from '@tauri-apps/plugin-dialog'
 import { writeFile, writeTextFile } from '@tauri-apps/plugin-fs'
 import { strToU8, zipSync } from 'fflate'
@@ -25,7 +28,7 @@ export type DatapackTag = {
 
 export type DatapackSaveSource = PackFile[] | Blob
 
-const PACK_DESCRIPTION = 'Wisp Recipe Generator'
+const PACK_DESCRIPTION = 'Axolotl Recipe Generator'
 
 function formatDatapackTimestamp(date: Date): string {
     const pad = (value: number) => String(value).padStart(2, '0')
@@ -35,7 +38,7 @@ function formatDatapackTimestamp(date: Date): string {
 }
 
 export function createDatapackFileName(version: JavaVersionId, date = new Date()): string {
-    return `wisp-recipes-${version}-${formatDatapackTimestamp(date)}.zip`
+    return `axolotl-recipes-${version}-${formatDatapackTimestamp(date)}.zip`
 }
 
 export function createDatapackDescription(productNames: readonly string[]): string {

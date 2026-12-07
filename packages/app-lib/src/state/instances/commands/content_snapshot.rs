@@ -1,17 +1,22 @@
-mod dependencies;
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
+pub(crate) mod dependencies;
+pub(crate) mod local;
 
 use dependencies::backfill_dependency_edges_from_metadata;
 
 use std::collections::{HashMap, HashSet};
-
-use sqlx::Row;
 
 use super::list_content::list_all_content_from_files;
 use super::sync_content_files::project_type_for_file;
 use crate::State;
 use crate::state::instances::adapters::{
     filesystem,
-    sqlite::{content_rows, instance_rows},
+    sqlite::{
+        content_entries, content_sets, files, instance_rows, links,
+        pack_members,
+    },
 };
 use crate::state::instances::{
     ContentDependencyInfo, ContentDependencyRef, ContentItemCapabilities,
@@ -24,39 +29,101 @@ use crate::state::instances::{
 use crate::state::{
     CacheBehaviour, CachedEntry, ContentItem, ContentItemProject,
     ContentItemVersion, ContentProvider, ContentProviderRef,
-    ContentRequirement, ContentSourceKind,
+    ContentRequirement, ContentSourceKind, local_id,
 };
+
+fn file_modified_date(
+    file: &crate::state::instances::InstanceFile,
+    fingerprint: Option<
+        &crate::state::store::content_file_fingerprints::FileFingerprintRecord,
+    >,
+) -> String {
+    // Database modified_at tracks scans and mutations, not the file's date.
+    fingerprint
+        .filter(|record| {
+            record.relative_path == file.relative_path
+                && record.size == file.size
+                && record.sha1().eq_ignore_ascii_case(&file.sha1)
+        })
+        .and_then(|record| {
+            chrono::DateTime::from_timestamp(
+                record.modified.seconds,
+                record.modified.nanos,
+            )
+        })
+        .unwrap_or(file.modified_at)
+        .to_rfc3339()
+}
 
 pub(crate) async fn get_content_snapshot(
     instance_id: &str,
     refresh_remote: bool,
     state: &State,
 ) -> crate::Result<InstanceContentSnapshot> {
-    get_content_snapshot_inner(instance_id, refresh_remote, true, true, state)
-        .await
+    if !refresh_remote {
+        return local::get(instance_id, state).await;
+    }
+    get_content_snapshot_inner(
+        instance_id,
+        refresh_remote,
+        true,
+        true,
+        true,
+        state,
+        crate::api::curseforge::get_modpack_expected_members,
+    )
+    .await
+}
+
+pub(crate) async fn get_pack_update_snapshot(
+    instance_id: &str,
+    state: &State,
+) -> crate::Result<InstanceContentSnapshot> {
+    // Pack review needs only pack metadata. Per-item enrichment can reconcile
+    // provider references or start dependency writes after this snapshot read.
+    get_content_snapshot_inner(
+        instance_id,
+        true,
+        true,
+        true,
+        false,
+        state,
+        crate::api::curseforge::get_modpack_expected_members,
+    )
+    .await
 }
 
 pub(crate) async fn get_cached_content_snapshot(
     instance_id: &str,
     state: &State,
 ) -> crate::Result<InstanceContentSnapshot> {
-    get_content_snapshot_inner(instance_id, false, false, true, state).await
+    local::get(instance_id, state).await
 }
 
 pub(crate) async fn get_local_content_snapshot(
     instance_id: &str,
     state: &State,
 ) -> crate::Result<InstanceContentSnapshot> {
-    get_content_snapshot_inner(instance_id, false, false, false, state).await
+    local::get(instance_id, state).await
 }
 
-async fn get_content_snapshot_inner(
+async fn get_content_snapshot_inner<F, Fut>(
     instance_id: &str,
     refresh_remote: bool,
     sync_direct_instance: bool,
     enrich: bool,
+    enrich_items: bool,
     state: &State,
-) -> crate::Result<InstanceContentSnapshot> {
+    expected_pack: F,
+) -> crate::Result<InstanceContentSnapshot>
+where
+    F: FnOnce(u32, u32) -> Fut,
+    Fut: std::future::Future<
+            Output = crate::Result<
+                crate::api::curseforge::CurseForgePackExpectedContent,
+            >,
+        >,
+{
     super::repair_recorded_pack_unlink(instance_id, &state.pool).await?;
     let instance = instance_rows::get_instance_by_id(instance_id, &state.pool)
         .await?
@@ -64,42 +131,43 @@ async fn get_content_snapshot_inner(
             crate::ErrorKind::InputError("Unknown instance".to_string())
         })?;
     let content_set =
-        content_rows::get_applied_content_set(instance_id, &state.pool)
+        content_sets::get_applied_content_set(instance_id, &state.pool)
             .await?
             .ok_or_else(|| {
                 crate::ErrorKind::InputError(
                     "Instance has no applied content set".to_string(),
                 )
             })?;
-    let link =
-        instance_rows::get_instance_link(instance_id, &state.pool).await?;
+    let link = links::get_instance_link(instance_id, &state.pool).await?;
     // Managed instances keep their cached database snapshot on first open.
     // Directly associated instances have no install pipeline to seed that
     // snapshot, so their first content-page load must scan the external game
     // directory. Later loads reuse the populated rows unless explicitly
     // refreshed.
     let cached_files =
-        content_rows::get_instance_files(&instance.id, &state.pool).await?;
-    let files = if refresh_remote
+        files::get_instance_files(&instance.id, &state.pool).await?;
+    if refresh_remote
         || (sync_direct_instance
             && instance.is_direct_linked()
             && cached_files.is_empty())
     {
-        crate::resources::installed::refresh_snapshot(
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let refreshed = crate::resources::installed::refresh_snapshot(
             state,
             instance_id,
-            &tokio_util::sync::CancellationToken::new(),
+            &cancel,
         )
-        .await
-        .map_err(|error| crate::ErrorKind::OtherError(error.to_string()))?;
-        content_rows::get_instance_files(&instance.id, &state.pool).await?
-    } else {
-        cached_files
-    };
+        .await;
+        let stable = refreshed
+            .map_err(|error| crate::ErrorKind::OtherError(error.to_string()))?;
+        if !stable {
+            return local::get(instance_id, state).await;
+        }
+    }
     let content_set = if refresh_remote
         || sync_direct_instance && instance.is_direct_linked()
     {
-        content_rows::get_applied_content_set(instance_id, &state.pool)
+        content_sets::get_applied_content_set(instance_id, &state.pool)
             .await?
             .ok_or_else(|| {
                 crate::ErrorKind::InputError(
@@ -116,55 +184,31 @@ async fn get_content_snapshot_inner(
             version_id,
         } = &link
     {
-        let needs_reconciliation = sqlx::query_scalar::<_, i64>(
-            "SELECT EXISTS(
-				SELECT 1 FROM instance_pack_members
-				WHERE content_set_id = ? AND reconciled = 0
-			)",
+        let needs_reconciliation = pack_members::has_unreconciled_members(
+            &content_set.id,
+            &state.pool,
         )
-        .bind(&content_set.id)
-        .fetch_one(&state.pool)
-        .await?
-            != 0;
-        let needs_manual_recovery = sqlx::query_scalar::<_, i64>(
-            "SELECT EXISTS(
-				SELECT 1 FROM instance_pack_members member
-				WHERE member.content_set_id = ?
-					AND member.provider = 'curseforge'
-					AND member.required = 1
-					AND member.materialization_state = 'missing'
-			)",
+        .await?;
+        let needs_manual_recovery =
+            pack_members::has_missing_required_curseforge_member(
+                &content_set.id,
+                &state.pool,
+            )
+            .await?;
+        let needs_local_classification = files::has_unclassified_present_file(
+            instance_id,
+            &content_set.id,
+            &state.pool,
         )
-        .bind(&content_set.id)
-        .fetch_one(&state.pool)
-        .await?
-            != 0;
-        let needs_local_classification = sqlx::query_scalar::<_, i64>(
-            "SELECT EXISTS(
-                SELECT 1
-                FROM instance_files file
-                LEFT JOIN instance_content_entries entry
-                    ON entry.content_set_id = ? AND entry.file_id = file.id
-                WHERE file.instance_id = ? AND file.missing = 0
-                    AND entry.id IS NULL
-            )",
-        )
-        .bind(&content_set.id)
-        .bind(instance_id)
-        .fetch_one(&state.pool)
-        .await?
-            != 0;
+        .await?;
+
         let parsed_ids = project_id
             .parse::<u32>()
             .ok()
             .zip(version_id.parse::<u32>().ok());
         let result = match parsed_ids {
             Some((project_id, version_id)) => {
-                match crate::api::curseforge::get_modpack_expected_members(
-                    project_id, version_id,
-                )
-                .await
-                {
+                match expected_pack(project_id, version_id).await {
                     Ok(expected) => {
                         let should_reconcile = needs_reconciliation
                             || needs_local_classification
@@ -201,6 +245,7 @@ async fn get_content_snapshot_inner(
         };
         if let Err(error) = result {
             warnings.push(InstanceContentWarning {
+                entry_id: None,
                 code: "pack_membership_reconciliation_failed".to_string(),
                 message: error.to_string(),
                 provider: Some(ContentProvider::CurseForge),
@@ -208,56 +253,23 @@ async fn get_content_snapshot_inner(
         }
     }
 
-    let entries =
-        content_rows::get_content_entries(&content_set.id, &state.pool).await?;
-    let members =
-        content_rows::get_pack_members(&content_set.id, &state.pool).await?;
-    let pending_manual_downloads =
-        content_rows::get_pending_manual_downloads(instance_id, &state.pool)
-            .await?;
-
-    let mut refs_by_entry = HashMap::new();
-    let mut origin_by_entry = HashMap::new();
-    let provider_rows = sqlx::query(
-        "SELECT ref.content_entry_id, ref.provider,
-                ref.provider_project_id, ref.provider_release_id,
-				ref.provider_file_id,
-                ref.is_origin
-         FROM instance_content_provider_refs ref
-         INNER JOIN instance_content_entries entry
-            ON entry.id = ref.content_entry_id
-         WHERE entry.content_set_id = ?
-         ORDER BY ref.content_entry_id, ref.is_origin DESC, ref.provider,
-            ref.provider_project_id, ref.provider_release_id IS NULL,
-            ref.provider_release_id",
-    )
-    .bind(&content_set.id)
-    .fetch_all(&state.pool)
-    .await?;
-    for row in provider_rows {
-        let entry_id = row.try_get::<String, _>("content_entry_id")?;
-        let provider = row.try_get::<String, _>("provider")?;
-        let provider_project_id =
-            row.try_get::<String, _>("provider_project_id")?;
-        let provider_release_id =
-            row.try_get::<Option<String>, _>("provider_release_id")?;
-        let provider_file_id =
-            row.try_get::<Option<String>, _>("provider_file_id")?;
-        let reference = ContentProviderRef::from_database(
-            &provider,
-            &provider_project_id,
-            provider_release_id.as_deref(),
-            provider_file_id.as_deref(),
-        )?;
-        refs_by_entry
-            .entry(entry_id.clone())
-            .or_insert_with(Vec::new)
-            .push(reference);
-        if row.try_get::<i64, _>("is_origin")? != 0 {
-            origin_by_entry
-                .insert(entry_id, ContentProvider::from_str(&provider)?);
-        }
-    }
+    // Reconciliation can change both membership and its revision. Read them
+    // together after those writes, rather than combining new members with the
+    // pre-reconciliation content set.
+    let crate::state::store::content_snapshot::SnapshotRecords {
+        instance,
+        content_set,
+        link,
+        files,
+        entries,
+        members,
+        pending: pending_manual_downloads,
+        references: refs_by_entry,
+        origins: origin_by_entry,
+        fingerprints,
+        ..
+    } = crate::state::store::content_snapshot::get(&state.data, instance_id)
+        .await?;
 
     let entries_by_file_id = entries
         .iter()
@@ -285,7 +297,10 @@ async fn get_content_snapshot_inner(
         if let Ok(metadata) =
             serde_json::from_str::<crate::mod_metadata::LocalModMetadata>(json)
         {
-            local_metadata_by_entry.insert(entry.id.clone(), metadata);
+            local_metadata_by_entry.insert(
+                entry.id.clone(),
+                metadata.for_loader(content_set.loader.as_str()).clone(),
+            );
         }
     }
     let mut represented_members = HashSet::new();
@@ -317,6 +332,9 @@ async fn get_content_snapshot_inner(
             serde_json::from_str::<crate::mod_metadata::LocalModMetadata>(json)
                 .ok()
         });
+        let local_mod = local_mod
+            .as_ref()
+            .map(|metadata| metadata.for_loader(content_set.loader.as_str()));
         let title = local_mod
             .as_ref()
             .and_then(|metadata| metadata.name.clone())
@@ -338,8 +356,10 @@ async fn get_content_snapshot_inner(
             project: Some(ContentItemProject {
                 id: local_mod
                     .as_ref()
-                    .map(|metadata| format!("local:{}", metadata.mod_id))
-                    .unwrap_or_else(|| format!("local:file:{}", file.sha1)),
+                    .map(|metadata| local_id(&metadata.mod_id))
+                    .unwrap_or_else(|| {
+                        local_id(format_args!("file:{}", file.sha1))
+                    }),
                 slug: local_mod
                     .as_ref()
                     .map(|metadata| metadata.mod_id.clone()),
@@ -349,7 +369,7 @@ async fn get_content_snapshot_inner(
             }),
             version: local_mod.as_ref().and_then(|metadata| {
                 metadata.version.clone().map(|version| ContentItemVersion {
-                    id: format!("local:{}", metadata.mod_id),
+                    id: local_id(&metadata.mod_id),
                     version_number: version,
                     file_name: file.file_name.clone(),
                     date_published: None,
@@ -357,7 +377,10 @@ async fn get_content_snapshot_inner(
             }),
             owner: None,
             update: None,
-            date_added: Some(file.modified_at.to_rfc3339()),
+            date_added: Some(file_modified_date(
+                &file,
+                fingerprints.get(&file.id),
+            )),
             provider_refs,
             origin_provider,
             rollback: None,
@@ -401,7 +424,7 @@ async fn get_content_snapshot_inner(
     // Dependency discovery can fetch metadata for every member of a pack.
     // Even an explicit refresh returns the file snapshot first; the slower
     // metadata pass publishes one lightweight follow-up snapshot when done.
-    if refresh_remote {
+    if refresh_remote && enrich_items {
         let instance_id = instance_id.to_string();
         let entries = entries.clone();
         let refs_by_entry = refs_by_entry.clone();
@@ -440,17 +463,27 @@ async fn get_content_snapshot_inner(
 
             let _instance_lock =
                 state.lock_instance_content(&instance_id).await;
-            let mut tx = match state.pool.begin_with("BEGIN IMMEDIATE").await {
-                Ok(tx) => tx,
-                Err(error) => {
-                    tracing::warn!(
-                        "Content dependency revision update failed: {error}"
-                    );
-                    return;
-                }
-            };
-            let current: Option<(String, i64)> = match sqlx::query_as("SELECT content.id, content.revision FROM instances instance JOIN instance_content_sets content ON content.id = instance.applied_content_set_id WHERE instance.id = ?")
-                .bind(&instance_id).fetch_optional(&mut *tx).await {
+            let (mut tx, tx_diagnostics) =
+                match crate::state::store::lock_diagnostics::begin(
+                    &state.pool,
+                    "BEGIN IMMEDIATE",
+                )
+                .await
+                {
+                    Ok(tx) => tx,
+                    Err(error) => {
+                        tracing::warn!(
+                            "Content dependency revision update failed: {error}"
+                        );
+                        return;
+                    }
+                };
+            let current = match content_sets::get_applied_content_set_revision(
+                &instance_id,
+                &mut *tx,
+            )
+            .await
+            {
                 Ok(current) => current,
                 Err(error) => {
                     tracing::warn!(%error, "Content dependency backfill snapshot check failed");
@@ -475,7 +508,7 @@ async fn get_content_snapshot_inner(
                 return;
             }
             let revision =
-                match content_rows::bump_content_set_revision_in_transaction(
+                match content_sets::bump_content_set_revision_in_transaction(
                     &content_set.id,
                     &mut tx,
                 )
@@ -489,15 +522,21 @@ async fn get_content_snapshot_inner(
                         return;
                     }
                 };
-            if let Err(error) = tx.commit().await {
+            if let Err(error) =
+                tx_diagnostics.observe("commit_wait", tx.commit()).await
+            {
                 tracing::warn!(
                     "Content dependency revision commit failed: {error}"
                 );
                 return;
             }
+            tx_diagnostics.complete("committed");
             if let Err(error) = crate::event::emit::emit_instance(
                 &instance_id,
-                crate::event::InstancePayloadType::ContentChanged { revision },
+                crate::event::InstancePayloadType::ContentChanged {
+                    revision,
+                    toggle_only: false,
+                },
             )
             .await
             {
@@ -516,7 +555,7 @@ async fn get_content_snapshot_inner(
     } else {
         CacheBehaviour::CacheOnly
     };
-    if enrich {
+    if enrich && enrich_items {
         match list_all_content_from_files(
             instance_id,
             files_for_listing,
@@ -554,6 +593,7 @@ async fn get_content_snapshot_inner(
                 }
             }
             Err(error) => warnings.push(InstanceContentWarning {
+                entry_id: None,
                 code: "provider_metadata_unavailable".to_string(),
                 message: error.to_string(),
                 provider: None,
@@ -573,6 +613,7 @@ async fn get_content_snapshot_inner(
             Ok(pack) => pack,
             Err(error) => {
                 warnings.push(InstanceContentWarning {
+                    entry_id: None,
                     code: "pack_metadata_unavailable".to_string(),
                     message: error.to_string(),
                     provider: pack_provider(&link),
@@ -639,6 +680,7 @@ async fn get_content_snapshot_inner(
         .await
     {
         warnings.push(InstanceContentWarning {
+            entry_id: None,
             code: "resource_history_unavailable".into(),
             message: error.to_string(),
             provider: None,
@@ -653,27 +695,12 @@ async fn get_content_snapshot_inner(
 
     Ok(InstanceContentSnapshot {
         instance_id: instance_id.to_string(),
-        revision: content_rows::get_applied_content_set(
-            instance_id,
-            &state.pool,
-        )
-        .await?
-        .map_or(content_set.revision, |set| set.revision),
+        revision: content_set.revision,
         pack,
         items,
         pending_manual_downloads,
         warnings,
     })
-}
-
-#[derive(Clone)]
-struct CurseForgeReconciliationCandidate {
-    entry_id: String,
-    relative_path: String,
-    enabled: bool,
-    missing: bool,
-    provider_project_id: Option<String>,
-    provider_release_id: Option<String>,
 }
 
 pub(crate) async fn reconcile_curseforge_members(
@@ -685,87 +712,34 @@ pub(crate) async fn reconcile_curseforge_members(
     use chrono::Utc;
 
     let _instance_lock = state.lock_instance_content(instance_id).await;
-    let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
-    let rows = sqlx::query(
-        "SELECT entry.id AS entry_id, file.relative_path, entry.enabled,
-			file.missing, ref.provider_project_id, ref.provider_release_id
-		 FROM instance_content_entries entry
-		 INNER JOIN instance_files file ON file.id = entry.file_id
-		 LEFT JOIN instance_content_provider_refs ref
-			ON ref.content_entry_id = entry.id AND ref.provider = 'curseforge'
-		 WHERE entry.content_set_id = ?
-		 ORDER BY entry.modified_at DESC",
+    let (mut tx, tx_diagnostics) =
+        crate::state::store::lock_diagnostics::begin(
+            &state.pool,
+            "BEGIN IMMEDIATE",
+        )
+        .await?;
+    let candidates = pack_members::get_curseforge_reconciliation_candidates(
+        content_set_id,
+        &mut *tx,
     )
-    .bind(content_set_id)
-    .fetch_all(&mut *tx)
     .await?;
-    let candidates = rows
-        .into_iter()
-        .map(|row| {
-            Ok(CurseForgeReconciliationCandidate {
-                entry_id: row.try_get("entry_id")?,
-                relative_path: row.try_get("relative_path")?,
-                enabled: row.try_get::<i64, _>("enabled")? != 0,
-                missing: row.try_get::<i64, _>("missing")? != 0,
-                provider_project_id: row.try_get("provider_project_id")?,
-                provider_release_id: row.try_get("provider_release_id")?,
-            })
-        })
-        .collect::<crate::Result<Vec<_>>>()?;
-    let member_rows = sqlx::query(
-        "SELECT id, member_key, override_kind, materialization_state,
-            CASE WHEN provider IS NULL THEN expected_relative_path END AS override_path
-		 FROM instance_pack_members WHERE content_set_id = ?",
-    )
-    .bind(content_set_id)
-    .fetch_all(&mut *tx)
-    .await?;
-    let mut existing_members = member_rows
-        .into_iter()
-        .map(|row| {
-            let key = row.try_get::<String, _>("member_key")?;
-            Ok((
-                key,
-                (
-                    row.try_get::<String, _>("id")?,
-                    PackMemberOverrideKind::from_str(
-                        &row.try_get::<String, _>("override_kind")?,
-                    )?,
-                    PackMemberMaterializationState::from_str(
-                        &row.try_get::<String, _>("materialization_state")?,
-                    )?,
-                    row.try_get::<Option<String>, _>("override_path")?,
-                ),
-            ))
-        })
-        .collect::<crate::Result<HashMap<_, _>>>()?;
-    let pending_rows = sqlx::query(
-        "SELECT provider_project_id, provider_release_id
-		 FROM instance_pending_manual_downloads
-		 WHERE instance_id = ? AND provider = 'curseforge'
-			AND state IN ('waiting', 'matched', 'error')",
-    )
-    .bind(instance_id)
-    .fetch_all(&mut *tx)
-    .await?;
-    let pending = pending_rows
-        .into_iter()
-        .map(|row| {
-            Ok((
-                row.try_get::<String, _>("provider_project_id")?,
-                row.try_get::<String, _>("provider_release_id")?,
-            ))
-        })
-        .collect::<crate::Result<HashSet<_>>>()?;
+    let mut existing_members =
+        pack_members::get_reconciliation_members(content_set_id, &mut *tx)
+            .await?
+            .into_iter()
+            .map(|(key, id, kind, state, path)| (key, (id, kind, state, path)))
+            .collect::<HashMap<_, _>>();
+    let pending: HashSet<(String, String)> =
+        pack_members::get_curseforge_pending_downloads(instance_id, &mut *tx)
+            .await?
+            .into_iter()
+            .collect();
 
-    sqlx::query(
-        "UPDATE instance_content_entries
-		 SET ownership_kind = 'user_added', modified_at = ?
-		 WHERE content_set_id = ? AND ownership_kind = 'pack_managed'",
+    content_entries::release_pack_managed_entries_in_transaction(
+        content_set_id,
+        Utc::now().timestamp(),
+        &mut tx,
     )
-    .bind(Utc::now().timestamp())
-    .bind(content_set_id)
-    .execute(&mut *tx)
     .await?;
 
     let mut claimed_entries = HashSet::new();
@@ -799,14 +773,11 @@ pub(crate) async fn reconcile_curseforge_members(
             });
         if let Some(candidate) = candidate {
             claimed_entries.insert(candidate.entry_id.clone());
-            sqlx::query(
-                "UPDATE instance_content_entries
-				 SET ownership_kind = 'pack_managed', modified_at = ?
-				 WHERE id = ?",
+            content_entries::claim_entry_for_pack_in_transaction(
+                &candidate.entry_id,
+                Utc::now().timestamp(),
+                &mut tx,
             )
-            .bind(Utc::now().timestamp())
-            .bind(&candidate.entry_id)
-            .execute(&mut *tx)
             .await?;
         }
 
@@ -850,7 +821,7 @@ pub(crate) async fn reconcile_curseforge_members(
         let member_id = existing
             .map(|(id, _, _, _)| id)
             .unwrap_or_else(|| format!("pack-member:{}", uuid::Uuid::new_v4()));
-        content_rows::upsert_pack_member_in_transaction(
+        pack_members::upsert_pack_member_in_transaction(
             &crate::state::instances::PackMember {
                 id: member_id.clone(),
                 content_set_id: content_set_id.to_string(),
@@ -877,13 +848,11 @@ pub(crate) async fn reconcile_curseforge_members(
             &mut tx,
         )
         .await?;
-        sqlx::query(
-            "UPDATE instance_pack_members
-			 SET required = ?, reconciled = 1 WHERE id = ?",
+        pack_members::set_pack_member_required_in_transaction(
+            &member_id,
+            expected_member.required,
+            &mut tx,
         )
-        .bind(i64::from(expected_member.required))
-        .bind(member_id)
-        .execute(&mut *tx)
         .await?;
     }
 
@@ -897,9 +866,7 @@ pub(crate) async fn reconcile_curseforge_members(
         });
     }
     for (_, (member_id, _, _, _)) in existing_members {
-        sqlx::query("DELETE FROM instance_pack_members WHERE id = ?")
-            .bind(member_id)
-            .execute(&mut *tx)
+        pack_members::delete_pack_member_in_transaction(&member_id, &mut tx)
             .await?;
     }
     reconcile_curseforge_override_entries_in_transaction(
@@ -909,36 +876,31 @@ pub(crate) async fn reconcile_curseforge_members(
         &mut tx,
     )
     .await?;
-    content_rows::repair_pack_members_in_transaction(content_set_id, &mut tx)
+    pack_members::repair_pack_members_in_transaction(content_set_id, &mut tx)
         .await?;
     let override_paths: HashSet<_> = expected
         .overrides
         .iter()
         .map(|item| normalized_content_path(&item.expected_relative_path))
         .collect();
-    let unreconciled: Vec<(String, String)> = sqlx::query_as(
-        "SELECT id, expected_relative_path FROM instance_pack_members
-         WHERE content_set_id = ? AND provider IS NULL AND reconciled = 0",
-    )
-    .bind(content_set_id)
-    .fetch_all(&mut *tx)
-    .await?;
+    let unreconciled =
+        pack_members::get_unreconciled_local_members(content_set_id, &mut *tx)
+            .await?;
     for (member_id, path) in unreconciled {
         if override_paths.contains(&normalized_content_path(&path)) {
-            sqlx::query(
-                "UPDATE instance_pack_members SET reconciled = 1 WHERE id = ?",
+            pack_members::mark_pack_member_reconciled_in_transaction(
+                &member_id, &mut tx,
             )
-            .bind(member_id)
-            .execute(&mut *tx)
             .await?;
         }
     }
-    content_rows::bump_content_set_revision_in_transaction(
+    content_sets::bump_content_set_revision_in_transaction(
         content_set_id,
         &mut tx,
     )
     .await?;
-    tx.commit().await?;
+    tx_diagnostics.observe("commit_wait", tx.commit()).await?;
+    tx_diagnostics.complete("committed");
     Ok(())
 }
 
@@ -948,36 +910,21 @@ async fn reconcile_curseforge_override_entries_in_transaction(
     expected: &[crate::api::curseforge::CurseForgePackExpectedOverride],
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
 ) -> crate::Result<()> {
-    let rows = sqlx::query(
-        "SELECT file.id AS file_id, file.relative_path, file.enabled,
-            (
-                SELECT entry.id
-                FROM instance_content_entries entry
-                WHERE entry.content_set_id = ? AND entry.file_id = file.id
-                ORDER BY entry.modified_at DESC
-                LIMIT 1
-            ) AS entry_id
-         FROM instance_files file
-         WHERE file.instance_id = ? AND file.missing = 0",
+    let rows = files::get_present_files_with_entry(
+        instance_id,
+        content_set_id,
+        &mut **tx,
     )
-    .bind(content_set_id)
-    .bind(instance_id)
-    .fetch_all(&mut **tx)
     .await?;
     let files = rows
         .into_iter()
-        .map(|row| {
-            let relative_path = row.try_get::<String, _>("relative_path")?;
-            Ok((
+        .map(|(relative_path, file_id, enabled, entry_id)| {
+            (
                 normalized_content_path(&relative_path),
-                (
-                    row.try_get::<String, _>("file_id")?,
-                    row.try_get::<i64, _>("enabled")? != 0,
-                    row.try_get::<Option<String>, _>("entry_id")?,
-                ),
-            ))
+                (file_id, enabled, entry_id),
+            )
         })
-        .collect::<crate::Result<HashMap<_, _>>>()?;
+        .collect::<HashMap<_, _>>();
     let expected = expected
         .iter()
         .map(|item| {
@@ -998,8 +945,8 @@ async fn reconcile_curseforge_override_entries_in_transaction(
             continue;
         };
         let is_pack_override = override_content.is_some();
-        content_rows::upsert_content_entry_from_parts_in_transaction(
-            content_rows::UpsertContentEntry {
+        content_entries::upsert_content_entry_from_parts_in_transaction(
+            content_entries::UpsertContentEntry {
                 instance_id,
                 content_set_id,
                 file_id: Some(&file_id),
@@ -1041,55 +988,25 @@ async fn reconcile_curseforge_manual_downloads(
     }
 
     let _instance_lock = state.lock_instance_content(instance_id).await;
-    let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
-    let member_rows = sqlx::query(
-        "SELECT id, content_entry_id, provider_project_id,
-                provider_release_id, materialization_state, override_kind
-         FROM instance_pack_members
-         WHERE content_set_id = ? AND provider = 'curseforge'",
-    )
-    .bind(content_set_id)
-    .fetch_all(&mut *tx)
-    .await?;
-    let members = member_rows
-        .into_iter()
-        .map(|row| {
-            Ok((
-                (
-                    row.try_get::<Option<String>, _>("provider_project_id")?,
-                    row.try_get::<Option<String>, _>("provider_release_id")?,
-                ),
-                (
-                    row.try_get::<String, _>("id")?,
-                    row.try_get::<Option<String>, _>("content_entry_id")?,
-                    PackMemberMaterializationState::from_str(
-                        &row.try_get::<String, _>("materialization_state")?,
-                    )?,
-                    PackMemberOverrideKind::from_str(
-                        &row.try_get::<String, _>("override_kind")?,
-                    )?,
-                ),
-            ))
-        })
-        .collect::<crate::Result<HashMap<_, _>>>()?;
-    let pending_rows = sqlx::query(
-        "SELECT provider_project_id, provider_release_id
-         FROM instance_pending_manual_downloads
-         WHERE instance_id = ? AND provider = 'curseforge'
-            AND state IN ('waiting', 'matched', 'error')",
-    )
-    .bind(instance_id)
-    .fetch_all(&mut *tx)
-    .await?;
-    let mut pending = pending_rows
-        .into_iter()
-        .map(|row| {
-            Ok((
-                row.try_get::<String, _>("provider_project_id")?,
-                row.try_get::<String, _>("provider_release_id")?,
-            ))
-        })
-        .collect::<crate::Result<HashSet<_>>>()?;
+    let (mut tx, tx_diagnostics) =
+        crate::state::store::lock_diagnostics::begin(
+            &state.pool,
+            "BEGIN IMMEDIATE",
+        )
+        .await?;
+    let members =
+        pack_members::get_curseforge_member_rows(content_set_id, &mut *tx)
+            .await?
+            .into_iter()
+            .map(|(key, id, entry_id, state, kind)| {
+                (key, (id, entry_id, state, kind))
+            })
+            .collect::<HashMap<_, _>>();
+    let mut pending: HashSet<(String, String)> =
+        pack_members::get_curseforge_pending_downloads(instance_id, &mut *tx)
+            .await?
+            .into_iter()
+            .collect();
     let mut changed = false;
 
     for expected_member in restricted {
@@ -1125,7 +1042,7 @@ async fn reconcile_curseforge_manual_downloads(
             manual_download.operation_kind =
                 ManualDownloadOperationKind::PackInstall;
             let now = chrono::Utc::now();
-            content_rows::upsert_pending_manual_download_in_transaction(
+            pack_members::upsert_pending_manual_download_in_transaction(
                 &PendingManualDownload {
                     id: format!("manual-download:{}", uuid::Uuid::new_v4()),
                     instance_id: instance_id.to_string(),
@@ -1160,7 +1077,7 @@ async fn reconcile_curseforge_manual_downloads(
         if *materialization_state
             != PackMemberMaterializationState::PendingManual
         {
-            content_rows::set_pack_member_override_in_transaction(
+            pack_members::set_pack_member_override_in_transaction(
                 member_id,
                 PackMemberMaterializationState::PendingManual,
                 *override_kind,
@@ -1172,13 +1089,14 @@ async fn reconcile_curseforge_manual_downloads(
     }
 
     if changed {
-        content_rows::bump_content_set_revision_in_transaction(
+        content_sets::bump_content_set_revision_in_transaction(
             content_set_id,
             &mut tx,
         )
         .await?;
     }
-    tx.commit().await?;
+    tx_diagnostics.observe("commit_wait", tx.commit()).await?;
+    tx_diagnostics.complete("committed");
     Ok(())
 }
 
@@ -1194,9 +1112,11 @@ async fn attach_dependency_info(
     content_set_id: &str,
     state: &State,
 ) -> crate::Result<()> {
-    let edges =
-        content_rows::get_content_dependency_edges(content_set_id, &state.pool)
-            .await?;
+    let edges = content_entries::get_content_dependency_edges(
+        content_set_id,
+        &state.pool,
+    )
+    .await?;
     let mut required_by: HashMap<String, Vec<ContentDependencyRef>> =
         HashMap::new();
     let mut requires: HashMap<String, Vec<ContentDependencyRef>> =
@@ -1289,6 +1209,7 @@ fn snapshot_item(
         .is_some_and(|content| !content.provider_refs.is_empty());
 
     InstanceContentSnapshotItem {
+        resource_update: None,
         artifact_ref: None,
         compatibility: None,
         resource_id: None,
@@ -1309,11 +1230,16 @@ fn snapshot_item(
             can_toggle: present,
             can_delete: present,
             can_update: present && has_provider,
-            can_change_version: present && has_provider,
-            can_restore_pack_default: member.is_some()
-                && (override_kind != PackMemberOverrideKind::None
-                    || materialization_state
-                        == PackMemberMaterializationState::Missing),
+            can_change_version: present
+                && has_provider
+                && project_type != crate::state::ProjectType::Schematic,
+            can_restore_pack_default: member.is_some_and(|member| {
+                (present && override_kind == PackMemberOverrideKind::Disabled)
+                    || (member.provider_release_id.is_some()
+                        && (override_kind != PackMemberOverrideKind::None
+                            || materialization_state
+                                == PackMemberMaterializationState::Missing))
+            }),
         },
         content,
         dependency: None,
@@ -1345,7 +1271,7 @@ fn snapshot_materialization_state(
     }
 }
 
-fn pack_snapshot(
+pub(crate) fn pack_snapshot(
     instance_name: &str,
     icon_path: Option<String>,
     link: &InstanceLink,
@@ -1420,6 +1346,112 @@ fn pack_provider(link: &InstanceLink) -> Option<ContentProvider> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::instances::adapters::sqlite::{
+        content_entries, content_sets, pack_members,
+    };
+
+    #[tokio::test]
+    async fn refreshed_pack_snapshot_uses_the_reconciled_membership_revision() {
+        let temp = tempfile::tempdir().unwrap();
+        let directories = crate::state::DirectoryInfo {
+            settings_dir: temp.path().into(),
+            config_dir: temp.path().into(),
+            app_identifier: "pack-update-review-test".into(),
+        };
+        std::fs::create_dir_all(directories.instances_dir().join("example"))
+            .unwrap();
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(temp.path().join("state.db"))
+                    .create_if_missing(true)
+                    .foreign_keys(true),
+            )
+            .await
+            .unwrap();
+        sqlx::migrate!().run(&pool).await.unwrap();
+        sqlx::raw_sql("INSERT INTO instances(id, path, install_stage, launcher_feature_version, name, created, modified) VALUES ('instance', 'example', 'installed', '1', 'Example', 1, 1); INSERT INTO instance_content_sets(id, instance_id, name, source_kind, status, game_version, loader, created, modified) VALUES ('set', 'instance', 'Example', 'curseforge', 'available', '1.21.1', 'neoforge', 1, 1); UPDATE instances SET applied_content_set_id = 'set' WHERE id = 'instance';")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        links::upsert_instance_link(
+            "instance",
+            &InstanceLink::CurseForgeModpack {
+                project_id: "925200".into(),
+                version_id: "9190157".into(),
+            },
+            &mut tx,
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        let state = crate::state::test_state(directories, pool).await.unwrap();
+        let before =
+            crate::resources::plans::instance_revision(&state.pool, "instance")
+                .await
+                .unwrap();
+
+        let snapshot = get_content_snapshot_inner(
+            "instance",
+            true,
+            true,
+            false,
+            false,
+            &state,
+            |project, release| async move {
+                assert_eq!((project, release), (925200, 9190157));
+                Ok(crate::api::curseforge::CurseForgePackExpectedContent {
+                    members: vec![crate::api::curseforge::CurseForgePackExpectedMember {
+                        project_id: 123,
+                        file_id: 456,
+                        project_type: crate::state::ProjectType::Mod,
+                        expected_relative_path: "mods/member.jar".into(),
+                        required: true,
+                        expected_sha1: None,
+                        expected_size: None,
+                        expected_fingerprint: None,
+                        manual_download: None,
+                    }],
+                    // Overrides trigger reconciliation even for an already
+                    // calibrated pack, as in All the Mods 10.
+                    overrides: vec![crate::api::curseforge::CurseForgePackExpectedOverride {
+                        project_type: crate::state::ProjectType::Mod,
+                        expected_relative_path: "mods/override.jar".into(),
+                    }],
+                })
+            },
+        )
+        .await
+        .unwrap();
+        let current =
+            crate::resources::plans::instance_revision(&state.pool, "instance")
+                .await
+                .unwrap();
+        assert!(current > before, "the refresh must exercise a real write");
+        assert_eq!(snapshot.revision, current);
+        assert!(snapshot.pack.unwrap().reconciled);
+        assert_eq!(snapshot.items.len(), 1);
+        assert_eq!(
+            snapshot.items[0].provider_release_id.as_deref(),
+            Some("456"),
+        );
+
+        let mut tx = state.pool.begin().await.unwrap();
+        content_sets::bump_content_set_revision_in_transaction("set", &mut tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        assert_ne!(
+            snapshot.revision,
+            crate::resources::plans::instance_revision(&state.pool, "instance")
+                .await
+                .unwrap(),
+            "a change after review must still invalidate the snapshot",
+        );
+        state.pool.close().await;
+    }
 
     fn content_with_refs(
         provider_refs: Vec<ContentProviderRef>,
@@ -1562,4 +1594,93 @@ mod tests {
         assert_eq!(item.provider_project_id.as_deref(), Some("AANobbMI"));
         assert_eq!(item.provider_release_id.as_deref(), Some("vf7UgZpC"));
     }
+}
+
+pub(crate) async fn refresh_background_metadata(
+    instance_id: &str,
+    state: &State,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> crate::Result<()> {
+    let records =
+        crate::state::store::content_snapshot::get(&state.data, instance_id)
+            .await?;
+    if let InstanceLink::CurseForgeModpack {
+        project_id,
+        version_id,
+    } = &records.link
+    {
+        let parsed = project_id
+            .parse::<u32>()
+            .ok()
+            .zip(version_id.parse::<u32>().ok());
+        if let Some((project, version)) = parsed {
+            let expected = tokio::select! { biased; _ = cancel.cancelled() => return Ok(()), result = crate::api::curseforge::get_modpack_expected_members(project, version) => result? };
+            if cancel.is_cancelled() {
+                return Ok(());
+            }
+            let current = crate::state::store::content_snapshot::get(
+                &state.data,
+                instance_id,
+            )
+            .await?;
+            if current.content_set.id != records.content_set.id
+                || serde_json::to_string(&current.link)?
+                    != serde_json::to_string(&records.link)?
+            {
+                return Ok(());
+            }
+            reconcile_curseforge_members(
+                instance_id,
+                &records.content_set.id,
+                &expected,
+                state,
+            )
+            .await?;
+            reconcile_curseforge_manual_downloads(
+                instance_id,
+                &records.content_set.id,
+                &expected.members,
+                state,
+            )
+            .await?;
+        }
+    }
+    let records =
+        crate::state::store::content_snapshot::get(&state.data, instance_id)
+            .await?;
+    let by_file = records
+        .entries
+        .iter()
+        .filter_map(|entry| Some((entry.file_id.as_deref()?, entry.id.clone())))
+        .collect::<HashMap<_, _>>();
+    let metadata = records
+        .files
+        .iter()
+        .filter_map(|file| {
+            Some((
+                by_file.get(file.id.as_str())?.clone(),
+                serde_json::from_str::<crate::mod_metadata::LocalModMetadata>(
+                    file.local_mod_data.as_deref()?,
+                )
+                .ok()?
+                .for_loader(records.content_set.loader.as_str())
+                .clone(),
+            ))
+        })
+        .collect();
+    let backfill = tokio::select! { biased; _ = cancel.cancelled() => return Ok(()),
+        result = dependencies::backfill_dependency_edges_from_metadata(&records.entries, &records.references, &records.content_set, &metadata, state) => result?
+    };
+    if !backfill.is_empty() && !cancel.is_cancelled() {
+        let _lock = state.lock_instance_content_exclusive(instance_id).await;
+        crate::state::store::content_dependencies::set_backfill(
+            &state.data,
+            instance_id,
+            &records.content_set.id,
+            records.content_set.revision,
+            &backfill,
+        )
+        .await?;
+    }
+    Ok(())
 }

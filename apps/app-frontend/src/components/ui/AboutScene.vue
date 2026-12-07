@@ -1,554 +1,436 @@
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <template>
-	<canvas id="about_scene" class="size-full" />
+    <canvas ref="canvas" class="about-scene-canvas size-full" />
 </template>
 
 <script setup lang="ts">
 import * as THREE from 'three'
-import { onMounted, onScopeDispose } from 'vue'
+import { type GLTF, GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
+import { onMounted, onScopeDispose, ref } from 'vue'
 
-import allayTextureUrl from '@/assets/allay-texture.png'
-import diamondTextureUrl from '@/assets/diamond-block.png'
+import { useTheming } from '@/store/theme'
 
-const TEX_SIZE = 32
-const MODEL_HEIGHT = 9
-// Keep 0: the wings are vertical planes at ±45°+flap around y; a large pose yaw turns one
-// wing edge-on to the camera (|sin|→0) and it visually disappears.
-const POSE_YAW = 0
-
-const HOVER_MIN_MS = 900
-const HOVER_MAX_MS = 1600
-const MOVE_DURATION_MS = 1400
-const BOB_AMPLITUDE = 6
-const BOB_FREQUENCY = 2.2
-const EDGE_MARGIN = 20
-
-const SIZE_MIN = 0.52
-const SIZE_MAX = 1.0
-
-const MOUSE_SPEED_BOOST = 0.6
-const MOUSE_SPEED_SMOOTH = 0.08
-
-// ─── Allay model: faithful port of bytecode (ModelPart$Cube / Polygon inverted from 26.2.jar) ───
-// Cube(int du, int dv, minX, minY, minZ, sizeX, sizeY, sizeZ, inflateX/Y/Z, mirror, texW, texH)
-// Polygon remap (bytes 23-111): vertex0→(u2/texW, v1/texH), vertex1→(u1/texW, v1/texH),
-//                               vertex2→(u1/texW, v2/texH), vertex3→(u2/texW, v2/texH)
-
-interface CubeDef {
-	x: number
-	y: number
-	z: number
-	w: number
-	h: number
-	d: number
-	inflate: number
-	du: number
-	dv: number
+const themeStore = useTheming()
+const canvas = ref<HTMLCanvasElement>()
+let cleanup: (() => void) | undefined
+onScopeDispose(() => cleanup?.())
+function isDarkMode() {
+    if (themeStore.selectedTheme == 'system') {
+        return matchMedia('(prefers-color-scheme: dark)').matches
+    }
+    return ['dark', 'oled'].includes(themeStore.selectedTheme)
 }
 
-interface PartDef {
-	name: string
-	parent: 'root' | 'body'
-	offset: [number, number, number]
-	cubes: CubeDef[]
+function loadGLTF(url: string): Promise<GLTF> {
+    return new Promise((res, rej) => {
+        const loader = new GLTFLoader()
+        loader.load(
+            url,
+            (data) => {
+                res(data)
+            },
+            undefined,
+            rej,
+        )
+    })
 }
 
-const PARTS: PartDef[] = [
-	{
-		name: 'head',
-		parent: 'root',
-		offset: [0, -3.99, 0],
-		cubes: [{ x: -2.5, y: -5, z: -2.5, w: 5, h: 5, d: 5, inflate: 0, du: 0, dv: 0 }],
-	},
-	{
-		name: 'body',
-		parent: 'root',
-		offset: [0, -4, 0],
-		cubes: [
-			{ x: -1.5, y: 0, z: -1, w: 3, h: 4, d: 2, inflate: 0, du: 0, dv: 10 },
-			{ x: -1.5, y: 0, z: -1, w: 3, h: 5, d: 2, inflate: -0.2, du: 0, dv: 16 },
-		],
-	},
-	{
-		name: 'right_arm',
-		parent: 'body',
-		offset: [-1.75, 0.5, 0],
-		cubes: [{ x: -0.75, y: -0.5, z: -1, w: 1, h: 4, d: 2, inflate: -0.01, du: 23, dv: 0 }],
-	},
-	{
-		name: 'left_arm',
-		parent: 'body',
-		offset: [1.75, 0.5, 0],
-		cubes: [{ x: -0.25, y: -0.5, z: -1, w: 1, h: 4, d: 2, inflate: -0.01, du: 23, dv: 6 }],
-	},
-	{
-		name: 'right_wing',
-		parent: 'body',
-		offset: [-0.5, 0, 0.6],
-		cubes: [{ x: 0, y: 1, z: 0, w: 0, h: 5, d: 8, inflate: 0, du: 16, dv: 14 }],
-	},
-	{
-		name: 'left_wing',
-		parent: 'body',
-		offset: [0.5, 0, 0.6],
-		cubes: [{ x: 0, y: 1, z: 0, w: 0, h: 5, d: 8, inflate: 0, du: 16, dv: 14 }],
-	},
-]
-
-// 8 cube corners (mirror=false everywhere in the allay), matching javap slot order 19…26.
-// V0=(minX,minY,minZ) V1=(maxX,minY,minZ) V2=(maxX,maxY,minZ) V3=(minX,maxY,minZ)
-// V4=(minX,minY,maxZ) V5=(maxX,minY,maxZ) V6=(maxX,maxY,maxZ) V7=(minX,maxY,maxZ)
-// Inflate shrinks (min -= inflate, max += inflate), like CubeDeformation growth inverted.
-// U-slot offsets from javap: U1=du U2=du+d U3=du+d+w U4=du+d+2w U5=du+2d+w U6=du+2d+2w
-// V-slot offsets: V1=dv V2=dv+d V3=dv+d+h
-
-interface FaceDef {
-	n: [number, number, number]
-	// 4 vertex indices (in Corner order above) + 4 UV pixels (u,v) per Polygon remap
-	idx: [number, number, number, number]
-	uv: [number, number][]
+function createTip(position: THREE.Vector3, color: THREE.ColorRepresentation = 0x00ff00) {
+    const tipGeometry = new THREE.SphereGeometry(2)
+    const tipMaterial = new THREE.MeshBasicMaterial({ color })
+    const tipMesh = new THREE.Mesh(tipGeometry, tipMaterial)
+    tipMesh.position.copy(position)
+    return tipMesh
 }
 
-function buildCubeGeo(cube: CubeDef): THREE.BufferGeometry {
-	const { du, dv, x, y, z, w, h, d, inflate } = cube
-	const texW = TEX_SIZE
-	const texH = TEX_SIZE
-	const ex = inflate
-	const minX = x - ex
-	const maxX = x + w + ex
-	const minY = y - ex
-	const maxY = y + h + ex
-	const minZ = z - ex
-	const maxZ = z + d + ex
-	const V = [
-		[minX, minY, minZ],
-		[maxX, minY, minZ],
-		[maxX, maxY, minZ],
-		[minX, maxY, minZ],
-		[minX, minY, maxZ],
-		[maxX, minY, maxZ],
-		[maxX, maxY, maxZ],
-		[minX, maxY, maxZ],
-	]
+function createWaterMaterial(): THREE.ShaderMaterial {
+    return new THREE.ShaderMaterial({
+        uniforms: {
+            time: { value: 0 },
+            seed: { value: Math.random() * 83 + 17 },
+            color: { value: new THREE.Color(0.3, 0.3, 1.0) },
+        },
+        transparent: true,
+        vertexShader: `#define WATER_VERT
+varying vec2 vUv;
+void main() {
+    vUv = uv;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}`,
+        fragmentShader: `#define WATER_FRAG
+uniform float time;
+uniform float seed;
+uniform vec3 color;
+varying vec2 vUv;
 
-	const U1 = du
-	const U2 = du + d
-	const U3 = du + d + w
-	const U4 = du + d + 2 * w
-	const U5 = du + 2 * d + w
-	const U6 = du + 2 * d + 2 * w
-	const V1 = dv
-	const V2 = dv + d
-	const V3 = dv + d + h
-
-	const faces: FaceDef[] = [
-		{ n: [0, -1, 0], idx: [5, 4, 0, 1], uv: [[U3, V1], [U2, V1], [U2, V2], [U3, V2]] }, // DOWN(-y)
-		{ n: [0, 1, 0], idx: [2, 3, 7, 6], uv: [[U4, V2], [U3, V2], [U3, V1], [U4, V1]] }, // UP(+y)
-		{ n: [-1, 0, 0], idx: [0, 4, 7, 3], uv: [[U2, V2], [U1, V2], [U1, V3], [U2, V3]] }, // WEST(-x)
-		{ n: [0, 0, -1], idx: [1, 0, 3, 2], uv: [[U3, V2], [U2, V2], [U2, V3], [U3, V3]] }, // NORTH(-z)
-		{ n: [1, 0, 0], idx: [5, 1, 2, 6], uv: [[U5, V2], [U3, V2], [U3, V3], [U5, V3]] }, // EAST(+x)
-		{ n: [0, 0, 1], idx: [4, 5, 6, 7], uv: [[U6, V2], [U5, V2], [U5, V3], [U6, V3]] }, // SOUTH(+z)
-	]
-
-	// Each cube corner can carry a different UV per face, so we can't share verts:
-	// emit 6 faces × 4 corners, indexed via BufferGeometry.addGroup-free index buffer.
-	const positions: number[] = []
-	const normals: number[] = []
-	const uvs: number[] = []
-	for (const face of faces) {
-		const base = positions.length / 3
-		for (let k = 0; k < 4; k++) {
-			const vi = face.idx[k]
-			positions.push(V[vi][0], V[vi][1], V[vi][2])
-			normals.push(face.n[0], face.n[1], face.n[2])
-			const [u, v] = face.uv[k]
-			uvs.push(u / texW, 1 - v / texH)
-		}
-	}
-
-	const indices = []
-	for (let f = 0; f < faces.length; f++) {
-		const base = f * 4
-		indices.push(base, base + 1, base + 2, base, base + 2, base + 3)
-	}
-
-	const geo = new THREE.BufferGeometry()
-	geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
-	geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3))
-	geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2))
-	geo.setIndex(indices)
-	return geo
+vec2 randomGradient(vec2 p) {
+    float n = sin(dot(p, vec2(127.1, 311.7)));
+    float angle = fract(n * 43758.5453123) * 6.28318530718 * seed;
+    return vec2(cos(angle), sin(angle));
 }
 
-function buildBoxMesh(tex: THREE.Texture, cube: CubeDef): THREE.Mesh {
-	// Cutout only (like MC's entityCutoutNoCull): no transparency blending, so layered
-	// faces don't visually stack and the render order stays stable.
-	const mat = new THREE.MeshLambertMaterial({
-		map: tex,
-		alphaTest: 0.05,
-		side: THREE.DoubleSide,
-	})
-	return new THREE.Mesh(buildCubeGeo(cube), mat)
+float perlinNoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+
+    vec2 u = f * f * (3.0 - 2.0 * f);
+
+    vec2 g1 = randomGradient(i);
+    vec2 g2 = randomGradient(i + vec2(1.0, 0.0));
+    vec2 g3 = randomGradient(i + vec2(0.0, 1.0));
+    vec2 g4 = randomGradient(i + vec2(1.0, 1.0));
+
+    vec2 d1 = f;
+    vec2 d2 = f - vec2(1.0, 0.0);
+    vec2 d3 = f - vec2(0.0, 1.0);
+    vec2 d4 = f - vec2(1.0, 1.0);
+
+    float v1 = dot(g1, d1);
+    float v2 = dot(g2, d2);
+    float v3 = dot(g3, d3);
+    float v4 = dot(g4, d4);
+
+    return mix(mix(v1, v2, u.x), mix(v3, v4, u.x), u.y);
+}
+
+void main() {
+    float height = 0.0;
+    height += perlinNoise(vec2(vUv.x * 10.0, time * 0.8)) * 0.3;
+    height += perlinNoise(vec2(vUv.x * 5.0, time * 0.4)) * 0.35;
+    height += perlinNoise(vec2(vUv.x * 2.5, time * 0.2)) * 0.15;
+    height += perlinNoise(vec2(vUv.x * 2.0, time * 0.2)) * 0.2;
+    height = clamp(height, -1.0, 1.0);
+    height = height * 0.8 + 0.6;
+
+    float thickness = 0.008;
+    if(vUv.y < height - thickness) {
+        float scalar = 1.0 - height + vUv.y;
+        scalar = scalar * scalar * scalar * 0.6;
+        gl_FragColor = vec4(color, scalar);
+    } else if(vUv.y > height + thickness) {
+        gl_FragColor = vec4(0.0, 0.0, 0.0, 0.0);
+    } else {
+        gl_FragColor = vec4(color, 1.0);
+    }
+}`,
+    })
+}
+
+function createWater(material: THREE.ShaderMaterial, position: THREE.Vector3) {
+    const geometry = new THREE.PlaneGeometry(120, 16)
+    const waterMesh = new THREE.Mesh(geometry, material)
+    waterMesh.position.copy(position)
+    return waterMesh
+}
+
+function createCircleMaterial(): THREE.ShaderMaterial {
+    return new THREE.ShaderMaterial({
+        uniforms: {
+            color: { value: new THREE.Color(0.3, 0.3, 1.0) },
+        },
+        transparent: true,
+        vertexShader: `#define CIRCLE_VERT
+varying vec2 vUv;
+void main() {
+    vUv = uv;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}`,
+        fragmentShader: `#define CIRCLE_FRAG
+varying vec2 vUv;
+uniform vec3 color;
+float remap(float v, float inMin, float inMax, float outMin, float outMax) {
+  float t = (v - inMin) / (inMax - inMin);
+  return outMin + (outMax - outMin) * t;
+}
+void main() {
+    float dis = distance(vUv, vec2(0.5));
+    float thickness = 0.05;
+
+    gl_FragColor = vec4(0.0);
+    if(dis <= 0.35 && dis >= 0.35 - thickness) {
+        gl_FragColor = vec4(color, 0.8);
+    } else {
+        // emissive
+        float scalar = 0.0;
+        if(dis >= 0.35) {
+            scalar = clamp(0.5 - dis, 0.0, 0.15);
+            scalar = remap(scalar, 0.0, 0.15, 0.0, 1.0);
+        } else {
+            scalar = clamp(0.35 - dis, 0.0, 0.5);
+            scalar = remap(scalar, 0.0, 0.35, 1.0, 0.0);
+        }
+        scalar = clamp(scalar * scalar * scalar, 0.0, 1.0);
+        gl_FragColor = vec4(color, scalar);
+    }
+}`,
+    })
+}
+
+function createCircle(material: THREE.ShaderMaterial, position: THREE.Vector3) {
+    const geometry = new THREE.PlaneGeometry(0.6, 0.6)
+    const mesh = new THREE.Mesh(geometry, material)
+    mesh.position.copy(position)
+    return mesh
+}
+
+function disposeObject(object: THREE.Object3D) {
+    const geometries = new Set<THREE.BufferGeometry>()
+    const materials = new Set<THREE.Material>()
+    const textures = new Set<THREE.Texture>()
+    const bitmaps = new Set<ImageBitmap>()
+    object.traverse((child) => {
+        if (child instanceof THREE.SkinnedMesh) child.skeleton.dispose()
+        if (!('geometry' in child) || !('material' in child)) return
+        const renderable = child as THREE.Mesh
+        geometries.add(renderable.geometry)
+        const meshMaterials = Array.isArray(renderable.material)
+            ? renderable.material
+            : [renderable.material]
+        for (const material of meshMaterials) {
+            materials.add(material)
+            for (const value of Object.values(material)) {
+                if (value instanceof THREE.Texture) {
+                    textures.add(value)
+                    if (typeof ImageBitmap !== 'undefined' && value.image instanceof ImageBitmap) {
+                        bitmaps.add(value.image)
+                    }
+                }
+            }
+        }
+    })
+    for (const geometry of geometries) geometry.dispose()
+    for (const material of materials) material.dispose()
+    for (const texture of textures) texture.dispose()
+    for (const bitmap of bitmaps) bitmap.close()
+    object.clear()
 }
 
 function main() {
-	const canvas = document.querySelector<HTMLCanvasElement>('#about_scene')
-	if (!canvas) return console.error('No canvas')
+    const sceneCanvas = canvas.value
+    if (!sceneCanvas) return console.error('About scene canvas is unavailable')
 
-	let width = 0
-	let height = 0
-	let dpr = 1
+    let isUpdating = true
+    let animationFrame: number | undefined
+    let disposed = false
 
-	function resize() {
-		const rect = canvas.getBoundingClientRect()
-		width = rect.width
-		height = rect.height
-		dpr = window.devicePixelRatio || 1
-	}
+    const canvasSize = new THREE.Vector2(
+        Math.max(1, sceneCanvas.clientWidth),
+        Math.max(1, sceneCanvas.clientHeight),
+    )
 
-	resize()
+    const renderer = new THREE.WebGLRenderer({
+        antialias: true,
+        alpha: true,
+        canvas: sceneCanvas,
+    })
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
+    renderer.setSize(canvasSize.x, canvasSize.y, false)
 
-	const renderer = new THREE.WebGLRenderer({
-		canvas,
-		alpha: true,
-		antialias: false,
-	})
-	renderer.setClearColor(0x000000, 0)
+    // three@0.185 deprecates Clock; use a tiny elapsed-time helper instead.
+    const startedAt = performance.now()
+    const deltaAt = { last: startedAt }
 
-	const scene = new THREE.Scene()
-	// Wide depth range: the model is scaled up to ~19×, so its world z spans well past
-	// the default near/far planes and would get clipped (head front, wing tips).
-	const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, -1000, 1000)
-	camera.position.set(0, 0, 30)
-	camera.lookAt(0, 0, 0)
+    function nextDelta() {
+        const now = performance.now()
+        const dt = (now - deltaAt.last) / 1000
+        deltaAt.last = now
+        return dt
+    }
 
-	scene.add(new THREE.AmbientLight(0xffffff, 1.7))
-	const sun = new THREE.DirectionalLight(0xffffff, 1.3)
-	sun.position.set(2, 5, 8)
-	scene.add(sun)
-	const rim = new THREE.DirectionalLight(0x88ccff, 0.7)
-	rim.position.set(-3, -2, -4)
-	scene.add(rim)
+    function elapsedSeconds() {
+        return (performance.now() - startedAt) / 1000
+    }
 
-	let model: THREE.Group | null = null
-	let poseGroup: THREE.Group | null = null
-	let headBone: THREE.Group | null = null
-	let bodyBone: THREE.Group | null = null
-	let wingRight: THREE.Group | null = null
-	let wingLeft: THREE.Group | null = null
-	let armRight: THREE.Group | null = null
-	let armLeft: THREE.Group | null = null
-	let itemMesh: THREE.Mesh | null = null
+    const scene = new THREE.Scene()
 
-	function buildModel(tex: THREE.Texture) {
-		model = new THREE.Group()
-		// Entity models use +Y = down in Minecraft; flip so head points up on screen.
-		const flip = new THREE.Group()
-		flip.scale.set(1, -1, 1)
-		model.add(flip)
-		const pose = new THREE.Group()
-		// The allay faces -z (NORTH) in model space; turn it to face the camera at +z, then add the pose yaw.
-		pose.rotation.y = Math.PI + POSE_YAW
-		flip.add(pose)
-		poseGroup = pose
+    const camera = new THREE.PerspectiveCamera(30, canvasSize.x / canvasSize.y, 1, 3000)
+    camera.fov *= 0.7
+    camera.updateProjectionMatrix()
+    camera.position.set(-10, 5, 30)
+    camera.lookAt(0, 0, 0)
 
-		const boneGroups = new Map<string, THREE.Group>()
-		for (const part of PARTS) {
-			const [bx, by, bz] = part.offset
-			const bone = new THREE.Group()
-			bone.position.set(bx, by, bz)
-			for (const cube of part.cubes) bone.add(buildBoxMesh(tex, cube))
-			boneGroups.set(part.name, bone)
-			const parentName = part.parent === 'root' ? null : part.parent
-			const parent = parentName ? boneGroups.get(parentName) : pose
-			parent?.add(bone)
-			if (part.name === 'head') headBone = bone
-			else if (part.name === 'body') bodyBone = bone
-			else if (part.name === 'right_wing') wingRight = bone
-			else if (part.name === 'left_wing') wingLeft = bone
-			else if (part.name === 'right_arm') armRight = bone
-			else if (part.name === 'left_arm') armLeft = bone
-		}
-		scene.add(model)
-	}
+    const ambientLight = new THREE.AmbientLight(0xffffff)
+    scene.add(ambientLight)
 
-	function buildItem() {
-		const tex = new THREE.TextureLoader().load(diamondTextureUrl, (texture) => {
-			texture.magFilter = THREE.NearestFilter
-			texture.minFilter = THREE.NearestFilter
-			const geo = new THREE.BoxGeometry(1.1, 1.1, 1.1)
-			const mat = new THREE.MeshLambertMaterial({
-				map: texture,
-				alphaTest: 0.05,
-			})
-			itemMesh = new THREE.Mesh(geo, mat)
-			// MC coords inside the pose group (front is -z, +y is down):
-			// in front of the raised hands.
-			itemMesh.position.set(0, -1.7, -2.9)
-			itemMesh.rotation.set(0, Math.PI / 4, 0)
-			poseGroup?.add(itemMesh)
-		})
-		void tex
-	}
+    const dirLight = new THREE.DirectionalLight(0xffffff, 4.0)
+    dirLight.position.set(-30, 30, 28)
+    scene.add(dirLight)
 
-	function updateCamera() {
-		const halfW = width / 2
-		const halfH = height / 2
-		camera.left = -halfW
-		camera.right = halfW
-		camera.top = halfH
-		camera.bottom = -halfH
-		camera.updateProjectionMatrix()
-	}
+    scene.add(createTip(dirLight.position, 0xffff00))
+    scene.add(createTip(camera.position))
 
-	function resizeCanvas() {
-		resize()
-		renderer.setPixelRatio(dpr)
-		renderer.setSize(width, height, false)
-		updateCamera()
-	}
+    const accentColor =
+        getComputedStyle(document.documentElement).getPropertyValue('--color-brand').trim() ||
+        '#4444ff'
 
-	// ── Allay state ────────────────────────────────────────────────
-	let anchorX = 0
-	let anchorY = 0
-	let moveFromX = 0
-	let moveFromY = 0
-	let moveToX = 0
-	let moveToY = 0
-	let sizeFrom = 1
-	let sizeTo = 1
-	let currentSize = 1
+    const waterMaterial = createWaterMaterial()
+    waterMaterial.uniforms.color.value = new THREE.Color(accentColor).multiplyScalar(
+        isDarkMode() ? 0.6 : 2.4,
+    )
+    // .multiplyScalar(0.6)
+    // .multiplyScalar(2.4)
 
-	let phase: 'hover' | 'move' = 'hover'
-	let phaseElapsed = 0
-	let hoverDuration = HOVER_MIN_MS
+    scene.add(createWater(waterMaterial, new THREE.Vector3(0, -6.5, 4)))
+    scene.add(createWater(waterMaterial, new THREE.Vector3(2, -8, -10)))
+    scene.add(createWater(waterMaterial, new THREE.Vector3(16, -8, -26)))
 
-	let mouseSpeed = 0
-	let lastMouseX = 0
-	let lastMouseY = 0
-	let lastMouseTime = performance.now()
-	let mouseRelX = 0
-	let mouseRelY = 0
-	let isPointerDown = false
+    let mixer: THREE.AnimationMixer | undefined
+    async function load() {
+        const axlGLTF = await loadGLTF('/models/axolotl.gltf')
+        if (disposed) {
+            disposeObject(axlGLTF.scene)
+            return
+        }
 
-	let flapPhase = 0
-	let flapSpeed = 3.2
-	// Vanilla setupAnim's flyF = min(walkAnimationSpeed/0.3, 1): 0 while hovering, 1 while moving.
-	let moveBlend = 0
+        const axlModel = axlGLTF.scene
+        axlModel.scale.multiplyScalar(5)
+        axlModel.rotateY(Math.PI / 2)
+        axlModel.position.add(new THREE.Vector3(0, -2.5, 0))
+        scene.add(axlModel)
 
-	function baseSize() {
-		return Math.min(height * 0.62, 170)
-	}
+        const modelMixer = new THREE.AnimationMixer(axlModel)
+        mixer = modelMixer
+        const axlSwimAnim = axlGLTF.animations.filter((a) => a.name === 'swim')[0]
+        if (!axlSwimAnim) return console.error('Missing animation swim')
+        modelMixer.clipAction(axlSwimAnim).play()
 
-	function clampPosition(value: number, half: number, limit: number) {
-		const min = half + EDGE_MARGIN
-		const max = limit - half - EDGE_MARGIN
-		if (max < min) return limit / 2
-		return Math.min(Math.max(value, min), max)
-	}
+        // // Axl Label
+        // const axlLabelGLTF = await loadGLTF('/models/axl_label.glb')
+        // const axlLabel = axlLabelGLTF.scene
+        // axlLabel.scale.multiplyScalar(8)
+        // axlLabel.rotateY(-Math.PI / 2)
+        // axlLabel.position.set(0, 5.2, 0)
+        // scene.add(axlLabel)
 
-	function pickHoverTarget() {
-		const half = (baseSize() * sizeTo) / 2
-		moveToX = clampPosition(
-			EDGE_MARGIN + Math.random() * (width - EDGE_MARGIN * 2),
-			half,
-			width,
-		)
-		moveToY = clampPosition(
-			EDGE_MARGIN + Math.random() * (height - EDGE_MARGIN * 2),
-			half,
-			height,
-		)
-		sizeTo = SIZE_MIN + Math.random() * (SIZE_MAX - SIZE_MIN)
-	}
+        const originAxlModelPosition = axlModel.position.clone()
+        return function (deltaTime: number, elapsedTime: number) {
+            axlModel.position.set(
+                originAxlModelPosition.x,
+                originAxlModelPosition.y + Math.sin(elapsedTime),
+                originAxlModelPosition.z,
+            )
+            axlModel.rotation.y = Math.sin(elapsedTime * 0.3) * 0.2 + (Math.PI * 100) / 180
+            modelMixer.update(deltaTime)
+        }
+    }
+    let updateGLTF = (_deltaTime: number, _elapsedTime: number) => {}
+    void load()
+        .then((updateFn) => {
+            if (!disposed && updateFn) updateGLTF = updateFn
+        })
+        .catch((error) => console.error('Failed to load About scene model', error))
 
-	function update(deltaMs: number) {
-		phaseElapsed += deltaMs
+    const circleMaterial = createCircleMaterial()
+    circleMaterial.uniforms.color.value = new THREE.Color(accentColor).multiplyScalar(
+        isDarkMode() ? 1.2 : 3,
+    )
+    // .multiplyScalar(1.2)
+    // .multiplyScalar(3)
 
-		if (phase === 'hover') {
-			anchorX = moveToX
-			anchorY = moveToY
-			currentSize += (sizeTo - currentSize) * Math.min(deltaMs / 400, 1)
+    let circleMeshList: THREE.Mesh[] = []
+    let nextCircleCreateTime = 0.0
+    function updateCircle(deltaTime: number, elapsedTime: number) {
+        circleMeshList = circleMeshList.filter((m) => {
+            m.position.y += deltaTime * 2.0
+            if (m.position.y >= 32) {
+                scene.remove(m)
+                m.geometry.dispose()
+                return false
+            }
+            return true
+        })
 
-			if (phaseElapsed >= hoverDuration) {
-				phase = 'move'
-				phaseElapsed = 0
-				moveFromX = anchorX
-				moveFromY = anchorY
-				sizeFrom = currentSize
-				pickHoverTarget()
-			}
-		} else {
-			const progress = Math.min(phaseElapsed / MOVE_DURATION_MS, 1)
-			const eased =
-				progress < 0.5 ? 2 * progress * progress : 1 - Math.pow(-2 * progress + 2, 2) / 2
-			anchorX = moveFromX + (moveToX - moveFromX) * eased
-			anchorY = moveFromY + (moveToY - moveFromY) * eased
-			currentSize = sizeFrom + (sizeTo - sizeFrom) * eased
+        if (elapsedTime >= nextCircleCreateTime) {
+            nextCircleCreateTime = elapsedTime + Math.random() * 0.8
+            const circle = createCircle(
+                circleMaterial,
+                new THREE.Vector3(Math.random() * 64 - 32 - 12, -20, Math.random() * 6 + 1),
+            )
+            scene.add(circle)
+            circleMeshList.push(circle)
+        }
+    }
 
-			if (progress >= 1) {
-				phase = 'hover'
-				phaseElapsed = 0
-				hoverDuration = HOVER_MIN_MS + Math.random() * (HOVER_MAX_MS - HOVER_MIN_MS)
-			}
-		}
+    function animate(_time: number) {
+        if (isUpdating === false) return
+        animationFrame = requestAnimationFrame(animate)
 
-		// Vanilla flaps at a constant ~6.98 rad/s (ageInTicks*20*π/180 per tick ×20 tps);
-		// keep the interactive speed boost on top of that.
-		const baseFlap = 6.98
-		const targetSpeed = baseFlap * (1 + mouseSpeed * MOUSE_SPEED_BOOST + (isPointerDown ? 2.2 : 0))
-		flapSpeed += (targetSpeed - flapSpeed) * Math.min(deltaMs / 500, 1)
-		flapPhase += (deltaMs / 1000) * flapSpeed
+        const deltaTime = nextDelta()
+        const elapsedTime = elapsedSeconds()
 
-		const moveTarget = phase === 'move' ? 1 : 0
-		moveBlend += (moveTarget - moveBlend) * Math.min(deltaMs / 500, 1)
-	}
+        updateGLTF(deltaTime, elapsedTime)
+        waterMaterial.uniforms.time.value = elapsedTime
 
-	function draw(elapsedMs: number) {
-		if (!model) return
-		const size = baseSize() * currentSize
-		const unitsPerPx = size / MODEL_HEIGHT
+        updateCircle(deltaTime, elapsedTime)
 
-		const bobScale = phase === 'hover' ? 1 : 0.35
-		const bob = Math.sin(elapsedMs * 0.001 * BOB_FREQUENCY) * BOB_AMPLITUDE * bobScale
+        renderer.render(scene, camera)
+    }
+    animate(Date.now())
 
-		const wx = anchorX - width / 2
-		const wy = height / 2 - (anchorY + bob) - 4.5 * unitsPerPx
-		model.position.set(wx, wy, 0)
-		model.scale.setScalar(unitsPerPx)
+    const originCameraPosition = camera.position.clone()
+    function onMouseMove(event: MouseEvent) {
+        const mouseXOffsetRatio = ((event.clientX - innerWidth / 2) / innerWidth) * 2
+        const mouseYOffsetRatio = ((event.clientY - innerHeight / 2) / innerHeight) * 2
+        const newPosition = new THREE.Vector3(
+            originCameraPosition.x + mouseXOffsetRatio,
+            originCameraPosition.y + mouseYOffsetRatio * 0.5,
+            originCameraPosition.z,
+        )
+        camera.position.copy(newPosition)
+    }
 
-		const dvx = phase === 'move' ? moveToX - moveFromX : 0
-		const dvy = phase === 'move' ? moveToY - moveFromY : 0
-		const dirSpeed = Math.hypot(dvx, dvy)
+    function updateSize() {
+        if (!isUpdating || !sceneCanvas) return
+        const w = sceneCanvas.clientWidth
+        const h = sceneCanvas.clientHeight
+        if (w > 0 && h > 0) {
+            renderer.setSize(w, h, false)
+            camera.aspect = w / h
+            camera.updateProjectionMatrix()
+        }
+    }
 
-		if (headBone) {
-			const headTurn =
-				-POSE_YAW + THREE.MathUtils.clamp(-dvx * 0.0008, -0.9, 0.9) * Math.min(dirSpeed * 0.006, 1)
-			headBone.rotation.y =
-				headTurn + THREE.MathUtils.clamp(mouseRelX * 0.003, -0.6, 0.6) * (isPointerDown ? 0.25 : 1)
-			headBone.rotation.x = THREE.MathUtils.clamp(mouseRelY * 0.003, -0.4, 0.4)
-		}
-		// ── Vanilla AllayModel.setupAnim port (non-dancing branch, holding an item) ──
-		// The flip group mirrors the whole MC world (display = S·R_mc·v == S·R_3js·v),
-		// so bone rotation angles copy the MC values verbatim — no sign flips.
-		const flyF = moveBlend
-		// f5 = cos(k)*π*0.15 + walkAnimationSpeed  (k == flapPhase here)
-		const flap = Math.cos(flapPhase) * (Math.PI * 0.15) + flyF * 0.9
-		if (wingRight && wingLeft) {
-			// xRot = 25° when hovering, →0 while moving; yRot = ∓45° ± flap (the actual flapping axis)
-			const fold = 0.43633232 * (1 - flyF)
-			wingRight.rotation.x = fold
-			wingLeft.rotation.x = fold
-			wingRight.rotation.y = -0.7853982 + flap
-			wingLeft.rotation.y = 0.7853982 - flap
-		}
-		if (bodyBone) {
-			// body.xRot = flyF * 45° (leans forward while moving)
-			bodyBone.rotation.x = flyF * 0.7853982
-			bodyBone.rotation.z = Math.sin(elapsedMs * 0.0012) * 0.05 + dvx * 0.00012
-		}
-		if (armRight && armLeft) {
-			// hold=1: armSwing = lerp(flyF, -1.0472, -1.1345) → arms raised holding the item;
-			// zRot = ±25° spread, yRot = ∓16° inward (all holdingAnimationProgress terms).
-			const raise = -1.0471976 - 0.0872664 * flyF
-			armRight.rotation.x = raise
-			armLeft.rotation.x = raise
-			armRight.rotation.z = 0.43633232
-			armLeft.rotation.z = -0.43633232
-			armRight.rotation.y = 0.27925268
-			armLeft.rotation.y = -0.27925268
-		}
-		if (itemMesh) itemMesh.rotation.y += 0.02
-	}
+    const resizeObserver = new ResizeObserver(updateSize)
+    resizeObserver.observe(sceneCanvas)
+    updateSize()
 
-	function onMouseMove(event: MouseEvent) {
-		const now = performance.now()
-		const dt = Math.max(now - lastMouseTime, 1)
-		const dx = event.clientX - lastMouseX
-		const dy = event.clientY - lastMouseY
-		const instant = Math.hypot(dx, dy) / dt
-		mouseSpeed += (instant - mouseSpeed) * MOUSE_SPEED_SMOOTH
-
-		const rect = canvas.getBoundingClientRect()
-		mouseRelX = event.clientX - (rect.left + rect.width / 2)
-		mouseRelY = event.clientY - (rect.top + rect.height / 2)
-
-		lastMouseX = event.clientX
-		lastMouseY = event.clientY
-		lastMouseTime = now
-	}
-
-	let isUpdating = true
-	let lastTime = performance.now()
-	const startTime = lastTime
-
-	function animate(now: number) {
-		if (!isUpdating) return
-		requestAnimationFrame(animate)
-
-		const deltaMs = Math.min(now - lastTime, 64)
-		lastTime = now
-		const elapsedMs = now - startTime
-
-		if (!model) return
-
-		update(deltaMs)
-		draw(elapsedMs)
-		renderer.render(scene, camera)
-	}
-
-	function positionInitially() {
-		const half = (baseSize() * currentSize) / 2
-		moveToX = clampPosition(width / 2, half, width)
-		moveToY = clampPosition(height / 2, half, height)
-		anchorX = moveToX
-		anchorY = moveToY
-		hoverDuration = HOVER_MIN_MS + Math.random() * (HOVER_MAX_MS - HOVER_MIN_MS)
-	}
-
-	new THREE.TextureLoader().load(allayTextureUrl, (texture) => {
-		texture.magFilter = THREE.NearestFilter
-		texture.minFilter = THREE.NearestFilter
-		buildModel(texture)
-		buildItem()
-		positionInitially()
-		updateCamera()
-	})
-
-	function onPointerDown() {
-		isPointerDown = true
-	}
-
-	function onPointerUp() {
-		isPointerDown = false
-	}
-
-	const ro2 = new ResizeObserver(resizeCanvas)
-	ro2.observe(canvas)
-	resizeCanvas()
-
-	addEventListener('mousemove', onMouseMove)
-	canvas.addEventListener('pointerdown', onPointerDown)
-	window.addEventListener('pointerup', onPointerUp)
-	requestAnimationFrame(animate)
-
-	onScopeDispose(() => {
-		isUpdating = false
-		removeEventListener('mousemove', onMouseMove)
-		canvas.removeEventListener('pointerdown', onPointerDown)
-		window.removeEventListener('pointerup', onPointerUp)
-		ro2.disconnect()
-	})
+    addEventListener('mousemove', onMouseMove)
+    cleanup = () => {
+        disposed = true
+        isUpdating = false
+        if (animationFrame !== undefined) cancelAnimationFrame(animationFrame)
+        removeEventListener('mousemove', onMouseMove)
+        resizeObserver.disconnect()
+        mixer?.stopAllAction()
+        if (mixer) mixer.uncacheRoot(mixer.getRoot())
+        mixer = undefined
+        updateGLTF = () => {}
+        for (const circle of circleMeshList) {
+            scene.remove(circle)
+            circle.geometry.dispose()
+        }
+        circleMeshList = []
+        circleMaterial.dispose()
+        disposeObject(scene)
+        renderer.renderLists.dispose()
+        renderer.forceContextLoss()
+        renderer.dispose()
+    }
 }
 
 onMounted(main)
 </script>
-
 <style>
-#about_scene {
-	background: linear-gradient(
-		to bottom,
-		color-mix(in srgb, var(--color-brand) 36%, var(--surface-1) 100%),
-		#00000000 40%
-	);
+.about-scene-canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    background: linear-gradient(
+        to bottom,
+        color-mix(in srgb, var(--color-brand) 36%, var(--surface-1) 100%),
+        #00000000 40%
+    );
 }
 </style>

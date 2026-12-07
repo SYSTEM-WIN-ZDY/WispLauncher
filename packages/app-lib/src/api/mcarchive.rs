@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 use crate::State;
 use crate::util::fetch::INSECURE_REQWEST_CLIENT;
 use serde::{Deserialize, Serialize};
@@ -209,9 +212,9 @@ pub async fn get_file_by_sha256(
 pub async fn download_file(file: &McArchiveFile) -> crate::Result<Vec<u8>> {
     let url = file.download_url().ok_or_else(|| {
         crate::ErrorKind::InputError(
-			"MCArchive does not expose a verifiable direct archive URL for this file"
-				.to_string(),
-		)
+            "MCArchive does not expose a verifiable direct archive URL for this file"
+                .to_string(),
+        )
     })?;
     let state = State::get().await?;
     let _permit = state.download_semaphore.0.acquire().await?;

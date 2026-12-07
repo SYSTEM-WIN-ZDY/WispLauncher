@@ -1,9 +1,13 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import type {
     AbstractPopupNotificationManager,
     AbstractWebNotificationManager,
     CreationFlowContextValue,
     CreationFlowModal,
-    SymlinkMethodChoice,
+    WebNotification,
 } from '@modrinth/ui'
 import { defineMessages, useVIntl } from '@modrinth/ui'
 import { join } from '@tauri-apps/api/path'
@@ -16,30 +20,19 @@ import type ModpackAlreadyInstalledModal from '@/components/ui/modal/ModpackAlre
 import { trackEvent } from '@/helpers/analytics'
 import { get_project_versions, get_search_results } from '@/helpers/cache.js'
 import { getCurseForgeFiles, hasCompatibleCurseForgeFile } from '@/helpers/curseforge'
+import { errorText } from '@/helpers/error-text'
 import { install_job_listener } from '@/helpers/events.js'
-import { import_instance } from '@/helpers/import.js'
 import {
     type CreatePackLocation,
     install_create_instance,
     install_create_modpack_instance,
     install_get_modpack_preview,
     type InstallJobSnapshot,
-    wait_for_install_job,
 } from '@/helpers/install'
-import { check_symlink_capability, list } from '@/helpers/instance'
+import { list } from '@/helpers/instance'
+import { type ChooseImportMethod, startLauncherImport } from '@/helpers/launcher-import'
 import { get_loader_versions as getLoaderManifest } from '@/helpers/metadata.js'
 import type { InstanceLoader } from '@/helpers/types'
-
-const symlinkMessages = defineMessages({
-    unsupportedTitle: {
-        id: 'app.symlink-capability.unsupported.title',
-        defaultMessage: 'Shared instances are unavailable',
-    },
-    unsupportedBody: {
-        id: 'app.symlink-capability.unsupported',
-        defaultMessage: 'This system does not support creating symbolic links.',
-    },
-})
 
 const modpackMessages = defineMessages({
     installing: {
@@ -53,6 +46,10 @@ const modpackMessages = defineMessages({
     installingFile: {
         id: 'app.drop.installing-file',
         defaultMessage: 'Installing {name}...',
+    },
+    previewFailed: {
+        id: 'app.drop.modpack-preview-failed',
+        defaultMessage: 'Could not open the modpack {name}',
     },
     unknownFileType: {
         id: 'app.drop.unknown-force-analysis-title',
@@ -173,59 +170,21 @@ export function setupCreationModal(
                             launcherName: launcher.name,
                             path: launcher.path,
                             instanceName: name,
-                            instancePath: instanceData?.path ?? '',
+                            instancePath: instanceData?.version_path ?? instanceData?.path ?? '',
                         })
                     }
                 }
 
                 if (instanceEntries.length === 0) return
 
-                // Show SymlinkMethodCards for user to choose copy vs symlink
-                const capability = await check_symlink_capability()
-                if (capability === 'unsupported') {
-                    notificationManager.addNotification({
-                        type: 'error',
-                        title: formatMessage(symlinkMessages.unsupportedTitle),
-                        text: formatMessage(symlinkMessages.unsupportedBody),
-                    })
-                    return
-                }
-
-                const chooseImportMethod: (options: {
-                    instanceNames: string[]
-                    symlinkCapable: 'supported' | 'requires_admin' | 'unsupported'
-                }) => Promise<SymlinkMethodChoice[]> = inject('chooseImportMethod')!
-
-                const choices = await chooseImportMethod({
-                    instanceNames: instanceEntries.map((e) => e.instanceName),
-                    symlinkCapable: capability,
-                })
-
-                if (choices.length === 0) return
-
-                const choiceByInstanceName = new Map(
-                    choices.map((choice) => [choice.instanceName, choice]),
+                const chooseImportMethod: ChooseImportMethod = inject('chooseImportMethod')!
+                const { confirmed, finished } = await startLauncherImport(
+                    instanceEntries,
+                    chooseImportMethod,
+                    handleError,
                 )
-
-                for (const entry of instanceEntries) {
-                    const choice = choiceByInstanceName.get(entry.instanceName)
-                    try {
-                        const job = await import_instance(
-                            entry.launcherType,
-                            entry.path,
-                            entry.instanceName,
-                            choice?.symlink ?? false,
-                            entry.instancePath,
-                            undefined,
-                            undefined,
-                            undefined,
-                            choice?.gameDirOverride ?? null,
-                        )
-                        await wait_for_install_job(job.job_id)
-                    } catch (error) {
-                        handleError(error)
-                    }
-                }
+                if (confirmed === 0) return
+                await finished
                 trackEvent('InstanceCreate', { source: 'CreationModalImport' })
                 return
             }
@@ -304,7 +263,7 @@ export function setupCreationModal(
 
     async function doInstallModpackFile(
         location: CreatePackLocation,
-        options: { autoCloseMs?: number | null; existingNotify?: { id: number } } = {},
+        options: { autoCloseMs?: number | null; existingNotify?: WebNotification } = {},
     ) {
         const existingNotify = options.existingNotify
         const installingNotify =
@@ -320,24 +279,30 @@ export function setupCreationModal(
             handleError(e)
             return null
         })
-        if (!job) return
+        if (!job) return false
 
         // Single-use listener that auto-cleans up when the job reaches a terminal state
-        const unlisten = await install_job_listener((updatedJob: InstallJobSnapshot) => {
-            if (updatedJob.job_id !== job.job_id) return
+        try {
+            const unlisten = await install_job_listener((updatedJob: InstallJobSnapshot) => {
+                if (updatedJob.job_id !== job.job_id) return
 
-            if (updatedJob.status === 'succeeded') {
-                notificationManager.removeNotification(installingNotify.id)
-                notificationManager.addNotification({
-                    title: formatMessage(modpackMessages.installed),
-                    type: 'success',
-                })
-                unlisten()
-            } else if (['failed', 'canceled', 'interrupted'].includes(updatedJob.status)) {
-                notificationManager.removeNotification(installingNotify.id)
-                unlisten()
-            }
-        })
+                if (updatedJob.status === 'succeeded') {
+                    notificationManager.removeNotification(installingNotify.id)
+                    notificationManager.addNotification({
+                        title: formatMessage(modpackMessages.installed),
+                        type: 'success',
+                    })
+                    unlisten()
+                } else if (['failed', 'canceled', 'interrupted'].includes(updatedJob.status)) {
+                    notificationManager.removeNotification(installingNotify.id)
+                    unlisten()
+                }
+            })
+        } catch (error) {
+            notificationManager.removeNotification(installingNotify.id)
+            handleError(error)
+        }
+        return true
     }
 
     async function handleModpackDuplicateCreateAnyway() {
@@ -402,12 +367,16 @@ export function setupCreationModal(
 
             if (!isMrpack) {
                 // .zip needs preview to determine manifest
-                const preview = await install_get_modpack_preview(location).catch((e) => {
+                const preview = await install_get_modpack_preview(location).catch((error) => {
                     notificationManager.removeNotification(currentNotify.id)
-                    handleError(e)
+                    notificationManager.addNotification({
+                        title: formatMessage(modpackMessages.previewFailed, { name: fileName }),
+                        text: errorText(error),
+                        type: 'error',
+                    })
                     return null
                 })
-                if (!preview) return
+                if (!preview) return false
 
                 if (preview.unknownFile) {
                     notificationManager.removeNotification(currentNotify.id)
@@ -425,18 +394,18 @@ export function setupCreationModal(
                             await doInstallModpackFile(location)
                         }
                     }, fileName)
-                    return
+                    return true
                 }
             }
 
             if (persistUntilDone) {
-                await doInstallModpackFile(location, { existingNotify: currentNotify })
-            } else {
-                await doInstallModpackFile(location)
+                return await doInstallModpackFile(location, { existingNotify: currentNotify })
             }
+            return await doInstallModpackFile(location)
         } catch (e) {
             notificationManager.removeNotification(currentNotify?.id)
             handleError(e as Error)
+            return false
         }
     }
 

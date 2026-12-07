@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -54,7 +57,13 @@ impl McArchiveProvider {
         query: &ProviderQuery,
     ) -> ResourceResult<ProviderValue> {
         match query {
+            ProviderQuery::UpdateCandidates { .. } => {
+                Err(ResourceError::Unsupported(
+                    "MCArchive has no batch update index".into(),
+                ))
+            }
             ProviderQuery::ProjectProtocol { .. }
+            | ProviderQuery::CurseForgeFilesProtocol { .. }
             | ProviderQuery::ReleaseProtocol { .. }
             | ProviderQuery::ReleasesProtocol { .. }
             | ProviderQuery::SearchProtocol { .. } => {
@@ -350,6 +359,7 @@ impl RemoteProject {
     fn document(self) -> ResourceResult<ProjectDocument> {
         let protocol = Some(protocol_projection(serde_json::to_value(&self)?));
         Ok(ProjectDocument {
+            owner: None,
             protocol,
             metadata: SourceProjectMetadata {
                 environments: vec![],

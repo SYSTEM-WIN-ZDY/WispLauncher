@@ -1,6 +1,7 @@
-import assert from 'node:assert/strict'
-import test from 'node:test'
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
 
+import { expect, it } from 'vitest'
 import { reactive } from 'vue'
 
 import {
@@ -11,8 +12,15 @@ import {
     restoreUpgradeFlow,
     upgradeProjectPath,
 } from '../../../helpers/upgrade-return-state.ts'
+import type { UpgradeFlowSnapshot } from './flow.ts'
 
-test('upgrade return snapshot is one-shot and instance-scoped', () => {
+// The store only serializes routing identity; the plan and target fixtures below
+// are intentionally partial DTOs.
+function parkedSnapshot<T extends object>(snapshot: T): T & UpgradeFlowSnapshot {
+    return snapshot as unknown as T & UpgradeFlowSnapshot
+}
+
+it('upgrade return snapshot is one-shot and instance-scoped', () => {
     clearUpgradeFlow()
     const snapshot = {
         instanceId: 'instance-a',
@@ -25,15 +33,15 @@ test('upgrade return snapshot is one-shot and instance-scoped', () => {
         result: null,
     }
     parkUpgradeFlow(snapshot)
-    assert.equal(consumeUpgradeFlow('instance-b', snapshot.returnFullPath), null)
-    assert.deepEqual(consumeUpgradeFlow('instance-a', snapshot.returnFullPath), snapshot)
-    assert.equal(consumeUpgradeFlow('instance-a', snapshot.returnFullPath), null)
+    expect(consumeUpgradeFlow('instance-b', snapshot.returnFullPath)).toBe(null)
+    expect(consumeUpgradeFlow('instance-a', snapshot.returnFullPath)).toEqual(snapshot)
+    expect(consumeUpgradeFlow('instance-a', snapshot.returnFullPath)).toBe(null)
 })
 
 for (const route of ['compatibility', 'customize', 'confirm']) {
-    test(`${route} return hydrates the parked plan before consuming it`, () => {
+    it(`${route} return hydrates the parked plan before consuming it`, () => {
         clearUpgradeFlow()
-        const snapshot = {
+        const snapshot = parkedSnapshot({
             instanceId: 'instance-a',
             returnFullPath: `/instance/instance-a/upgrade/${route}`,
             targetEnvironment: { gameVersion: '26.1.2' },
@@ -42,21 +50,21 @@ for (const route of ['compatibility', 'customize', 'confirm']) {
             sharedUpgradeMode: null,
             activeJobId: null,
             result: null,
-        } as never
+        })
         parkUpgradeFlow(snapshot)
         let hydratedPlanId: string | undefined
         const restored = restoreUpgradeFlow('instance-a', snapshot.returnFullPath, (value) => {
             hydratedPlanId = value.plan?.id
         })
-        assert.equal(hydratedPlanId, 'same-plan')
-        assert.equal(restored?.plan?.id, 'same-plan')
-        assert.equal(peekUpgradeFlow('instance-a'), null)
+        expect(hydratedPlanId).toBe('same-plan')
+        expect(restored?.plan?.id).toBe('same-plan')
+        expect(peekUpgradeFlow('instance-a')).toBe(null)
     })
 }
 
-test('confirm project return restores plan and confirm choices without replanning', () => {
+it('confirm project return restores plan and confirm choices without replanning', () => {
     clearUpgradeFlow()
-    const snapshot = {
+    const snapshot = parkedSnapshot({
         instanceId: 'instance-a',
         returnFullPath: '/instance/instance-a/upgrade/confirm',
         targetEnvironment: { gameVersion: '26.1.2' },
@@ -70,22 +78,21 @@ test('confirm project return restores plan and confirm choices without replannin
         sharedUpgradeMode: 'direct',
         activeJobId: null,
         result: null,
-    } as never
+    })
     parkUpgradeFlow(snapshot)
-    let restoredSnapshot: typeof snapshot | null = null
-    restoreUpgradeFlow('instance-a', snapshot.returnFullPath, (value) => {
-        restoredSnapshot = value as typeof snapshot
+    const restored = restoreUpgradeFlow('instance-a', snapshot.returnFullPath, (value) => {
+        expect(value.plan?.id).toBe('same-plan')
     })
 
-    assert.equal(restoredSnapshot?.plan.id, 'same-plan')
-    assert.deepEqual(restoredSnapshot?.targetEnvironment, snapshot.targetEnvironment)
-    assert.deepEqual(restoredSnapshot?.plan.selectedSolution, snapshot.plan.selectedSolution)
-    assert.deepEqual(restoredSnapshot?.plan.customConstraints, snapshot.plan.customConstraints)
-    assert.equal(restoredSnapshot?.createFullBackup, false)
-    assert.equal(restoredSnapshot?.sharedUpgradeMode, 'direct')
+    expect(restored?.plan?.id).toBe('same-plan')
+    expect(restored?.targetEnvironment).toEqual(snapshot.targetEnvironment)
+    expect(restored?.plan?.selectedSolution).toEqual(snapshot.plan.selectedSolution)
+    expect(restored?.plan?.customConstraints).toEqual(snapshot.plan.customConstraints)
+    expect(restored?.createFullBackup).toBe(false)
+    expect(restored?.sharedUpgradeMode).toBe('direct')
 })
 
-test('failed hydration leaves the parked snapshot available', () => {
+it('failed hydration leaves the parked snapshot available', () => {
     clearUpgradeFlow()
     const snapshot = {
         instanceId: 'instance-a',
@@ -98,22 +105,22 @@ test('failed hydration leaves the parked snapshot available', () => {
         result: null,
     }
     parkUpgradeFlow(snapshot)
-    assert.throws(() =>
+    expect(() =>
         restoreUpgradeFlow('instance-a', snapshot.returnFullPath, () => {
             throw new Error('hydrate failed')
         }),
-    )
-    assert.deepEqual(peekUpgradeFlow('instance-a'), snapshot)
+    ).toThrow()
+    expect(peekUpgradeFlow('instance-a')).toEqual(snapshot)
 })
 
-test('confirm project title routes match trusted provider routes only', () => {
-    assert.equal(upgradeProjectPath('modrinth', 'P7dR8mSH'), '/project/P7dR8mSH')
-    assert.equal(upgradeProjectPath('curseforge', '123'), '/project/curseforge/123')
-    assert.equal(upgradeProjectPath('local', 'pack'), null)
-    assert.equal(upgradeProjectPath(null, 'unidentified'), null)
+it('confirm project title routes match trusted provider routes only', () => {
+    expect(upgradeProjectPath('modrinth', 'P7dR8mSH')).toBe('/project/P7dR8mSH')
+    expect(upgradeProjectPath('curseforge', '123')).toBe('/project/curseforge/123')
+    expect(upgradeProjectPath('local', 'pack')).toBe(null)
+    expect(upgradeProjectPath(null, 'unidentified')).toBe(null)
 })
 
-test('upgrade return snapshot detaches reactive flow DTOs', () => {
+it('upgrade return snapshot detaches reactive flow DTOs', () => {
     clearUpgradeFlow()
     const snapshot = reactive({
         instanceId: 'reactive-instance',
@@ -127,6 +134,6 @@ test('upgrade return snapshot detaches reactive flow DTOs', () => {
     })
     parkUpgradeFlow(snapshot)
     snapshot.createFullBackup = false
-    assert.equal(peekUpgradeFlow('reactive-instance')?.createFullBackup, true)
-    assert.equal(consumeUpgradeFlow('wrong-instance', snapshot.returnFullPath), null)
+    expect(peekUpgradeFlow('reactive-instance')?.createFullBackup).toBe(true)
+    expect(consumeUpgradeFlow('wrong-instance', snapshot.returnFullPath)).toBe(null)
 })

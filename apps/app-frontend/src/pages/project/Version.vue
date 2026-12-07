@@ -1,3 +1,7 @@
+<!-- SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors -->
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <template>
     <div class="flex flex-col">
         <router-link
@@ -167,7 +171,7 @@ function buildProjectHref(path: string): string {
             for (const v of val) {
                 if (v != null) params.append(key, v)
             }
-        } else if (val) {
+        } else if (val || (['g', 'l'].includes(key) && val === '')) {
             params.append(key, String(val))
         }
     }
@@ -250,5 +254,6 @@ watch(
     },
 )
 
-await refreshEnrichment()
+// Dependency names are auxiliary metadata; the version itself renders without waiting for them.
+void refreshEnrichment()
 </script>

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import { beforeEach, expect, it, vi } from 'vitest'
 
 import { getCurseForgeFiles, getCurseForgeFilesPage } from './curseforge'
@@ -23,7 +26,7 @@ function page(start: number, count: number, cursor: string | null) {
         exhaustedSources: [],
         sourceFailures: [],
         requestId: 'test',
-    } as Awaited<ReturnType<typeof resourceReleases>>
+    } as unknown as Awaited<ReturnType<typeof resourceReleases>>
 }
 
 beforeEach(() => {

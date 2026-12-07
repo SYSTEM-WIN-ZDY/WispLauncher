@@ -1,9 +1,12 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 export type LabCategoryFilter = 'all' | 'creation' | 'maintenance' | 'world'
 export type LabFavoriteFilter = 'all' | 'favorite' | 'unfavorite'
 
-const LAB_FAVORITE_TOOL_IDS_STORAGE_KEY = 'wisp-lab-favorite-tool-ids'
-const LAB_CATEGORY_FILTER_STORAGE_KEY = 'wisp-lab-category-filter'
-const LAB_FAVORITE_FILTER_STORAGE_KEY = 'wisp-lab-favorite-filter'
+const LAB_FAVORITE_TOOL_IDS_STORAGE_KEY = 'axolotl-lab-favorite-tool-ids'
+const LAB_CATEGORY_FILTER_STORAGE_KEY = 'axolotl-lab-category-filter'
+const LAB_FAVORITE_FILTER_STORAGE_KEY = 'axolotl-lab-favorite-filter'
 
 function readStringArray(key: string): string[] {
     try {

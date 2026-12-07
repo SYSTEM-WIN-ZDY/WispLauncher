@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import { queryOptions } from '@tanstack/vue-query'
 
 import {
@@ -11,12 +15,16 @@ import {
 export const instanceKeys = {
     all: ['instances'] as const,
     list: () => ['instances', 'list'] as const,
+    detail: (instanceId: string) => ['instances', 'detail', instanceId] as const,
 }
 
 export function instanceListQueryOptions() {
     return queryOptions({
         queryKey: instanceKeys.list(),
         queryFn: list,
+        networkMode: 'always',
+        staleTime: 5_000,
+        retry: false,
     })
 }
 

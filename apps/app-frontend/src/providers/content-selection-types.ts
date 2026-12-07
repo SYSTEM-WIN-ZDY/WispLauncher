@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import type { BrowseInstallPreferences, BrowseSelectedProject } from '@modrinth/ui'
 import { createContext, defineMessages } from '@modrinth/ui'
 import type { ComputedRef, Ref } from 'vue'
@@ -39,10 +42,16 @@ export interface ContentSelectionContext {
     state: Ref<ContentSelectionState>
     progress: Ref<{ completed: number; total: number }>
     errorKeys: Ref<Set<string>>
-    refreshInstances: (preferredId?: string | null) => Promise<GameInstance | null>
+    refreshInstances: (
+        preferredId?: string | null,
+        isCurrent?: () => boolean,
+    ) => Promise<GameInstance | null>
     refreshInstalledIdentities: () => Promise<void>
     setTarget: (instance: GameInstance | null) => void
-    add: (item: ContentSelectionItem) => Promise<boolean>
+    add: (
+        item: ContentSelectionItem,
+        resolveVersion?: (isCurrent: () => boolean) => Promise<string | null | undefined>,
+    ) => Promise<boolean>
     remove: (key: string) => void
     clear: () => void
     isSelected: (key: string) => boolean

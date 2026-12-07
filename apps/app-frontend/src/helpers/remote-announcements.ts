@@ -1,4 +1,5 @@
-//! Remote announcement helpers.
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
 
 export type RemoteAnnouncement = {
     id: string
@@ -12,21 +13,6 @@ export type RemoteAnnouncement = {
     published_at: string
     action_url: string | null
     action_label: string | null
-}
-
-/**
- * Shape accepted from remote payloads. `starts_at`, `summary`, `ends_at`,
- * `action_url` and `action_label` are optional; the rest are required.
- */
-type RemoteAnnouncementInput = Omit<
-    RemoteAnnouncement,
-    'starts_at' | 'ends_at' | 'summary' | 'action_url' | 'action_label'
-> & {
-    starts_at?: string
-    summary?: string
-    ends_at?: string
-    action_url?: string
-    action_label?: string
 }
 
 export function safeAnnouncementUrl(value: unknown): string | null {
@@ -47,7 +33,7 @@ export function parseAnnouncements(value: unknown): RemoteAnnouncement[] | null 
     const ids = new Set<string>()
     for (const entry of value) {
         if (!entry || typeof entry !== 'object') continue
-        const item = entry as Partial<RemoteAnnouncementInput>
+        const item = entry as Record<string, unknown>
         if (
             typeof item.id !== 'string' ||
             item.id.length > 100 ||
@@ -61,10 +47,10 @@ export function parseAnnouncements(value: unknown): RemoteAnnouncement[] | null 
                 (typeof item.summary !== 'string' || item.summary.length > 300)) ||
             !['modal', 'notification'].includes(String(item.type)) ||
             !['low', 'normal', 'high', 'critical'].includes(String(item.priority)) ||
+            typeof item.starts_at !== 'string' ||
+            !Number.isFinite(Date.parse(item.starts_at)) ||
             typeof item.published_at !== 'string' ||
             !Number.isFinite(Date.parse(item.published_at)) ||
-            (item.starts_at != null &&
-                (typeof item.starts_at !== 'string' || !Number.isFinite(Date.parse(item.starts_at)))) ||
             (item.ends_at != null &&
                 (typeof item.ends_at !== 'string' || !Number.isFinite(Date.parse(item.ends_at)))) ||
             (item.action_label != null &&
@@ -74,17 +60,11 @@ export function parseAnnouncements(value: unknown): RemoteAnnouncement[] | null 
             continue
         ids.add(item.id)
         items.push({
-            id: item.id,
-            title: item.title,
-            content: item.content,
-            type: item.type ?? 'notification',
-            priority: item.priority ?? 'normal',
-            starts_at: item.starts_at ?? item.published_at,
-            ends_at: item.ends_at ?? null,
-            published_at: item.published_at,
-            action_url: item.action_url ?? null,
-            action_label: item.action_label ?? null,
+            ...item,
             summary: item.summary ?? null,
+            ends_at: item.ends_at ?? null,
+            action_label: item.action_label ?? null,
+            action_url: item.action_url ?? null,
         } as RemoteAnnouncement)
     }
     const rank = { low: 0, normal: 1, high: 2, critical: 3 }
@@ -103,5 +83,5 @@ export function announcementKey(item: RemoteAnnouncement) {
     return item.id + ':' + item.published_at
 }
 
-export const REMOTE_ANNOUNCEMENTS_UPDATED_EVENT = 'wisp:remote-announcements-updated'
-export const OPEN_REMOTE_ANNOUNCEMENT_CENTER_EVENT = 'wisp:open-remote-announcement-center'
+export const REMOTE_ANNOUNCEMENTS_UPDATED_EVENT = 'axolotl:remote-announcements-updated'
+export const OPEN_REMOTE_ANNOUNCEMENT_CENTER_EVENT = 'axolotl:open-remote-announcement-center'

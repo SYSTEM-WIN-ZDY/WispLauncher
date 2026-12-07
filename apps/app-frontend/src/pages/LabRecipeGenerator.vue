@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup lang="ts">
 import {
     ClipboardCopyIcon,
@@ -19,16 +22,7 @@ import {
     Toggle,
     useVIntl,
 } from '@modrinth/ui'
-import {
-    computed,
-    inject,
-    onBeforeUnmount,
-    reactive,
-    ref,
-    shallowRef,
-    useTemplateRef,
-    watch,
-} from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, shallowRef, useTemplateRef, watch } from 'vue'
 
 import BrewingRecipeOptions from '@/components/lab/recipe-generator/BrewingRecipeOptions.vue'
 import InstanceExportModal from '@/components/lab/recipe-generator/InstanceExportModal.vue'
@@ -38,8 +32,8 @@ import RecipeItemIcon from '@/components/lab/recipe-generator/RecipeItemIcon.vue
 import RecipeSlotGrid from '@/components/lab/recipe-generator/RecipeSlotGrid.vue'
 import TagPalette from '@/components/lab/recipe-generator/TagPalette.vue'
 import { useResultCountWheel } from '@/composables/lab/useResultCountWheel'
+import { errorText } from '@/helpers/error-text'
 import { createRequestGeneration } from '@/helpers/request-generation'
-import potionItems from '@/lab/recipe-generator/assets/vanilla/potion-items.json'
 import { drawCountOnCanvas } from '@/lab/recipe-generator/count-display'
 import {
     createDatapackDescription,
@@ -53,7 +47,6 @@ import {
 import { getSlotDisplay, type SlotDisplay } from '@/lab/recipe-generator/display'
 import { parseIdentifier } from '@/lab/recipe-generator/identifier'
 import { exportDatapackToWorld } from '@/lab/recipe-generator/instance-export'
-import { resolveRecipeItemName } from '@/lab/recipe-generator/item-names'
 import { categoryMessages, recipeTypeMessages } from '@/lab/recipe-generator/messages'
 import { getCurrentRecipeName } from '@/lab/recipe-generator/naming'
 import {
@@ -69,12 +62,7 @@ import {
     RECIPE_IMAGE_WIDTH,
     type RecipeLayoutSlotBox,
 } from '@/lab/recipe-generator/recipe-layouts'
-import {
-    buildSlotContext,
-    type LoadedVersionResources,
-    loadVersionResources,
-    TEXTURE_ATLAS,
-} from '@/lab/recipe-generator/resources'
+import { buildSlotContext } from '@/lab/recipe-generator/slot-context'
 import type {
     CustomItem,
     CustomTag,
@@ -98,12 +86,18 @@ import {
     supportsSmithingTrimPattern,
     supportsVanillaTagList,
 } from '@/lab/recipe-generator/versions'
+import potionItems from '@/lab/shared/minecraft/assets/vanilla/potion-items.json'
+import { resolveRecipeItemName } from '@/lab/shared/minecraft/item-names'
+import {
+    type LoadedVersionResources,
+    loadVersionResources,
+    TEXTURE_ATLAS,
+} from '@/lab/shared/minecraft/resources'
 
 const { addNotification, handleError } = injectNotificationManager()
 const { formatMessage, locale } = useVIntl()
 
 const store = reactive(loadRecipeProject())
-const replayOnboarding = inject<(mode: 'brewing') => Promise<void>>('replayOnboarding')
 let projectSaveTimer: ReturnType<typeof setTimeout> | undefined
 watch(
     store,
@@ -518,7 +512,7 @@ const autoPlaceSlots = computed<RecipeSlot[]>(() => {
     }
 })
 
-const RECIPE_SLOT_MIME_TYPE = 'application/x-wisp-recipe-slot'
+const RECIPE_SLOT_MIME_TYPE = 'application/x-axolotl-recipe-slot'
 const TWO_BY_TWO_DISABLED_SLOTS = new Set<RecipeSlot>([
     'crafting.3',
     'crafting.6',
@@ -728,7 +722,7 @@ async function loadResources(version: JavaVersionId) {
         )
             return
         resources.value = null
-        resourceError.value = error instanceof Error ? error.message : String(error)
+        resourceError.value = errorText(error)
     } finally {
         if (resourceRequests.isCurrent(request, store.selectedVersion))
             loadingResources.value = false
@@ -1305,7 +1299,7 @@ function slotEditorSlots(type: RecipeType): RecipeSlot[] {
 </script>
 
 <template>
-    <main class="recipe-generator-page" data-onboarding-id="recipe-generator-workspace">
+    <main class="recipe-generator-page">
         <header class="recipe-generator-header">
             <h1 class="recipe-generator-title">{{ formatMessage(messages.title) }}</h1>
             <div class="recipe-header-actions">
@@ -1368,16 +1362,16 @@ function slotEditorSlots(type: RecipeType): RecipeSlot[] {
                         </button>
                         <span class="recipe-row-actions">
                             <button
+                                v-tooltip="formatMessage(messages.cloneRecipe)"
                                 type="button"
-                                :title="formatMessage(messages.cloneRecipe)"
                                 :aria-label="formatMessage(messages.cloneRecipe)"
                                 @click.stop="cloneRecipe(recipe.id)"
                             >
                                 <PlusIcon />
                             </button>
                             <button
+                                v-tooltip="formatMessage(messages.deleteRecipe)"
                                 type="button"
-                                :title="formatMessage(messages.deleteRecipe)"
                                 :aria-label="formatMessage(messages.deleteRecipe)"
                                 @click.stop="deleteRecipe(recipe.id)"
                             >
@@ -1451,7 +1445,7 @@ function slotEditorSlots(type: RecipeType): RecipeSlot[] {
                             <Combobox
                                 v-model="currentRecipe.nameMode"
                                 :options="
-                                    ['auto', 'manual'].map((value) => ({
+                                    (['auto', 'manual'] as const).map((value) => ({
                                         value,
                                         label: nameModeLabel(value),
                                     }))
@@ -1580,7 +1574,6 @@ function slotEditorSlots(type: RecipeType): RecipeSlot[] {
                     <BrewingRecipeOptions
                         v-if="currentRecipe.recipeType === 'brewing' && currentRecipe.brewing"
                         v-model="currentRecipe.brewing"
-                        @guide="replayOnboarding?.('brewing')"
                     />
                     <label v-if="showNotificationOption" class="recipe-toggle-row">
                         <span>{{ formatMessage(messages.showNotification) }}</span>
@@ -1638,12 +1631,15 @@ function slotEditorSlots(type: RecipeType): RecipeSlot[] {
                             </div>
                             <div
                                 v-else
-                                v-tooltip="resultWheelHint(entry.targetSlot)"
+                                v-tooltip="
+                                    resultWheelHint(entry.targetSlot) ??
+                                    slotDisplayFor(entry.targetSlot)?.label
+                                "
                                 class="recipe-layout-hotspot"
                                 :data-recipe-slot="entry.targetSlot"
                                 :style="slotBoxStyle(entry.box)"
                                 @click="onHotspotClick(entry.targetSlot)"
-                                @wisp-recipe-slot-drop="
+                                @axolotl-recipe-slot-drop="
                                     onSlotDropEvent($event, entry.targetSlot)
                                 "
                                 @dragover="onHotspotDragOver"
@@ -1693,12 +1689,12 @@ function slotEditorSlots(type: RecipeType): RecipeSlot[] {
                             <button
                                 v-for="option in trimPatternOptions"
                                 :key="option.pattern"
+                                v-tooltip="option.display.label"
                                 type="button"
                                 class="recipe-trim-pattern-option"
                                 :class="{
                                     active: currentRecipe.smithing.trimPattern === option.id,
                                 }"
-                                :title="option.display.label"
                                 :aria-label="option.display.label"
                                 @click="selectTrimPattern(option.id)"
                             >
@@ -1823,6 +1819,7 @@ function slotEditorSlots(type: RecipeType): RecipeSlot[] {
                         class="recipe-custom-item-row"
                     >
                         <RecipeItemIcon
+                            v-tooltip="item.name"
                             :display="{
                                 label: item.name,
                                 texture: item.texture || null,
@@ -1834,18 +1831,18 @@ function slotEditorSlots(type: RecipeType): RecipeSlot[] {
                         />
                         <span class="min-w-0 flex-1 truncate text-xs">{{ item.name }}</span>
                         <button
+                            v-tooltip="formatMessage(messages.editCustomItemAction)"
                             type="button"
                             class="recipe-delete-custom"
-                            :title="formatMessage(messages.editCustomItemAction)"
                             :aria-label="formatMessage(messages.editCustomItemAction)"
                             @click="openCustomItemModal(item)"
                         >
                             <PencilIcon />
                         </button>
                         <button
+                            v-tooltip="formatMessage(messages.deleteCustomItem)"
                             type="button"
                             class="recipe-delete-custom"
-                            :title="formatMessage(messages.deleteCustomItem)"
                             :aria-label="formatMessage(messages.deleteCustomItem)"
                             @click="deleteCustomItem(item.uid)"
                         >

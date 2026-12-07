@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 use std::path::PathBuf;
 
 use crate::state::{DirectoryInfo, Instance};
@@ -73,26 +76,31 @@ impl InstanceRuntimeAdapter {
     pub(crate) fn game_dir(&self) -> PathBuf {
         match self {
             Self::AxolotlManaged { game_dir } => game_dir.clone(),
-            Self::MinecraftShared { direct } => match direct.resolve() {
-                Ok(resolved) => resolved.game_dir,
-                Err(error) => {
-                    tracing::warn!(
-                        %error,
-                        "Falling back after the external instance version chain could not be resolved"
-                    );
-                    direct.dot_minecraft.clone()
-                }
-            },
-            Self::MinecraftIsolated { direct } => match direct.resolve() {
-                Ok(resolved) => resolved.game_dir,
-                Err(error) => {
-                    tracing::warn!(
-                        %error,
-                        "Falling back to the external instance version directory"
-                    );
-                    direct.version_dir()
-                }
-            },
+            // Explicit roots don't depend on the merged version manifest.
+            Self::MinecraftShared { direct }
+                if direct.game_dir_mode
+                    == Some(super::ExternalGameDirMode::Shared) =>
+            {
+                direct.dot_minecraft.clone()
+            }
+            Self::MinecraftIsolated { direct }
+                if direct.game_dir_mode
+                    == Some(super::ExternalGameDirMode::Isolated)
+                    || direct.dialect
+                        == super::LinkedLauncherDialect::Generic =>
+            {
+                direct.version_dir()
+            }
+            // Path-only callers can still browse a present folder before its
+            // version JSON exists. Launch validates the manifest separately.
+            Self::MinecraftShared { direct } => direct.resolve().map_or_else(
+                |_| direct.dot_minecraft.clone(),
+                |resolved| resolved.game_dir,
+            ),
+            Self::MinecraftIsolated { direct } => direct.resolve().map_or_else(
+                |_| direct.version_dir(),
+                |resolved| resolved.game_dir,
+            ),
         }
     }
 

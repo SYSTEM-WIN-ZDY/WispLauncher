@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
 import test from 'node:test'
@@ -45,6 +48,18 @@ test('webhook retries stay byte-identical despite volatile metadata and asset or
     })
     assert.equal(JSON.stringify(createUpdateServerPayload(catalog, release, tag)), original)
     assert.equal(JSON.parse(original).event_id, `github-${tag}-123-v2`)
+})
+
+test('preserve multi-platform updater targets in the webhook payload', () => {
+    const { catalog, release } = fixture()
+    catalog.artifacts[0].targetPlatforms = ['darwin-aarch64', 'darwin-x86_64']
+
+    const payload = createUpdateServerPayload(catalog, release, tag)
+
+    assert.deepEqual(payload.catalog.artifacts[0].targetPlatforms, [
+        'darwin-aarch64',
+        'darwin-x86_64',
+    ])
 })
 
 test('reject draft metadata, temporary URLs and mismatched checksums before notifying', () => {

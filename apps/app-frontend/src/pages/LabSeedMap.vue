@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup lang="ts">
 import {
     ChevronDownIcon,
@@ -12,7 +15,6 @@ import {
     HashIcon,
     HistoryIcon,
     ImportIcon,
-    InfoIcon,
     LandmarkIcon,
     LayersIcon,
     MinusIcon,
@@ -31,6 +33,7 @@ import {
     Admonition,
     Button,
     Checkbox,
+    ColorPicker,
     Combobox,
     defineMessages,
     injectNotificationManager,
@@ -45,7 +48,6 @@ import {
 import {
     computed,
     defineAsyncComponent,
-    inject,
     nextTick,
     onBeforeUnmount,
     onMounted,
@@ -65,7 +67,7 @@ import SeedMapStructureDetails from '@/components/lab/seed-map/SeedMapStructureD
 import SeedMapWorldImportModal, {
     type SeedMapWorldImport,
 } from '@/components/lab/seed-map/SeedMapWorldImportModal.vue'
-import { loadMinecraftItemImage } from '@/lab/recipe-generator/item-images'
+import { errorText } from '@/helpers/error-text'
 import {
     applyShareQuery,
     clearSeedMapHistory,
@@ -145,6 +147,7 @@ import {
     seedMapTileLevel,
     type SeedMapTileView,
 } from '@/lab/seed-map/tile-layer'
+import { loadMinecraftItemImage } from '@/lab/shared/minecraft/item-images'
 
 const SeedMapUndergroundPreview = defineAsyncComponent(
     () => import('@/components/lab/seed-map/SeedMapUndergroundPreview.vue'),
@@ -170,6 +173,11 @@ type Selection = {
 type ActivePointer = {
     x: number
     y: number
+}
+
+type DimensionView = {
+    center: { x: number; z: number }
+    selection: Selection | null
 }
 
 type SeedMapElevation = (typeof SEED_MAP_ELEVATIONS)[number]
@@ -245,9 +253,9 @@ const activePointers = new Map<number, ActivePointer>()
 const pointer = reactive({ id: -1, startX: 0, startY: 0, centerX: 0, centerZ: 0, moved: false })
 const viewport = reactive({ width: 0, height: 0 })
 let requestEpoch = 0
-let refreshTimer: ReturnType<typeof window.setTimeout> | undefined
-let saveTimer: ReturnType<typeof window.setTimeout> | undefined
-let longPressTimer: ReturnType<typeof window.setTimeout> | undefined
+let refreshTimer: number | undefined
+let saveTimer: number | undefined
+let longPressTimer: number | undefined
 let redrawFrame: number | undefined
 let panFrame: number | undefined
 let pendingPanCenter: { x: number; z: number } | undefined
@@ -257,8 +265,8 @@ let pinchDistance = 0
 let wheelMode: 'trackpad' | 'wheel' | undefined
 let wheelGestureStartedAt = 0
 let wheelDelta = 0
-let wheelTimer: ReturnType<typeof window.setTimeout> | undefined
-let trackpadTimer: ReturnType<typeof window.setTimeout> | undefined
+let wheelTimer: number | undefined
+let trackpadTimer: number | undefined
 let wheelAnchor = { x: 0, y: 0 }
 let suppressPointerSelection = false
 let centerOnNextSpawn = false
@@ -267,10 +275,17 @@ let spawnRequest: { key: string; promise: Promise<SeedMapSpawnPoint> } | undefin
 let disposed = false
 let pendingHistorySource: SeedMapHistorySource | null = null
 let pendingHistoryLabels: { instanceName?: string; worldName?: string } = {}
-let historyTimer: ReturnType<typeof window.setTimeout> | undefined
-let progressTimer: ReturnType<typeof window.setTimeout> | undefined
+let historyTimer: number | undefined
+let progressTimer: number | undefined
 let applyingSharedState = false
 let biomeLookupToken = 0
+const dimensionViews = new Map<SeedMapDimension, DimensionView>()
+let dimensionViewAfterSwitch: DimensionView | null = null
+let linkedDimensionView: {
+    dimension: SeedMapDimension
+    convertedSelection: Selection | null
+    original: DimensionView
+} | null = null
 
 const formatRelativeTime = useRelativeTime()
 
@@ -389,7 +404,6 @@ const messages = defineMessages({
         defaultMessage: 'Result limit reached. Select fewer ore types to see more positions.',
     },
     undergroundMode: { id: 'app.lab.seed-map.underground-mode', defaultMessage: 'Underground' },
-    advancedTour: { id: 'app.lab.seed-map.advanced-tour', defaultMessage: 'Map exploration guide' },
     abandonedCamp: {
         id: 'app.lab.seed-map.feature.abandoned-camp',
         defaultMessage: 'Abandoned camp',
@@ -611,7 +625,7 @@ const availableVersions = computed(() =>
         .map((profile) => profile.version)
         .sort(compareSeedMapVersions),
 )
-const dimensions = computed(
+const dimensions = computed<SeedMapDimension[]>(
     () => selectedProfile.value?.dimensions ?? ['overworld', 'nether', 'end'],
 )
 const scale = computed(() => 4 ** workspace.zoom)
@@ -634,7 +648,6 @@ const layoutLayer = createSeedMapLayoutLayer(getSeedMapStructureDetails, () => {
     redraw()
 })
 let layoutRefreshTimer: ReturnType<typeof setTimeout> | undefined
-const replayOnboarding = inject<(mode: 'seed-map') => Promise<void>>('replayOnboarding')
 const structureQuery = computed<SeedMapStructureQuery | null>(() =>
     selection.value?.feature
         ? {
@@ -949,6 +962,8 @@ watch(
     (seed, previousSeed) => {
         if (seed === previousSeed) return
         stashActiveProgress()
+        dimensionViews.clear()
+        linkedDimensionView = null
         activeHistoryId = seedMapHistoryId(seed.trim().slice(0, 256), workspace.edition)
         const entry = historyEntries.value.find((item) => item.id === activeHistoryId)
         workspace.completedFeatures = entry ? [...entry.completedFeatures] : []
@@ -1129,7 +1144,15 @@ watch(
         if (dimension === 'nether') workspace.contourLines = false
         ensureDimensionOreSelection()
         resetOreYRange()
-        selection.value = null
+        const view = dimensionViewAfterSwitch
+        dimensionViewAfterSwitch = null
+        if (!view) {
+            linkedDimensionView = null
+            selection.value = null
+            return
+        }
+        workspace.center = { ...view.center }
+        selection.value = view.selection ? { ...view.selection } : null
     },
 )
 
@@ -1730,12 +1753,8 @@ async function retryMap() {
         ensureProfile()
         scheduleRefresh(0)
     } catch (error) {
-        mapError.value = error instanceof Error ? error.message : String(error)
+        mapError.value = errorText(error)
     }
-}
-async function startMapGuide() {
-    if (document.fullscreenElement) await document.exitFullscreen()
-    await replayOnboarding?.('seed-map')
 }
 
 function scheduleRefresh(delay = 80) {
@@ -1819,8 +1838,7 @@ async function requestFeatures(epoch: number) {
         features.value = result
         redraw()
     } catch (error) {
-        if (epoch === requestEpoch)
-            mapError.value = error instanceof Error ? error.message : String(error)
+        if (epoch === requestEpoch) mapError.value = errorText(error)
     }
 }
 
@@ -2383,7 +2401,7 @@ function clearOres() {
 
 function resetOres() {
     const current = new Set(dimensionOres.value.map((ore) => ore.kind))
-    const defaultOre = workspace.dimension === 'nether' ? 'netherite' : 'diamond'
+    const defaultOre: SeedMapOreKind = workspace.dimension === 'nether' ? 'netherite' : 'diamond'
     workspace.selectedOres = [
         ...workspace.selectedOres.filter((ore) => !current.has(ore)),
         ...(current.has(defaultOre) ? [defaultOre] : []),
@@ -2573,7 +2591,7 @@ async function copyTeleport() {
 async function copyShareLink() {
     try {
         const query = new URLSearchParams(createShareQuery(workspace))
-        await navigator.clipboard.writeText(`wisp://lab/seed-map?${query.toString()}`)
+        await navigator.clipboard.writeText(`axolotl://lab/seed-map?${query.toString()}`)
         addNotification({ type: 'success', title: formatMessage(messages.shareCopied) })
     } catch (error) {
         handleError(error)
@@ -2610,13 +2628,76 @@ function onFullscreenChange() {
 function clampWorldCoordinate(value: number) {
     return Math.min(Math.max(value, -30_000_000), 30_000_000)
 }
+
+function currentDimensionView(): DimensionView {
+    return {
+        center: { x: workspace.center.x, z: workspace.center.z },
+        selection: selection.value ? { ...selection.value } : null,
+    }
+}
+
+function sameSelectedPoint(current: Selection | null, converted: Selection | null) {
+    if (!current) return true
+    if (!converted) return false
+    return current.x === converted.x && current.z === converted.z
+}
+
+function areLinkedDimensions(from: SeedMapDimension, to: SeedMapDimension) {
+    return (from === 'overworld' || from === 'nether') && (to === 'overworld' || to === 'nether')
+}
+
+function linkedCoordinate(value: number, from: SeedMapDimension) {
+    return clampWorldCoordinate(from === 'nether' ? value * 8 : Math.floor(value / 8))
+}
+
+function linkedView(view: DimensionView, from: SeedMapDimension): DimensionView {
+    if (!view.selection) return { center: { ...view.center }, selection: null }
+    const selection = {
+        x: Math.round(linkedCoordinate(view.selection.x, from)),
+        z: Math.round(linkedCoordinate(view.selection.z, from)),
+    }
+    return { center: { ...selection }, selection }
+}
+
+function selectDimension(dimension: SeedMapDimension) {
+    const previous = workspace.dimension
+    if (dimension === previous) return
+    const current = currentDimensionView()
+    dimensionViews.set(previous, current)
+    if (areLinkedDimensions(previous, dimension)) {
+        const visited = linkedDimensionView
+        if (
+            visited &&
+            visited.dimension === previous &&
+            sameSelectedPoint(current.selection, visited.convertedSelection)
+        ) {
+            dimensionViewAfterSwitch = {
+                center: visited.original.center,
+                selection: current.selection ? visited.original.selection : null,
+            }
+            linkedDimensionView = null
+        } else {
+            const converted = linkedView(current, previous)
+            dimensionViewAfterSwitch = converted
+            linkedDimensionView = {
+                dimension,
+                convertedSelection: converted.selection,
+                original: current,
+            }
+        }
+    } else {
+        linkedDimensionView = null
+        dimensionViewAfterSwitch = dimensionViews.get(dimension) ?? null
+    }
+    workspace.dimension = dimension
+}
 </script>
 
 <template>
     <main
-        class="seed-map-page mx-auto flex h-full min-h-0 w-full max-w-[110rem] flex-col gap-3 p-4"
+        class="seed-map-page mx-auto flex h-full min-h-0 w-full max-w-[110rem] flex-col gap-3 overflow-y-auto p-4"
     >
-        <header class="flex min-h-9 items-center justify-between gap-3">
+        <header class="flex min-h-9 shrink-0 items-center justify-between gap-3">
             <div class="min-w-0">
                 <h1 class="m-0 truncate text-xl font-bold text-[var(--color-text-primary)]">
                     {{ formatMessage(messages.title) }}
@@ -2642,7 +2723,7 @@ function clampWorldCoordinate(value: number) {
             </div>
         </header>
 
-        <section data-onboarding-id="seed-map-toolbar" class="seed-map-toolbar">
+        <section class="seed-map-toolbar shrink-0">
             <div class="toolbar-primary">
                 <div class="control-group seed-map-edition">
                     <span class="control-label">{{ formatMessage(messages.edition) }}</span>
@@ -2807,7 +2888,7 @@ function clampWorldCoordinate(value: number) {
                             :color="workspace.dimension === dimension ? 'brand' : undefined"
                             class="dimension-option"
                             :aria-pressed="workspace.dimension === dimension"
-                            @click="workspace.dimension = dimension"
+                            @click="selectDimension(dimension)"
                         >
                             {{ dimensionLabel(dimension) }}
                         </Button>
@@ -2884,14 +2965,14 @@ function clampWorldCoordinate(value: number) {
             ></Admonition
         >
 
+        <!-- Preserve room for the map's overlaid controls; shorter windows scroll this page. -->
         <section
             ref="fullscreenContainer"
-            class="seed-map-experience min-h-0 flex-1 bg-surface-1"
-            data-onboarding-id="seed-map-workspace"
+            class="seed-map-experience min-h-[20rem] flex-1 bg-surface-1"
             tabindex="0"
             @keydown="onMapKeydown"
         >
-            <div class="layer-strip border border-surface-5 bg-surface-2">
+            <div class="layer-strip shrink-0 border border-surface-5 bg-surface-2">
                 <div class="layer-strip-heading">
                     <span>{{
                         formatMessage(
@@ -2935,18 +3016,9 @@ function clampWorldCoordinate(value: number) {
                             :type="workspace.displayMode === 'underground' ? 'colored' : 'quiet'"
                             :disabled="!undergroundSupported"
                             size="2xs"
-                            data-onboarding-id="seed-map-underground-mode"
                             @click="setDisplayMode('underground')"
                             ><LayersIcon />{{ formatMessage(messages.undergroundMode) }}</Button
                         >
-                        <Button
-                            type="quiet"
-                            icon-only
-                            :aria-label="formatMessage(messages.advancedTour)"
-                            data-onboarding-id="seed-map-advanced-guide"
-                            @click="startMapGuide"
-                            ><InfoIcon
-                        /></Button>
                     </div>
                     <div class="flex items-center gap-1">
                         <Button
@@ -3179,12 +3251,11 @@ function clampWorldCoordinate(value: number) {
 
             <SeedMapSplitView
                 :open="!!structureQuery || !!selectedArea"
-                class="seed-map-workspace-panes min-h-[32rem] rounded-b-[var(--radius-md)] border-x border-b border-surface-5"
+                class="seed-map-workspace-panes min-h-0 rounded-b-[var(--radius-md)] border-x border-b border-surface-5"
             >
                 <template #default="{ canvasSize, visibleSize }">
                     <div
                         class="seed-map-canvas-shell relative min-h-0 min-w-0 flex-1 overflow-hidden bg-surface-2"
-                        data-onboarding-id="seed-map-canvas"
                         @contextmenu.prevent
                     >
                         <canvas
@@ -3487,11 +3558,9 @@ function clampWorldCoordinate(value: number) {
                                         v-model="markerName"
                                         :placeholder="formatMessage(messages.markerName)"
                                     />
-                                    <input
+                                    <ColorPicker
                                         v-model="markerColor"
-                                        type="color"
-                                        class="marker-color-input"
-                                        :aria-label="formatMessage(messages.markerColor)"
+                                        :label="formatMessage(messages.markerColor)"
                                     />
                                 </div>
                                 <div class="mt-3 flex flex-wrap gap-2">
@@ -3627,8 +3696,10 @@ function clampWorldCoordinate(value: number) {
                                 :highlighted-biomes="workspace.highlightedBiomes"
                                 :available-biome-ids="selectedProfile?.biomes"
                                 :available-dimensions="dimensions"
-                                :container="isFullscreen ? fullscreenContainer : undefined"
-                                @update:dimension="workspace.dimension = $event"
+                                :container="
+                                    isFullscreen ? (fullscreenContainer ?? undefined) : undefined
+                                "
+                                @update:dimension="selectDimension($event)"
                                 @update:enabled="workspace.highlightBiomeEnabled = $event"
                                 @update:highlighted-biomes="workspace.highlightedBiomes = $event"
                             />
@@ -3708,11 +3779,9 @@ function clampWorldCoordinate(value: number) {
                                     v-model="markerName"
                                     :placeholder="formatMessage(messages.markerName)"
                                 />
-                                <input
+                                <ColorPicker
                                     v-model="markerColor"
-                                    type="color"
-                                    class="size-9 rounded border border-surface-4 bg-surface-3"
-                                    :aria-label="formatMessage(messages.markerColor)"
+                                    :label="formatMessage(messages.markerColor)"
                                 />
                             </div>
                             <div class="flex flex-wrap items-center gap-2">
@@ -4052,8 +4121,6 @@ function clampWorldCoordinate(value: number) {
 }
 
 .seed-map-experience:fullscreen .seed-map-workspace-panes {
-    /* The normal map has a 32rem minimum for usability; fullscreen must be able
-	 * to shrink so the toolbar and canvas do not push the surface past the viewport. */
     min-height: 0;
 }
 
@@ -4496,15 +4563,6 @@ function clampWorldCoordinate(value: number) {
     white-space: nowrap;
 }
 
-.marker-color-input {
-    width: 2.25rem;
-    height: 2.25rem;
-    border: 1px solid var(--surface-5);
-    border-radius: var(--radius-sm);
-    background: var(--surface-4);
-    padding: 0.2rem;
-}
-
 @media (max-width: 1200px) {
     .toolbar-primary {
         grid-template-columns: minmax(11rem, 1fr) minmax(8rem, 0.7fr);
@@ -4537,6 +4595,10 @@ function clampWorldCoordinate(value: number) {
 }
 
 @media (max-width: 900px) {
+    .seed-map-workspace-panes {
+        min-height: 32rem;
+    }
+
     .seed-map-page {
         height: auto;
         min-height: 100%;

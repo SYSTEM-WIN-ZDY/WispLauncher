@@ -57,7 +57,7 @@
     "message": "Fejlett renderelés"
   },
   "app.appearance-settings.color-theme.description": {
-    "message": "Válaszd ki a WispLauncherhoz a kívánt színsémát."
+    "message": "Válaszd ki a Axolotl Launcherhoz a kívánt színsémát."
   },
   "app.appearance-settings.color-theme.title": {
     "message": "Téma"
@@ -154,9 +154,6 @@
   },
   "app.browse.server-instance-content-warning": {
     "message": "A tartalom hozzáadása ronthatja a kompatibilitást a szerverhez való csatlakozáskor. A hozzáadott tartalom elveszik, ha frissíted a szerverprofil tartalmát."
-  },
-  "app.browse.server.installing": {
-    "message": "Letöltés..."
   },
   "app.content-install.no-compatible-versions": {
     "message": "Nincs a(z) {compatibilityLabel} verziónak megfelelő elérhető verzió. Válassz ki egy verziót, ha mégis telepíteni szeretnéd. A függőségek nem települnek automatikusan."
@@ -381,10 +378,10 @@
     "message": "Bejelentkezés"
   },
   "app.skins.sign-in.description": {
-    "message": "Kérlek jelentkezz be a Minecraft-fiókodba, hogy használni tudd a WispLauncher kinézetkezelési funkcióit."
+    "message": "Kérlek jelentkezz be a Minecraft-fiókodba, hogy használni tudd a Axolotl Launcher kinézetkezelési funkcióit."
   },
-  "app.skins.sign-in.wisp-alt": {
-    "message": "WispLauncher"
+  "app.skins.sign-in.axolotl-alt": {
+    "message": "Axolotl Launcher"
   },
   "app.skins.sign-in.title": {
     "message": "Kérlek jelentkezz be"
@@ -393,10 +390,10 @@
     "message": "Kinézetváltó"
   },
   "app.update-popup.body.download-complete": {
-    "message": "A WispLauncher v{version} letöltése befejeződött. Frissítéshez válaszd ki a Frissítés opciót, vagy az alkalmazás a bezárásakor automatikusan frissül."
+    "message": "A Axolotl Launcher v{version} letöltése befejeződött. Frissítéshez válaszd ki a Frissítés opciót, vagy az alkalmazás a bezárásakor automatikusan frissül."
   },
   "app.update-popup.body.metered": {
-    "message": "A WispLauncher v{version} már elérhető! Mivel mérhető hálózaton vagy, nem töltöttük le automatikusan."
+    "message": "A Axolotl Launcher v{version} már elérhető! Mivel mérhető hálózaton vagy, nem töltöttük le automatikusan."
   },
   "app.update-popup.changelog": {
     "message": "Változásnapló"
@@ -436,69 +433,6 @@
   },
   "app.world.world-item.players-online": {
     "message": "{count} online"
-  },
-  "friends.action.add-friend": {
-    "message": "Barát hozzáadása"
-  },
-  "friends.action.view-friend-requests": {
-    "message": "{count} barát {count, plural, other {kérelem}}"
-  },
-  "friends.add-friend.submit": {
-    "message": "Barátkérelem elküldése"
-  },
-  "friends.add-friend.title": {
-    "message": "Barát hozzáadása"
-  },
-  "friends.add-friend.username.description": {
-    "message": "Más is lehet, mint a Minecraft felhasználóneve!"
-  },
-  "friends.add-friend.username.placeholder": {
-    "message": "Barát Modrinth felhasználóneve..."
-  },
-  "friends.add-friend.username.title": {
-    "message": "Mi a barátod Modrinth felhasználóneve?"
-  },
-  "friends.add-friends-to-share": {
-    "message": "<link>Vegyél fel barátokat</link>, hogy lásd mivel játszanak!"
-  },
-  "friends.friend.cancel-request": {
-    "message": "Barátkérelem visszavonása"
-  },
-  "friends.friend.remove-friend": {
-    "message": "Barát eltávolítása"
-  },
-  "friends.friend.request-sent": {
-    "message": "Barátkérelem elküldve"
-  },
-  "friends.friend.view-profile": {
-    "message": "Profil megtekintése"
-  },
-  "friends.heading": {
-    "message": "Barátok"
-  },
-  "friends.heading.active": {
-    "message": "Aktív"
-  },
-  "friends.heading.offline": {
-    "message": "Offline"
-  },
-  "friends.heading.online": {
-    "message": "Online"
-  },
-  "friends.heading.pending": {
-    "message": "Jóváhagyásra vár"
-  },
-  "friends.no-friends-match": {
-    "message": "Nincsen \"{query}\" nevű barátod"
-  },
-  "friends.search-friends-placeholder": {
-    "message": "Keresés a barátaid között..."
-  },
-  "friends.section.heading": {
-    "message": "{title} - {count}"
-  },
-  "friends.sign-in-to-add-friends": {
-    "message": "<link>Lépj be Modrinth fiókodba</link>, hogy felvehess barátokat és lásd mivel játszanak!"
   },
   "instance.add-server.add-and-play": {
     "message": "Hozzáadás és csatlakozás"

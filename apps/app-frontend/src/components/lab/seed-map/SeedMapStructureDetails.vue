@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup lang="ts">
 import {
     CheckCircleIcon,
@@ -10,7 +13,6 @@ import {
 import { Button, Combobox, defineMessages, useVIntl } from '@modrinth/ui'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 
-import { loadMinecraftItemImage } from '@/lab/recipe-generator/item-images'
 import {
     getSeedMapContainerLoot,
     getSeedMapStructureDetails,
@@ -30,6 +32,7 @@ import {
     seedMapStructureCapabilities,
     seedMapVolumePieces,
 } from '@/lab/seed-map/structure-layout'
+import { loadMinecraftItemImage } from '@/lab/shared/minecraft/item-images'
 
 import SeedMapLayoutPreview from './SeedMapLayoutPreview.vue'
 
@@ -549,7 +552,7 @@ async function copyLoot() {
         <div
             class="min-h-0 flex-1 overflow-y-auto p-4"
             :aria-busy="busy || lootBusy"
-            data-onboarding-id="seed-map-structure-details"
+            data-testid="seed-map-structure-details"
         >
             <p v-if="busy" class="m-0 text-sm">{{ formatMessage(messages.loading) }}</p>
             <div v-if="failed" class="flex flex-col gap-2 text-sm">
@@ -736,7 +739,7 @@ async function copyLoot() {
                 <div
                     v-else
                     class="flex flex-col gap-3 text-sm"
-                    data-onboarding-id="seed-map-container-loot"
+                    data-testid="seed-map-container-loot"
                 >
                     <p v-if="!details.containers.length" class="m-0">
                         {{ formatMessage(messages.noLoot) }}

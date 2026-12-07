@@ -1,5 +1,11 @@
-import { Channel, invoke } from '@tauri-apps/api/core'
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
 
+import { Channel } from '@tauri-apps/api/core'
+
+import { invoke } from '@/helpers/invoke'
+
+import { abortable } from './abortable.ts'
 import type { InstallJobSnapshot } from './install'
 
 export type SourceId = 'modrinth' | 'curseforge' | 'mcarchive' | 'planet_minecraft'
@@ -137,31 +143,36 @@ export const sourceResource = (source: SourceId, projectId: string): ResourceRef
     project: { source, projectId },
 })
 
+/**
+ * Invokes a cancellable resource command. Aborting rejects at once and asks the
+ * native side to stop; a result that still arrives later only has its session
+ * released, so nothing it opened is left without an owner.
+ */
 export async function resourceRequest<T>(
     command: string,
     args: Record<string, unknown>,
     signal?: AbortSignal,
+    requestId: string = crypto.randomUUID(),
 ): Promise<T> {
     signal?.throwIfAborted()
-    const requestId = crypto.randomUUID()
-    const cancel = () => {
-        void invoke('plugin:wisp-resources|resource_cancel', { requestId }).catch(() => {})
+    const request = invoke<T>(`plugin:axolotl-resources|${command}`, {
+        ...args,
+        requestId,
+    })
+    const releaseLate = (result: T) => {
+        if (command !== 'resource_export_scan') return
+        const sessionId = (result as { sessionId?: string } | null)?.sessionId
+        if (sessionId) void resourceExportClose(sessionId).catch(() => {})
     }
-    signal?.addEventListener('abort', cancel, { once: true })
-    try {
-        const result = await invoke<T>(`plugin:wisp-resources|${command}`, {
-            ...args,
-            requestId,
-        })
-        if (signal?.aborted && command === 'resource_export_scan') {
-            const sessionId = (result as { sessionId?: string })?.sessionId
-            if (sessionId) await resourceExportClose(sessionId).catch(() => {})
-        }
-        signal?.throwIfAborted()
-        return result
-    } finally {
-        signal?.removeEventListener('abort', cancel)
+    const result = await abortable(request, signal, (late) => {
+        void invoke('plugin:axolotl-resources|resource_cancel', { requestId }).catch(() => {})
+        void late.then(releaseLate, () => {})
+    })
+    if (signal?.aborted) {
+        releaseLate(result)
+        signal.throwIfAborted()
     }
+    return result
 }
 export function resourceSearch(
     query: ResourceSearchQuery,
@@ -268,10 +279,10 @@ export async function resourceChangelog(reference: SourceReleaseRef, signal?: Ab
     return result.text
 }
 export function resourcePreferredSource() {
-    return invoke<SourceId>('plugin:wisp-resources|resource_preferred_source')
+    return invoke<SourceId>('plugin:axolotl-resources|resource_preferred_source')
 }
 export function resourceSetPreferredSource(source: SourceId) {
-    return invoke<void>('plugin:wisp-resources|resource_set_preferred_source', { source })
+    return invoke<void>('plugin:axolotl-resources|resource_set_preferred_source', { source })
 }
 
 export type ResourceCachePolicy =
@@ -323,14 +334,39 @@ export type ResourceDependencyNode = {
 export function resourceListInstalled(instanceId: string, signal?: AbortSignal) {
     return resourceRequest<InstalledResource[]>('resource_list_installed', { instanceId }, signal)
 }
-export function resourceCheckUpdates(instanceId: string, signal?: AbortSignal) {
+export interface ResourceUpdateProgress {
+    entryId: string
+    release: SourceReleaseRef | null
+    failed: boolean
+    unresolved: boolean
+}
+export interface ResourceUpdateCheckOptions {
+    entryIds?: string[]
+    onProgress?: (progress: ResourceUpdateProgress) => void
+}
+export function resourceCheckUpdates(
+    instanceId: string,
+    signal?: AbortSignal,
+    options?: ResourceUpdateCheckOptions,
+) {
+    let onProgress: Channel<ResourceUpdateProgress> | null = null
+    if (options?.onProgress) {
+        onProgress = new Channel<ResourceUpdateProgress>()
+        onProgress.onmessage = (progress) => {
+            if (!signal?.aborted) options.onProgress?.(progress)
+        }
+    }
     return resourceRequest<{
         entries: string[]
         releases: Record<string, SourceReleaseRef>
         unresolved: string[]
         failures: string[]
         failedEntries: string[]
-    }>('resource_check_updates', { instanceId }, signal)
+    }>(
+        'resource_check_updates',
+        { instanceId, entryIds: options?.entryIds ?? null, onProgress },
+        signal,
+    )
 }
 export function resourcePrepareEntryOperation(
     instanceId: string,
@@ -342,6 +378,7 @@ export function resourcePrepareEntryOperation(
     onProgress?: (progress: ResourceOperationProgress) => void,
     resolveDependencies = true,
 ) {
+    const requestId = crypto.randomUUID()
     return resourceRequest<ResourceOperationPlan>(
         'resource_prepare_entry_operation',
         {
@@ -350,12 +387,31 @@ export function resourcePrepareEntryOperation(
             entryIds,
             release,
             installDependencies,
-            onProgress: operationProgressChannel(onProgress, signal),
+            onProgress: operationProgressChannel(onProgress, signal, requestId),
             resolveDependencies,
         },
         signal,
+        requestId,
     )
 }
+export type ResourceConflictDetails = {
+    reason:
+        | 'conflictingReleases'
+        | 'incompatibleResource'
+        | 'incompatibleInstalledDependent'
+        | 'dependencyVersion'
+        | 'versionConstraints'
+        | 'installedDependent'
+        | 'installedDependencyDisabled'
+        | 'installedDependencyMissing'
+        | 'installedDependencyVersion'
+        | 'notNewerRelease'
+    subject: string | null
+    related: string | null
+    required: string | null
+    actual: string | null
+}
+
 export type ResourceOperationPlan = {
     schemaVersion: number
     id: string
@@ -382,7 +438,14 @@ export type ResourceOperationPlan = {
         current: InstalledResource | null
         target: ResourceArtifact
     }[]
-    issues: { blocking: boolean; code: string; message: string; selectionId: string | null }[]
+    issues: {
+        blocking: boolean
+        code: string
+        message: string
+        selectionId: string | null
+        conflict?: ResourceConflictDetails | null
+        context?: { dependency: boolean; subject: string | null; source: string | null } | null
+    }[]
     exceptions: {
         selectionId: string
         release: SourceReleaseRef
@@ -390,20 +453,51 @@ export type ResourceOperationPlan = {
     }[]
     selectionReasons: unknown[]
 }
+export type ResourceOperationPhase =
+    | 'refreshingContent'
+    | 'identifyingInstalled'
+    | 'collectingConstraints'
+    | 'prefetching'
+    | 'validating'
+/**
+ * One update from a running dependency analysis. Each resolution round starts
+ * with `roundStarted`, sends `node` for what it resolves or changes and ends
+ * with `nodeRemoved` for nodes it no longer has; the finished plan replaces
+ * them all. `sequence` increases within one request.
+ */
 export type ResourceOperationProgress = {
-    planId: string
-    revision: number
-    node: ResourceDependencyNode
-    metadata: SourceProjectMetadata | null
-}
-function operationProgressChannel(
-    onProgress?: (progress: ResourceOperationProgress) => void,
-    signal?: AbortSignal,
+    requestId: string
+    sequence: number
+    selectionRevision?: number
+} & (
+    | { kind: 'phase'; phase: ResourceOperationPhase }
+    | { kind: 'roundStarted'; planId: string; revision: number; round: number }
+    | {
+          kind: 'node'
+          planId: string
+          revision: number
+          round: number
+          node: ResourceDependencyNode
+          metadata: SourceProjectMetadata | null
+      }
+    | { kind: 'nodeRemoved'; planId: string; revision: number; round: number; nodeId: string }
+)
+/**
+ * Delivers one request's progress in order. Events of another request and
+ * repeated or older sequence numbers are dropped.
+ */
+export function operationProgressChannel(
+    onProgress: ((progress: ResourceOperationProgress) => void) | undefined,
+    signal: AbortSignal | undefined,
+    requestId: string,
 ) {
     if (!onProgress) return null
     const channel = new Channel<ResourceOperationProgress>()
+    let last = 0
     channel.onmessage = (progress) => {
-        if (!signal?.aborted) onProgress(progress)
+        if (signal?.aborted || progress.requestId !== requestId || progress.sequence <= last) return
+        last = progress.sequence
+        onProgress(progress)
     }
     return channel
 }
@@ -429,6 +523,7 @@ export function resourcePrepareOperation(
     resolveDependencies = true,
     analysis?: { sessionId: string; selectionRevision: number },
 ) {
+    const requestId = crypto.randomUUID()
     return resourceRequest<ResourceOperationPlan>(
         'resource_prepare_operation',
         {
@@ -438,19 +533,20 @@ export function resourcePrepareOperation(
             installDependencies,
             importFiles: importFiles ?? null,
             locators: locators ?? null,
-            onProgress: operationProgressChannel(onProgress, signal),
+            onProgress: operationProgressChannel(onProgress, signal, requestId),
             resolveDependencies,
             analysisSessionId: analysis?.sessionId ?? null,
             selectionRevision: analysis?.selectionRevision ?? null,
         },
         signal,
+        requestId,
     )
 }
 export function resourceAnalysisOpen(instanceId: string) {
-    return invoke<string>('plugin:wisp-resources|resource_analysis_open', { instanceId })
+    return invoke<string>('plugin:axolotl-resources|resource_analysis_open', { instanceId })
 }
 export function resourceAnalysisClose(sessionId: string) {
-    return invoke<void>('plugin:wisp-resources|resource_analysis_close', { sessionId })
+    return invoke<void>('plugin:axolotl-resources|resource_analysis_close', { sessionId })
 }
 export function resourceAnalysisUpdate(
     sessionId: string,
@@ -460,6 +556,7 @@ export function resourceAnalysisUpdate(
     signal: AbortSignal,
     onProgress: (progress: ResourceOperationProgress) => void,
 ) {
+    const requestId = crypto.randomUUID()
     return resourceRequest<ResourceOperationPlan>(
         'resource_analysis_update',
         {
@@ -467,9 +564,10 @@ export function resourceAnalysisUpdate(
             selectionRevision,
             selections,
             installDependencies,
-            onProgress: operationProgressChannel(onProgress, signal),
+            onProgress: operationProgressChannel(onProgress, signal, requestId),
         },
         signal,
+        requestId,
     )
 }
 export function resourceRevisePlan(
@@ -479,16 +577,28 @@ export function resourceRevisePlan(
     signal?: AbortSignal,
     onProgress?: (progress: ResourceOperationProgress) => void,
 ) {
+    const requestId = crypto.randomUUID()
     return resourceRequest<ResourceOperationPlan>(
         'resource_revise_plan',
-        { planId, revision, decisions, onProgress: operationProgressChannel(onProgress, signal) },
+        {
+            planId,
+            revision,
+            decisions,
+            onProgress: operationProgressChannel(onProgress, signal, requestId),
+        },
         signal,
+        requestId,
     )
 }
-export function resourceQueuePlan(planId: string, revision: number) {
-    return invoke<InstallJobSnapshot>('plugin:wisp-resources|resource_queue_plan', {
+export function resourceQueuePlan(
+    planId: string,
+    revision: number,
+    resourceNames?: Record<string, string>,
+) {
+    return invoke<InstallJobSnapshot>('plugin:axolotl-resources|resource_queue_plan', {
         planId,
         revision,
+        resourceNames,
     })
 }
 
@@ -505,14 +615,14 @@ export type ResourceHistoryEntry = {
 }
 
 export function resourceListHistory(instanceId: string, entryId?: string | null) {
-    return invoke<ResourceHistoryEntry[]>('plugin:wisp-resources|resource_list_history', {
+    return invoke<ResourceHistoryEntry[]>('plugin:axolotl-resources|resource_list_history', {
         instanceId,
         entryId: entryId ?? null,
     })
 }
 
 export function resourceRollback(instanceId: string, entryId: string, historyId: string) {
-    return invoke<InstallJobSnapshot>('plugin:wisp-resources|resource_rollback', {
+    return invoke<InstallJobSnapshot>('plugin:axolotl-resources|resource_rollback', {
         instanceId,
         entryId,
         historyId,
@@ -535,19 +645,19 @@ export type ResourceHistoryCleanupPlan = {
     files: ResourceBackupFile[]
 }
 export function resourceScanBackups(instanceId: string) {
-    return invoke<ResourceBackupFile[]>('plugin:wisp-resources|resource_scan_backups', {
+    return invoke<ResourceBackupFile[]>('plugin:axolotl-resources|resource_scan_backups', {
         instanceId,
     })
 }
 export function resourcePrepareHistoryCleanup(instanceId: string, historyIds: string[]) {
     return invoke<ResourceHistoryCleanupPlan>(
-        'plugin:wisp-resources|resource_prepare_history_cleanup',
+        'plugin:axolotl-resources|resource_prepare_history_cleanup',
         { instanceId, historyIds },
     )
 }
 export function resourceExecuteHistoryCleanup(cleanupPlanId: string, revision: number) {
     return invoke<{ removed: string[]; failures: [string, string][] }>(
-        'plugin:wisp-resources|resource_execute_history_cleanup',
+        'plugin:axolotl-resources|resource_execute_history_cleanup',
         { cleanupPlanId, revision },
     )
 }
@@ -658,7 +768,7 @@ export function resourceExportRefreshRetry(
     )
 }
 export function resourceExportClose(sessionId: string) {
-    return invoke<void>('plugin:wisp-resources|resource_export_close', { sessionId })
+    return invoke<void>('plugin:axolotl-resources|resource_export_close', { sessionId })
 }
 export type ResourceExportFormat = 'modrinth' | 'genericZip' | 'curseForge'
 export interface ResourceExportPlan {
@@ -675,7 +785,7 @@ export function resourceExportPlan(
     packageInfo: { name: string; version: string; summary: string; author: string | null },
     embeddedFailureChoices: ExportEmbeddedFailureChoice[],
 ) {
-    return invoke<ResourceExportPlan>('plugin:wisp-resources|resource_export_plan', {
+    return invoke<ResourceExportPlan>('plugin:axolotl-resources|resource_export_plan', {
         sessionId,
         selectionRevision,
         format,
@@ -685,7 +795,7 @@ export function resourceExportPlan(
 }
 export function resourceExportExecute(planId: string, revision: number, outputPath: string) {
     return invoke<import('./install').InstallJobSnapshot>(
-        'plugin:wisp-resources|resource_export_execute',
+        'plugin:axolotl-resources|resource_export_execute',
         { planId, revision, outputPath },
     )
 }
@@ -699,10 +809,10 @@ export function resourceExportQueue(
     outputPath: string,
 ) {
     return invoke<import('./install').InstallJobSnapshot>(
-        'plugin:wisp-resources|resource_export_queue',
+        'plugin:axolotl-resources|resource_export_queue',
         { sessionId, selectedFiles, format, packageInfo, embeddedFailureChoices, outputPath },
     )
 }
 export function resourceExportCancel(requestIdOrJobId: string) {
-    return invoke<void>('plugin:wisp-resources|resource_export_cancel', { requestIdOrJobId })
+    return invoke<void>('plugin:axolotl-resources|resource_export_cancel', { requestIdOrJobId })
 }

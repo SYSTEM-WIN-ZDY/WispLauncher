@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup lang="ts">
 import { ChevronDownIcon, ChevronRightIcon, SearchIcon, XIcon } from '@modrinth/assets'
 import {
@@ -10,7 +13,7 @@ import {
 } from '@modrinth/ui'
 import { getVersion } from '@tauri-apps/api/app'
 import { platform as getOsPlatform, version as getOsVersion } from '@tauri-apps/plugin-os'
-import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import {
@@ -27,7 +30,7 @@ import {
     getSettingsSearchTargetId,
     type SettingsSearchEntry,
 } from '@/components/ui/settings/settings-search-index'
-import { WispBrandConfig } from '@/config'
+import { AxolotlBrandConfig } from '@/config'
 import { update } from '@/helpers/settings'
 import { injectAppUpdateDownloadProgress } from '@/providers/download-progress'
 import { useTheming } from '@/store/state'
@@ -69,8 +72,8 @@ const hasSearchQuery = computed(() => !!normalizeSettingsSearchText(searchQuery.
 const debouncedSearchQuery = ref('')
 const searchResultsPending = ref(false)
 const showContentSkeleton = ref(false)
-let searchDebounceTimer: ReturnType<typeof window.setTimeout> | undefined
-let searchHighlightTimer: ReturnType<typeof window.setTimeout> | undefined
+let searchDebounceTimer: number | undefined
+let searchHighlightTimer: number | undefined
 let categoryTransitionToken = 0
 
 const SEARCH_DEBOUNCE_MS = 120
@@ -218,6 +221,25 @@ const searchResults = computed<SettingsSearchResult[]>(() => {
     )
 })
 
+watch(
+    () => [route.query.target, route.hash] as const,
+    ([targetId, hash]) => {
+        if (typeof targetId !== 'string') return
+        const category = visibleCategories.value.find((item) => item.id === hash.slice(1))
+        const entry = category?.entries.find((item) => item.id === targetId)
+        if (!category || !entry) return
+        selectedCategoryId.value = category.id
+        expandedGroups.value[category.group] = true
+        pendingSearchTarget.value = {
+            categoryId: category.id,
+            targetId: getSettingsSearchTargetId(entry),
+            query: '',
+        }
+        void revealSearchTarget()
+    },
+    { immediate: true },
+)
+
 watch(visibleCategories, (categories) => {
     if (!categories.some((category) => category.id === selectedCategoryId.value)) {
         selectedCategoryId.value = categories[0]?.id ?? 'interface'
@@ -263,6 +285,7 @@ async function revealSearchTarget() {
 }
 
 watch(isContentLoading, () => void revealSearchTarget(), { flush: 'post' })
+onMounted(() => void revealSearchTarget())
 
 function onSettingsContentResolved() {
     settingsContentPending.value = false
@@ -488,7 +511,6 @@ const pageTitle: MessageDescriptor = settingsPageTitle
                                 v-for="category in group.categories"
                                 :key="category.id"
                                 type="button"
-                                :data-onboarding-id="category.onboardingId"
                                 class="settings-category-button hover:bg-surface-3 hover:text-[var(--color-text-primary)]"
                                 :class="{ 'is-active': activeCategory?.id === category.id }"
                                 @click="selectCategory(category.id)"
@@ -523,11 +545,11 @@ const pageTitle: MessageDescriptor = settingsPageTitle
                             "
                             @click="toggleDeveloperMode"
                         >
-                            <img class="size-8 object-contain" src="@/assets/wisp.png" alt="" />
+                            <img class="size-8 object-contain" src="@/assets/axolotl.png" alt="" />
                         </button>
                         <div class="settings-footer-version min-w-0">
                             <p class="m-0 break-words">
-                                {{ WispBrandConfig.productName }} {{ version }}
+                                {{ AxolotlBrandConfig.productName }} {{ version }}
                             </p>
                             <p class="m-0 truncate">{{ platformName() }} {{ osVersion }}</p>
                         </div>
@@ -601,9 +623,7 @@ const pageTitle: MessageDescriptor = settingsPageTitle
                             :id="`settings-category-${activeCategory.id}`"
                             class="settings-content-body min-h-0"
                             :class="[
-                                activeCategory.flushContent
-                                    ? 'h-full'
-                                    : 'mx-auto max-w-5xl px-6 pb-6',
+                                activeCategory.flushContent ? 'h-full' : 'mx-auto max-w-5xl p-6',
                                 isContentLoading ? 'is-loading' : 'is-ready',
                             ]"
                             tabindex="-1"
@@ -641,9 +661,9 @@ const pageTitle: MessageDescriptor = settingsPageTitle
 
 .settings-sidebar {
     /* The shell paints its own surface so the page is a component layer rather
-	   than a window onto `.app-contents`. Without this the region resolved to
-	   `--color-bg`, which only follows "Background visibility", and the
-	   "Component opacity" slider could not reach it at all. */
+                than a window onto `.app-contents`. Without this the region resolved to
+                `--color-bg`, which only follows "Background visibility", and the
+                "Component opacity" slider could not reach it at all. */
     background: var(--surface-2);
     border: 1px solid var(--surface-4);
     border-radius: var(--radius-lg);
@@ -722,8 +742,8 @@ const pageTitle: MessageDescriptor = settingsPageTitle
 
 .settings-category-button.is-active {
     /* A brand token on purpose, not a surface one: the active item should stay
-	   emphasised when the panels fade over a background image. Selection
-	   surfaces elsewhere follow the same pair. */
+                emphasised when the panels fade over a background image. Selection
+                surfaces elsewhere follow the same pair. */
     background: var(--color-button-bg-selected);
     color: var(--color-button-text-selected);
 }
@@ -925,10 +945,10 @@ const pageTitle: MessageDescriptor = settingsPageTitle
 
 .settings-content {
     /* Same reason as `.settings-sidebar`: this is the component layer the
-	   category content sits on, so it must follow "Component opacity" rather
-	   than exposing the page surface beneath it. The height chain that the
-	   `is-flush` category relies on resolves against this box, so padding and
-	   a radius are safe here but a margin would break it. */
+                category content sits on, so it must follow "Component opacity" rather
+                than exposing the page surface beneath it. The height chain that the
+                `is-flush` category relies on resolves against this box, so padding and
+                a radius are safe here but a margin would break it. */
     background: var(--surface-2);
     border: 1px solid var(--surface-4);
     border-radius: var(--radius-lg);
@@ -960,8 +980,8 @@ const pageTitle: MessageDescriptor = settingsPageTitle
     z-index: 2;
     padding: 0 1.5rem 1.5rem;
     /* A full-cover overlay on the content panel, so it takes that panel's own
-	   rung. `--surface-1` here would paint the page colour over the panel and
-	   flash a darker sheet on every category switch. */
+                rung. `--surface-1` here would paint the page colour over the panel and
+                flash a darker sheet on every category switch. */
     background: var(--surface-2);
 }
 
@@ -977,8 +997,8 @@ const pageTitle: MessageDescriptor = settingsPageTitle
     transition: opacity 180ms ease;
 
     /* Programmatic focus target after category changes. Clicking the panel
-	   focuses it; Tab/Shift/Esc then paint the UA ring as a full-panel black
-	   frame (issue #579). */
+                focuses it; Tab/Shift/Esc then paint the UA ring as a full-panel black
+                frame (issue #579). */
     &:focus,
     &:focus-visible {
         outline: none;

@@ -1,3 +1,7 @@
+<!-- SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors -->
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 - [Adding a New API Module](#adding-a-new-api-module)
   - [Steps](#steps)
     - [1. Define types in the module's `types.ts`](#1-define-types-in-the-modules-typests)
@@ -86,17 +90,16 @@ export class LabrinthThingsV3Module extends AbstractModule {
 
 #### Request options
 
-| Field         | Values                                            | Purpose                            |
-| ------------- | ------------------------------------------------- | ---------------------------------- |
-| `api`         | `'labrinth'`, `'archon'`, or a full URL           | Which base URL to use              |
-| `version`     | `2`, `3`, `'internal'`, `'modrinth/v0'`, etc.     | URL version segment                |
-| `method`      | `'GET'`, `'POST'`, `'PUT'`, `'PATCH'`, `'DELETE'` | HTTP method                        |
-| `body`        | object                                            | JSON request body                  |
-| `params`      | `Record<string, string>`                          | Query parameters                   |
-| `skipAuth`    | `boolean`                                         | Skip auth feature for this request |
-| `useNodeAuth` | `boolean`                                         | Use node-level auth (kyros)        |
-| `timeout`     | `number`                                          | Request timeout in ms              |
-| `retry`       | `boolean \| number`                               | Override retry behavior            |
+| Field      | Values                                            | Purpose                            |
+| ---------- | ------------------------------------------------- | ---------------------------------- |
+| `api`      | `'labrinth'` or a full URL                        | Which base URL to use              |
+| `version`  | `2`, `3`, `'internal'`, `'modrinth/v0'`, etc.     | URL version segment                |
+| `method`   | `'GET'`, `'POST'`, `'PUT'`, `'PATCH'`, `'DELETE'` | HTTP method                        |
+| `body`     | object                                            | JSON request body                  |
+| `params`   | `Record<string, string>`                          | Query parameters                   |
+| `skipAuth` | `boolean`                                         | Skip auth feature for this request |
+| `timeout`  | `number`                                          | Request timeout in ms              |
+| `retry`    | `boolean \| number`                               | Override retry behavior            |
 
 #### For uploads
 
@@ -104,25 +107,25 @@ Return an `UploadHandle` instead of a `Promise`:
 
 ```ts
 public uploadThing(id: string, file: File): UploadHandle<void> {
-	return this.client.upload<void>(`/thing/${id}/file`, {
-		api: 'labrinth',
-		version: 3,
-		file,
-	})
+  return this.client.upload<void>(`/thing/${id}/file`, {
+    api: 'labrinth',
+    version: 3,
+    file,
+  })
 }
 
 // Or with FormData for multipart:
 public createWithFiles(data: CreateRequest, files: File[]): UploadHandle<Thing> {
-	const formData = new FormData()
-	formData.append('data', JSON.stringify(data))
-	files.forEach((f, i) => formData.append(`file-${i}`, f, f.name))
+  const formData = new FormData()
+  formData.append('data', JSON.stringify(data))
+  files.forEach((f, i) => formData.append(`file-${i}`, f, f.name))
 
-	return this.client.upload<Thing>(`/thing`, {
-		api: 'labrinth',
-		version: 3,
-		formData,
-		timeout: 60 * 5 * 1000,  // longer timeout for uploads
-	})
+  return this.client.upload<Thing>(`/thing`, {
+    api: 'labrinth',
+    version: 3,
+    formData,
+    timeout: 60 * 5 * 1000,  // longer timeout for uploads
+  })
 }
 ```
 

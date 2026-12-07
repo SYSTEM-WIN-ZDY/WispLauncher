@@ -1,12 +1,19 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 /**
  * All theseus API calls return serialized values (both return values and errors);
  * So, for example, addDefaultInstance creates a blank instance object, where the Rust struct is serialized,
  *  and deserialized into a usable JS object.
  */
-import { invoke } from '@tauri-apps/api/core'
+import { invoke } from '@/helpers/invoke'
 
 export interface LoadingBarType {
     type?: string
+    stage?: string
+    completed?: number
+    total?: number
     version?: string
     instance_id?: string
     instance_name?: string
@@ -25,7 +32,13 @@ export interface LoadingBar {
 }
 
 export type OpeningCommandEvent =
-    'RunMRPack' | 'InstallServer' | 'InstallVersion' | 'InstallMod' | 'InstallModpack' | string
+    | 'RunMRPack'
+    | 'OpenSchematic'
+    | 'InstallServer'
+    | 'InstallVersion'
+    | 'InstallMod'
+    | 'InstallModpack'
+    | string
 
 export interface OpeningCommand {
     event: OpeningCommandEvent
@@ -33,10 +46,34 @@ export interface OpeningCommand {
     path?: string
 }
 
-// Initialize the theseus API state
-// This should be called during the initializion/opening of the launcher
+export interface DirectoryMoveWarning {
+    id: string
+    source: string
+    destination: string
+    missing_folders: string[]
+}
+
+function startupMark(name: string): number | undefined {
+    const entry = performance.getEntriesByName(name, 'mark').at(-1)
+    return entry ? Math.round(entry.startTime) : undefined
+}
+
 export async function initialize_state() {
-    return await invoke<void>('initialize_state')
+    const navigation = performance.getEntriesByType('navigation')[0] as
+        PerformanceNavigationTiming | undefined
+
+    return await invoke<DirectoryMoveWarning | null>('initialize_state', {
+        frontendTiming: {
+            navigationStartUnixMs: Math.round(performance.timeOrigin),
+            documentResponseStartMs: Math.round(navigation?.responseStart ?? 0) || undefined,
+            documentResponseEndMs: Math.round(navigation?.responseEnd ?? 0) || undefined,
+            domInteractiveMs: Math.round(navigation?.domInteractive ?? 0) || undefined,
+            entryEvaluatedMs: startupMark('axolotl:entry-evaluated'),
+            mountStartedMs: startupMark('axolotl:mount-started'),
+            mountFinishedMs: startupMark('axolotl:mount-finished'),
+            initializeSentMs: Math.round(performance.now()),
+        },
+    })
 }
 
 export async function set_discord_activity(activity: string) {

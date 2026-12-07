@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup lang="ts">
 import { ExternalIcon } from '@modrinth/assets'
 import { Admonition, BulletDivider, Button, defineMessages, useVIntl } from '@modrinth/ui'
@@ -32,7 +35,7 @@ const { formatMessage } = useVIntl()
 const messages = defineMessages({
     unknownTitle: {
         id: 'app.update-announcement.unknown-title',
-        defaultMessage: 'WispLauncher was updated',
+        defaultMessage: 'Axolotl Launcher was updated',
     },
     unknownBody: {
         id: 'app.update-announcement.unknown-body',

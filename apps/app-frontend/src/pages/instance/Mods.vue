@@ -1,8 +1,22 @@
+<!-- SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors -->
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <template>
-    <ReadyTransition :pending="loading">
+    <ReadyTransition :pending="contentPending">
         <template #pending>
-            <LoadingIndicator class="pt-4" />
+            <p
+                v-if="isInstanceBusy"
+                class="m-0 pt-4 text-[var(--color-text-tertiary)]"
+                role="status"
+            >
+                {{ formatMessage(messages.instanceContentProcessing) }}
+            </p>
+            <LoadingIndicator v-else class="pt-4" />
         </template>
+        <p v-if="isInstanceBusy" class="mb-4 mt-0 text-[var(--color-text-tertiary)]" role="status">
+            {{ formatMessage(messages.instanceContentProcessing) }}
+        </p>
         <CollapsibleAdmonition
             v-if="postUpgradeNotice?.warnings.length"
             v-model="postUpgradeNoticeExpanded"
@@ -167,6 +181,14 @@
                         )
                     }}
                 </p>
+                <ul v-if="updateCheckWarnings.length" class="mb-0 mt-2 break-words pl-5">
+                    <li
+                        v-for="warning in updateCheckWarnings"
+                        :key="warning.entryId ?? warning.message"
+                    >
+                        {{ warning.message }}
+                    </li>
+                </ul>
             </div>
         </CollapsibleAdmonition>
         <CollapsibleAdmonition
@@ -183,7 +205,33 @@
             }}</template>
             <p class="m-0 p-4">{{ formatMessage(messages.packReconciliationWarningBody) }}</p>
         </CollapsibleAdmonition>
-        <ContentPageLayout @visible-items="handleVisibleItems">
+        <CollapsibleAdmonition v-if="worldDatapackErrors.length" type="warning" class="mb-4">
+            <template #header>{{ formatMessage(messages.worldDatapacksFailed) }}</template>
+            <div class="p-4">
+                <p v-for="error in worldDatapackErrors" :key="error" class="m-0">{{ error }}</p>
+                <Button class="mt-3" @click="loadWorldDatapacks">{{
+                    formatMessage(commonMessages.retryButton)
+                }}</Button>
+            </div>
+        </CollapsibleAdmonition>
+        <div
+            v-if="contentRetryMode"
+            class="mb-3 flex flex-wrap items-center gap-3 text-sm text-[var(--color-text-tertiary)]"
+            role="status"
+        >
+            <span v-if="contentRefreshTask?.failed">{{
+                formatMessage(messages.contentCheckFailures, { count: contentRefreshTask.failed })
+            }}</span>
+            <Button
+                size="2xs"
+                type="outlined"
+                :disabled="isInstanceBusy || contentRefreshTask?.running || !!contentRetryPending"
+                :loading="!!contentRetryPending"
+                @click="retryFailedContent"
+                >{{ formatMessage(commonMessages.retryButton) }}</Button
+            >
+        </div>
+        <ContentPageLayout>
             <template #toolbar-actions>
                 <Button
                     v-if="hasPackAssociation"
@@ -235,16 +283,13 @@
                             .filter(Boolean)
                             .join(' ')
                     "
-                    :symlink-target="props.instance.symlink_target"
+                    :symlink-target="props.instance.symlink_target ?? undefined"
                     @confirm="handleModpackUpdateConfirm"
                     @cancel="handleModpackUpdateCancel"
                 />
                 <ResourceOperationPreviewModal ref="resourceOperationPreview" />
                 <ResourceHistoryModal ref="resourceHistoryModal" />
-                <ResourceBackupsModal
-                    ref="resourceBackupsModal"
-                    @cleaned="refreshContentState('bypass')"
-                />
+                <ResourceBackupsModal ref="resourceBackupsModal" @cleaned="refreshContentState()" />
                 <ExportModal v-if="projects.length > 0" ref="exportModal" :instance="instance" />
                 <ContentUpdaterModal
                     v-if="updatingProject || updatingModpack"
@@ -271,8 +316,15 @@
                             : (updatingProject?.project?.title ?? updatingProject?.file_name)
                     "
                     :loading="loadingVersions"
+                    :loading-error="
+                        contentVersions.error.value
+                            ? formatMessage(messages.versionsFailed)
+                            : undefined
+                    "
                     :action-loading="contentUpdateSubmitting"
+                    :action-error="contentUpdateError"
                     :hide-on-update="false"
+                    @retry="contentVersions.retry"
                     @update="handleModalUpdate"
                     @cancel="resetUpdateState"
                 >
@@ -291,6 +343,8 @@
 <script setup lang="ts">
 import type { Labrinth } from '@modrinth/api-client'
 import {
+    BookmarkFilledIcon,
+    BookmarkIcon,
     BookOpenIcon,
     ClipboardCopyIcon,
     ExternalIcon,
@@ -326,11 +380,11 @@ import {
     useVIntl,
     versionChangesGameVersion,
 } from '@modrinth/ui'
-import { useQueryClient } from '@tanstack/vue-query'
+import { hashKey, useQueryClient } from '@tanstack/vue-query'
 import { convertFileSrc } from '@tauri-apps/api/core'
 import { open } from '@tauri-apps/plugin-dialog'
 import { openUrl } from '@tauri-apps/plugin-opener'
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, toRaw, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
 import DependencyGraphModal from '@/components/instance/dependencies/DependencyGraphModal.vue'
@@ -340,21 +394,31 @@ import ResourceBackupsModal from '@/components/ui/ResourceBackupsModal.vue'
 import ResourceHistoryModal from '@/components/ui/ResourceHistoryModal.vue'
 import ResourceOperationPreviewModal from '@/components/ui/ResourceOperationPreviewModal.vue'
 import ResourceReleaseChangelog from '@/components/ui/ResourceReleaseChangelog.vue'
+import { useContentFavorites } from '@/composables/useContentFavorites'
+import { contentVersionContext, useContentVersions } from '@/composables/useContentVersions'
 import { postUpgradeNoticeQueryKey, usePostUpgradeNotice } from '@/composables/usePostUpgradeNotice'
-import { useWorldDatapacks } from '@/composables/useWorldDatapacks'
+import { mergeWorldDatapack, useWorldDatapacks } from '@/composables/useWorldDatapacks'
 import { trackEvent } from '@/helpers/analytics'
-import { get_project_versions, get_version, get_version_many } from '@/helpers/cache.js'
+import { get_version_many } from '@/helpers/cache.js'
 import {
     activeContentChangeJobs as selectActiveContentChangeJobs,
+    contentChangeAffectsItem,
     contentItemStableId,
-    hasActiveContentChange,
-    pendingContentChangeAffectsItem,
+    indexContentChanges,
 } from '@/helpers/content-change-jobs'
-import { mergeContentItemMetadata } from '@/helpers/content-item-metadata'
+import { createContentEventRefresh } from '@/helpers/content-event-refresh'
+import { contentItemFavoriteInput } from '@/helpers/content-favorites'
+import { isUnresolvedProjectId } from '@/helpers/content-identity'
 import { applyContentItemUpdates, matchesContentItem } from '@/helpers/content-item-state'
 import { contentProjectUrl } from '@/helpers/content-project-links'
-import { lookupContentWikiIds, translateContentItemTitles } from '@/helpers/content-search'
-import { type CurseForgeFile, getCurseForgeImageUrl } from '@/helpers/curseforge'
+import {
+    type ContentRefreshState,
+    type ContentRefreshTask,
+    createContentRefreshSubscription,
+} from '@/helpers/content-refresh'
+import { lookupContentWikiIds } from '@/helpers/content-search'
+import { createContentTitleEnrichment } from '@/helpers/content-title-enrichment'
+import { getCurseForgeImageUrl } from '@/helpers/curseforge'
 import {
     type CurseForgeManualDownloadItem,
     getCurseForgeManualDownloadUrl,
@@ -367,7 +431,6 @@ import {
     apply_content_update_plan,
     dismiss_post_upgrade_notice,
     edit,
-    get_content_items_by_paths,
     type InstanceContentSnapshotItem,
     list,
     plan_content_updates,
@@ -381,24 +444,18 @@ import { readInstanceCache, writeInstanceCache } from '@/helpers/instance-cache'
 import {
     type InstanceContentData,
     isWorldSaveContentItem,
-    loadInstanceContentInStages,
     localContentIconUrl,
-    refreshInstanceContentUpdates,
+    normalizeInstanceContentSnapshot,
 } from '@/helpers/instance-content'
 import { postUpgradeWarningForContent } from '@/helpers/post-upgrade-notice'
+import { resourceOperationError } from '@/helpers/resource-operation-logic'
 import {
     confirmedContentGroupKey,
     duplicateGroupUpdateEntries,
+    queueResourceEntryUpdates,
     reviewResourceEntryChanges,
 } from '@/helpers/resource-update-selection'
-import {
-    resourceCheckUpdates,
-    resourceListHistory,
-    resourceReleaseDocuments,
-    resourceReleases,
-    type SourceProjectRef,
-    type SourceReleaseRef,
-} from '@/helpers/resources'
+import { resourceListHistory, type SourceReleaseRef } from '@/helpers/resources'
 import type { CacheBehaviour, GameInstance } from '@/helpers/types'
 import { highlightModInInstance } from '@/helpers/utils.js'
 import i18n from '@/i18n.config'
@@ -406,7 +463,38 @@ import { injectContentInstall } from '@/providers/content-install'
 import { injectDownloadManager } from '@/providers/download-manager'
 import { useTheming } from '@/store/state'
 
+import { instanceContentKey, instanceContentKeys, retainInstanceView } from './instance-view-cache'
+import {
+    type CachedModsContent,
+    createContentRefreshSettlement,
+    modsContentLoading,
+    modsContentPending,
+    modsContentRetryMode,
+    modsContentScopeTransition,
+    needsContentRefresh,
+} from './mods-content-state'
+
 const messages = defineMessages({
+    instanceContentProcessing: {
+        id: 'app.instance.content.processing',
+        defaultMessage: 'Updating instance files… Content will refresh when this finishes.',
+    },
+    checkingContent: {
+        id: 'app.instance.content.checking',
+        defaultMessage: 'Refreshing… {current}/{total}',
+    },
+    contentCheckFailures: {
+        id: 'app.instance.content.check-failures',
+        defaultMessage: '{count, plural, one {# check failed} other {# checks failed}}',
+    },
+    contentDeleteUnavailable: {
+        id: 'app.instance.content.delete-unavailable',
+        defaultMessage: 'This file cannot be deleted yet. Refresh the content list and try again.',
+    },
+    worldDatapacksFailed: {
+        id: 'app.instance.content.world-datapacks-failed',
+        defaultMessage: 'Could not read some world datapacks',
+    },
     versionsFailed: {
         id: 'app.instance.content.versions-failed',
         defaultMessage:
@@ -453,6 +541,15 @@ const messages = defineMessages({
         id: 'app.instance.mods.content-type-project',
         defaultMessage: 'project',
     },
+    updateNothingToApplyTitle: {
+        id: 'app.instance.mods.update-nothing-to-apply.title',
+        defaultMessage: 'Nothing to update',
+    },
+    updateNothingToApplyBody: {
+        id: 'app.instance.mods.update-nothing-to-apply.body',
+        defaultMessage:
+            'No newer compatible version was found for the selected content, so no files were changed.',
+    },
     bulkUpdateResolvingVersions: {
         id: 'app.instance.mods.bulk-update.resolving-versions',
         defaultMessage: 'Resolving versions...',
@@ -473,10 +570,6 @@ const messages = defineMessages({
         id: 'app.instance.mods.update-added-content.description',
         defaultMessage:
             'Updates only content added after the modpack was installed. Modpack files are not changed.',
-    },
-    contentOperationTimedOut: {
-        id: 'app.instance.mods.content-operation-timeout',
-        defaultMessage: 'Timed out waiting for another content operation to finish. Try again.',
     },
     contentRefreshWarningTitle: {
         id: 'app.instance.mods.content-refresh-warning.title',
@@ -599,11 +692,21 @@ const messages = defineMessages({
         id: 'app.project.open-in-mcmod',
         defaultMessage: 'Open in MC Mod',
     },
+    addToFavorites: {
+        id: 'app.content-favorites.add',
+        defaultMessage: 'Add to favorites',
+    },
+    removeFromFavorites: {
+        id: 'app.content-favorites.remove',
+        defaultMessage: 'Remove from favorites',
+    },
 })
 
 const { formatMessage } = useVIntl()
 const debugState = useDebugLogger('Mods:state')
 const { handleError, addNotification } = injectNotificationManager()
+const contentFavorites = useContentFavorites()
+void contentFavorites.load().catch(handleError)
 const downloadManager = injectDownloadManager()
 const {
     installingItems,
@@ -612,7 +715,6 @@ const {
     showCurseForgeManualDownloads,
 } = injectContentInstall()
 const router = useRouter()
-const debug = useDebugLogger('Mods:ContentUpdate')
 const themeStore = useTheming()
 const skipNonEssentialWarnings = computed(() =>
     themeStore.getFeatureFlag('skip_non_essential_warnings'),
@@ -626,7 +728,6 @@ const props = defineProps<{
     instance: GameInstance
     isServerInstance?: boolean
     openSettings?: () => void
-    preloadedContent?: InstanceContentData | null
 }>()
 const queryClient = useQueryClient()
 const postUpgradeNoticeQuery = usePostUpgradeNotice(() => props.instance.id)
@@ -647,19 +748,15 @@ defineEmits<{
     stop: []
 }>()
 
-function hasPreloadedContent(contentData: InstanceContentData | null | undefined) {
-    return contentData?.path === props.instance.id
-}
-
-const loading = ref(!hasPreloadedContent(props.preloadedContent))
+const contentKey = computed(() => instanceContentKey(props.instance))
+const contentScope = computed(() => hashKey(contentKey.value))
+retainInstanceView(contentKey)
+const loading = ref(true)
 const contentLoadError = ref<Error | null>(null)
-const contentSnapshot = ref<InstanceContentData['snapshot'] | null>(null)
+const contentSnapshot = shallowRef<InstanceContentData['snapshot'] | null>(null)
 const projects = ref<ContentItem[]>([])
 const linkedModpackContentItems = ref<ContentItem[]>([])
 const mcmodUrls = ref(new Map<string, string>())
-const visibleMetadataRequestedPaths = new Set<string>()
-const visibleMetadataPendingPaths = new Set<string>()
-let visibleMetadataRefreshRunning = false
 let mcmodLookupVersion = 0
 let isUnmounted = false
 const contentWarnings = computed(() => contentSnapshot.value?.warnings ?? [])
@@ -671,6 +768,12 @@ const onlineWarnings = computed(() =>
             'resource_update_unavailable',
         ].includes(warning.code),
     ),
+)
+const updateCheckWarnings = computed(() =>
+    onlineWarnings.value.filter((warning) => warning.code === 'resource_update_unavailable'),
+)
+const failedUpdateEntries = computed(
+    () => new Set(updateCheckWarnings.value.map((warning) => warning.entryId)),
 )
 const localWarnings = computed(() =>
     contentWarnings.value.filter((warning) => warning.code === 'resource_history_unavailable'),
@@ -695,7 +798,6 @@ const localImportedModpackUnlinked = ref(false)
 
 const installingBuffer = ref<ContentItem[]>([])
 const handledInstallRevision = ref(0)
-const curseForgeReconciliationAttempts = new Set<string>()
 
 watch(
     () => installingItems.value.get(props.instance.id),
@@ -954,7 +1056,7 @@ async function restoreMissingPackMember(item: InstanceContentSnapshotItem) {
     ])
     try {
         await restore_pack_member_default(props.instance.id, memberId)
-        await refreshContentState('bypass')
+        await refreshContentState()
     } catch (error) {
         handleError(error as Error)
     } finally {
@@ -965,12 +1067,34 @@ async function restoreMissingPackMember(item: InstanceContentSnapshotItem) {
 }
 
 const {
-    worldDatapackItems,
+    worldDatapackItems: localWorldDatapackItems,
+    worldDatapackErrors,
     isWorldDatapackItem,
     loadWorldDatapacks,
     deleteWorldDatapackItem,
     toggleWorldDatapackItem,
-} = useWorldDatapacks(() => props.instance.id)
+} = useWorldDatapacks(
+    () => props.instance.id,
+    () => ['world-datapacks', contentKey.value],
+)
+
+const worldDatapackItems = computed(() => {
+    const saved = new Map(
+        [...projects.value, ...linkedModpackContentItems.value]
+            .filter(
+                (item) =>
+                    item.file_path?.startsWith('saves/') && item.file_path.includes('/datapacks/'),
+            )
+            .map((item) => [item.file_path, item]),
+    )
+    return localWorldDatapackItems.value.map((local) =>
+        mergeWorldDatapack(local, saved.get(local.file_path)),
+    )
+})
+
+function isSnapshotWorldDatapack(item: ContentItem) {
+    return item.file_path?.startsWith('saves/') && item.file_path.includes('/datapacks/')
+}
 
 function displayContentIconUrl(item: Pick<ContentItem, 'project'>): string | undefined {
     const iconUrl = item.project?.icon_url
@@ -987,17 +1111,19 @@ const mergedProjects = computed<ContentItem[]>(() => {
     const pending = active ?? installingBuffer.value
     const pendingProjectIds = new Set(pending.map((p) => p.project?.id).filter(Boolean))
     const displayProjects = projects.value
-        .filter((project) => !isWorldSaveContentItem(project))
+        .filter((project) => !isWorldSaveContentItem(project) && !isSnapshotWorldDatapack(project))
         .map((project) => {
-            const resolved = project.project?.icon_url
-                ? {
-                      ...project,
-                      project: {
-                          ...project.project,
-                          icon_url: displayContentIconUrl(project),
-                      },
-                  }
-                : project
+            const iconUrl = project.project?.icon_url ? displayContentIconUrl(project) : undefined
+            const resolved =
+                iconUrl && iconUrl !== project.project?.icon_url
+                    ? {
+                          ...project,
+                          project: {
+                              ...project.project,
+                              icon_url: iconUrl,
+                          },
+                      }
+                    : project
             return (resolved.project?.id && pendingProjectIds.has(resolved.project.id)) ||
                 hasGlobalContentChange(resolved)
                 ? { ...resolved, installing: true }
@@ -1011,9 +1137,9 @@ const mergedProjects = computed<ContentItem[]>(() => {
 })
 
 const displayedLinkedModpackContentItems = computed(() => [
-    ...linkedModpackContentItems.value.map((item) =>
-        hasGlobalContentChange(item) ? { ...item, installing: true } : item,
-    ),
+    ...linkedModpackContentItems.value
+        .filter((item) => !isSnapshotWorldDatapack(item))
+        .map((item) => (hasGlobalContentChange(item) ? { ...item, installing: true } : item)),
     ...manualPendingItems.value,
 ])
 
@@ -1117,6 +1243,7 @@ watch(
 
 const isModpackUpdating = ref(false)
 const localBulkOperating = ref(false)
+const activeContentOperationKeys = ref(new Set<string>())
 const activeContentChangeJobs = computed(() =>
     selectActiveContentChangeJobs(downloadManager.jobs.value, props.instance.id),
 )
@@ -1125,8 +1252,36 @@ const pendingContentChanges = computed(() =>
         (pending) => pending.instanceId === props.instance.id,
     ),
 )
+const contentChangeIndex = computed(() =>
+    indexContentChanges(activeContentChangeJobs.value, pendingContentChanges.value),
+)
 const isBulkOperating = localBulkOperating
+const CONTENT_EVENT_DEBOUNCE_MS = 180
+const contentEventRefreshBlocked = computed(
+    () =>
+        isBulkOperating.value ||
+        activeContentOperationKeys.value.size > 0 ||
+        contentRefreshTask.value?.running === true,
+)
+const contentEventRefresh = createContentEventRefresh({
+    busy: () => contentEventRefreshBlocked.value,
+    revision: () => contentSnapshot.value?.revision,
+    refresh: (scan) => {
+        if (scan) void revalidateContent()
+        else void contentRefreshSubscription?.reload().catch(handleError)
+    },
+    delay: CONTENT_EVENT_DEBOUNCE_MS,
+})
+
 const isInstanceBusy = computed(() => props.instance?.install_stage !== 'installed')
+const contentPending = computed(() =>
+    modsContentPending({
+        busy: isInstanceBusy.value,
+        hasSnapshot: contentSnapshot.value !== null,
+        hasItems: mergedProjects.value.length + displayedLinkedModpackContentItems.value.length > 0,
+        loading: loading.value,
+    }),
+)
 const isPackUnlinkDisabled = computed(
     () =>
         isInstanceBusy.value ||
@@ -1134,8 +1289,142 @@ const isPackUnlinkDisabled = computed(
         pendingContentChanges.value.length > 0,
 )
 let contentEnrichmentController: AbortController | undefined
+const contentTitleEnrichment = createContentTitleEnrichment()
+const appliedContentSources = new WeakMap<ContentItem, { source: ContentItem; locale: string }>()
 let contentRequestGeneration = 0
 let activeBypassRefresh: Promise<void> | null = null
+const contentRefreshTask = ref<ContentRefreshTask | null>(null)
+const contentRetryMode = computed(() =>
+    modsContentRetryMode(contentWarnings.value, contentRefreshTask.value?.failed ?? 0),
+)
+const contentRetryPending = ref<symbol | null>(null)
+let contentRefreshSubscription: ReturnType<typeof createContentRefreshSubscription> | undefined
+let contentRefreshConnection: Promise<void> | undefined
+let subscribedInstanceId: string | undefined
+const contentRefreshSettlement = createContentRefreshSettlement()
+const snapshotItemCache = new WeakMap<InstanceContentSnapshotItem, ContentItem>()
+let skippedActiveContentRows = false
+
+watch(contentEventRefreshBlocked, (blocked) => {
+    if (blocked) return
+    if (skippedActiveContentRows)
+        contentEventRefresh.enqueue({ event: 'content_changed', toggle_only: true })
+    contentEventRefresh.resume()
+})
+
+async function connectContentRefresh(initialState?: ContentRefreshState) {
+    const instanceId = props.instance.id
+    if (subscribedInstanceId === instanceId && contentRefreshConnection)
+        return contentRefreshConnection
+    contentRefreshSubscription?.dispose()
+    subscribedInstanceId = instanceId
+    const queryKey = contentKey.value
+    const scope = contentScope.value
+    contentRefreshSettlement.reset(initialState !== undefined)
+    let previous = initialState
+    const subscription = createContentRefreshSubscription(
+        instanceId,
+        (state, source) => {
+            if (
+                isUnmounted ||
+                contentScope.value !== scope ||
+                props.instance.install_stage !== 'installed'
+            )
+                return
+            contentRefreshTask.value = state.task
+            loading.value = modsContentLoading({
+                hasSnapshot: true,
+                hasItems: state.snapshot.items.length > 0,
+                settled: contentRefreshSettlement.observe(state.task),
+            })
+            const snapshotChanged = previous?.snapshot !== state.snapshot
+            const completed =
+                (source === 'stream' || !snapshotChanged) &&
+                previous?.task?.id === state.task?.id &&
+                previous?.task?.running &&
+                state.task &&
+                !state.task.running &&
+                state.task.failed === 0
+            if (
+                !loading.value &&
+                state.snapshot.revision >= (contentSnapshot.value?.revision ?? 0)
+            ) {
+                const cached = queryClient.getQueryData<CachedModsContent>(queryKey)
+                const validatedAt = completed
+                    ? Date.now()
+                    : snapshotChanged || state.task?.running
+                      ? 0
+                      : (cached?.validatedAt ?? 0)
+                queryClient.setQueryData<CachedModsContent>(queryKey, { state, validatedAt })
+            }
+            previous = state
+            contentLoadError.value = null
+            if (snapshotChanged || (skippedActiveContentRows && !isBulkOperating.value)) {
+                const data = normalizeInstanceContentSnapshot(
+                    instanceId,
+                    state.snapshot,
+                    snapshotItemCache,
+                )
+                if (applyContentData(data)) enrichContentData(data)
+            }
+        },
+        (error) => {
+            if (isUnmounted || props.instance.id !== instanceId) return
+            handleError(error as Error)
+        },
+    )
+    contentRefreshSubscription = subscription
+    const pending = subscription.connect(initialState).catch((error) => {
+        subscription.dispose()
+        if (contentRefreshSubscription === subscription) {
+            contentRefreshSubscription = undefined
+            contentRefreshConnection = undefined
+            subscribedInstanceId = undefined
+        }
+        throw error
+    })
+    contentRefreshConnection = pending
+    return pending
+}
+
+async function retryFailedContent() {
+    if (
+        !contentRetryMode.value ||
+        isInstanceBusy.value ||
+        contentRefreshTask.value?.running ||
+        contentRetryPending.value
+    )
+        return
+    const instanceId = props.instance.id
+    const generation = contentRequestGeneration
+    const pending = Symbol()
+    contentRetryPending.value = pending
+    try {
+        await connectContentRefresh()
+        if (
+            !isCurrentContentRequest(instanceId, generation) ||
+            contentRetryPending.value !== pending ||
+            isInstanceBusy.value ||
+            contentRefreshTask.value?.running
+        )
+            return
+        const mode = contentRetryMode.value
+        if (!mode) return
+        const task = await contentRefreshSubscription?.start(mode)
+        if (task && isCurrentContentRequest(instanceId, generation))
+            loading.value = modsContentLoading({
+                hasSnapshot: contentSnapshot.value !== null,
+                hasItems:
+                    mergedProjects.value.length + displayedLinkedModpackContentItems.value.length >
+                    0,
+                settled: contentRefreshSettlement.started(task.id),
+            })
+    } catch (error) {
+        if (isCurrentContentRequest(instanceId, generation)) handleError(error as Error)
+    } finally {
+        if (contentRetryPending.value === pending) contentRetryPending.value = null
+    }
+}
 
 function isCurrentContentRequest(instanceId: string, generation: number) {
     return (
@@ -1146,10 +1435,32 @@ function isCurrentContentRequest(instanceId: string, generation: number) {
     )
 }
 
+watch(
+    () => i18n.global.locale.value,
+    () => {
+        const snapshot = contentSnapshot.value
+        if (!snapshot || props.instance.install_stage !== 'installed') return
+        const data = normalizeInstanceContentSnapshot(props.instance.id, toRaw(snapshot))
+        applyContentData(data)
+        enrichContentData(data)
+    },
+)
+
 function invalidateContentRequests(clearState = false) {
+    contentRetryPending.value = null
+    contentEventRefresh.clear()
+    contentRefreshSubscription?.dispose()
+    contentRefreshSubscription = undefined
+    contentRefreshConnection = undefined
+    subscribedInstanceId = undefined
+    contentRefreshSettlement.reset()
+    skippedActiveContentRows = false
     contentEnrichmentController?.abort()
     contentRequestGeneration += 1
+    contentTitleEnrichment.clear()
+    contentRefreshTask.value = null
     if (!clearState) return
+    resetUpdateState()
 
     contentSnapshot.value = null
     projects.value = []
@@ -1161,16 +1472,20 @@ function invalidateContentRequests(clearState = false) {
     linkedModpackCategories.value = []
     linkedModpackHasUpdate.value = false
     linkedModpackUpdateVersionId.value = null
-    loading.value = false
+    contentLoadError.value = null
+    loading.value = true
+}
+
+function suspendContentRequests() {
+    invalidateContentRequests()
+    contentLoadError.value = null
+    loading.value = !contentSnapshot.value
 }
 const isPackLocked = computed(
     () =>
         props.instance?.link?.type === 'modrinth_modpack' ||
         props.instance?.link?.type === 'curseforge_modpack' ||
         props.instance?.link?.type === 'server_project_modpack',
-)
-const isCurseForgeLinkedModpack = computed(
-    () => props.instance?.link?.type === 'curseforge_modpack',
 )
 
 const shareModal = ref<InstanceType<typeof ShareModal> | null>()
@@ -1208,36 +1523,52 @@ function handleViewDependencies() {
 
 // TODO: Extract content operation and updater modal state into composables; this page currently owns file mutations, dependency installs, busy flags, and version selection flow.
 const updatingProject = ref<ContentItem | null>(null)
-const updatingProjectVersions = ref<Labrinth.Versions.v2.Version[]>([])
-const updaterReleaseRefs = new Map<string, SourceReleaseRef>()
-const loadingVersions = ref(false)
+const contentVersions = useContentVersions()
+const loadingVersions = contentVersions.loading
+const updatingProjectVersions = computed(() =>
+    sortVersionsByPublishedDate(
+        contentVersions.versions.value.map(
+            (release) =>
+                ({
+                    id: release.reference.releaseId,
+                    project_id: release.reference.project.projectId,
+                    name: release.version,
+                    version_number: release.version,
+                    date_published: release.publishedAt ?? '',
+                    version_type: release.channel,
+                    game_versions: release.compatibility.gameVersions,
+                    loaders: release.compatibility.loaders,
+                    files: release.artifacts.map((artifact) => ({
+                        filename: artifact.fileName ?? '',
+                        url:
+                            artifact.acquisition.kind === 'publicDownload'
+                                ? (artifact.acquisition.urls[0] ?? '')
+                                : '',
+                        primary: artifact.role === 'primary',
+                        size: artifact.integrity.size ?? 0,
+                        hashes: Object.fromEntries(
+                            artifact.integrity.hashes.map((hash) => [hash.algorithm, hash.value]),
+                        ),
+                    })),
+                }) as Labrinth.Versions.v2.Version,
+        ),
+    ),
+)
+const updaterReleaseRefs = computed(
+    () =>
+        new Map(
+            contentVersions.versions.value.map((release) => [
+                release.reference.releaseId,
+                release.reference,
+            ]),
+        ),
+)
 const contentUpdateSubmitting = ref(false)
-const CONTENT_OPERATION_TIMEOUT_MS = 30_000
-
-async function withContentOperationTimeout<T>(operation: Promise<T>): Promise<T> {
-    let timeoutId: ReturnType<typeof setTimeout> | undefined
-    try {
-        return await Promise.race([
-            operation,
-            new Promise<T>((_, reject) => {
-                timeoutId = setTimeout(
-                    () => reject(new Error(formatMessage(messages.contentOperationTimedOut))),
-                    CONTENT_OPERATION_TIMEOUT_MS,
-                )
-            }),
-        ])
-    } finally {
-        if (timeoutId) clearTimeout(timeoutId)
-    }
-}
+const contentUpdateError = ref<string>()
 const updatingModpack = ref(false)
 const pendingModpackUpdateVersion = ref<Labrinth.Versions.v2.Version | null>(null)
 const isModpackUpdateDowngrade = ref(false)
-const activeContentOperationKeys = ref(new Set<string>())
-
 let activeContentOperationCount = 0
-let updateRequestId = 0
-const activeUpdateRequestId = ref(0)
 
 function fileNameFromPath(path: string) {
     return path.split('/').pop() ?? path
@@ -1272,126 +1603,12 @@ function getContentItemId(item: ContentItem | null | undefined) {
     )
 }
 
-function mergeVisibleMetadataItems(
-    refreshedItems: ContentItem[],
-    originals: Map<string, ContentItem>,
-) {
-    const refreshedByPath = new Map(
-        refreshedItems.filter((item) => !!item.file_path).map((item) => [item.file_path!, item]),
-    )
-
-    const mergeItems = (items: ContentItem[]) =>
-        items.map((item) => {
-            const refreshed = item.file_path ? refreshedByPath.get(item.file_path) : undefined
-
-            const original = item.file_path ? originals.get(item.file_path) : undefined
-            if (
-                !refreshed ||
-                !original ||
-                original.id !== item.id ||
-                original.instanceEntryId !== item.instanceEntryId ||
-                hasContentOperation(item)
-            )
-                return item
-
-            return mergeContentItemMetadata(item, refreshed)
-        })
-
-    projects.value = mergeItems(projects.value)
-    linkedModpackContentItems.value = mergeItems(linkedModpackContentItems.value)
-
-    dependencyGraphModal.value?.setItems(allDependencyGraphItems())
-}
-
-async function flushVisibleMetadataRefresh() {
-    if (visibleMetadataRefreshRunning) return
-
-    visibleMetadataRefreshRunning = true
-
-    try {
-        while (visibleMetadataPendingPaths.size > 0) {
-            const instanceId = props.instance.id
-            const generation = contentRequestGeneration
-            const paths = [...visibleMetadataPendingPaths]
-            const originals = new Map(
-                [...projects.value, ...linkedModpackContentItems.value]
-                    .filter((item) => item.file_path && paths.includes(item.file_path))
-                    .map((item) => [item.file_path!, item]),
-            )
-            visibleMetadataPendingPaths.clear()
-
-            try {
-                let refreshedItems = await get_content_items_by_paths(instanceId, paths)
-
-                if (!isCurrentContentRequest(instanceId, generation)) continue
-
-                refreshedItems = await translateContentItemTitles(
-                    refreshedItems,
-                    i18n.global.locale.value,
-                ).catch(() => refreshedItems)
-
-                if (!isCurrentContentRequest(instanceId, generation)) continue
-
-                mergeVisibleMetadataItems(refreshedItems, originals)
-            } catch (error) {
-                // 后台懒加载失败不弹通知。
-                // 删除 requested 标记，这样以后再次进入可见区域还能重试。
-                for (const path of paths) {
-                    visibleMetadataRequestedPaths.delete(path)
-                }
-
-                debugState('visible metadata refresh failed', {
-                    instanceId,
-                    paths,
-                    error,
-                })
-            }
-        }
-    } finally {
-        visibleMetadataRefreshRunning = false
-    }
-}
-
-function handleVisibleItems(items: ContentItem[]) {
-    if (isUnmounted || props.instance.install_stage !== 'installed') {
-        return
-    }
-
-    const knownPaths = new Set(
-        [...projects.value, ...linkedModpackContentItems.value]
-            .map((item) => item.file_path)
-            .filter((path): path is string => !!path),
-    )
-
-    let queued = false
-
-    for (const item of items) {
-        const path = item.file_path
-
-        if (!path || !knownPaths.has(path) || visibleMetadataRequestedPaths.has(path)) {
-            continue
-        }
-
-        visibleMetadataRequestedPaths.add(path)
-        visibleMetadataPendingPaths.add(path)
-        queued = true
-    }
-
-    if (queued) {
-        void flushVisibleMetadataRefresh()
-    }
-}
-
 function getStableContentId(item: ContentItem) {
     return contentItemStableId(item)
 }
 
 function hasGlobalContentChange(item: ContentItem) {
-    return (
-        pendingContentChanges.value.some((pending) =>
-            pendingContentChangeAffectsItem(pending, item),
-        ) || hasActiveContentChange(activeContentChangeJobs.value, item)
-    )
+    return contentChangeAffectsItem(contentChangeIndex.value, item)
 }
 
 function getContentOperationKeys(item: ContentItem) {
@@ -1433,21 +1650,23 @@ function setContentItemBusy(item: ContentItem, busy: boolean, _originalFileName 
     )
 }
 
-function beginContentOperation(item: ContentItem) {
+function beginContentOperation(item: ContentItem, blockBulkActions = true) {
     if (hasContentOperation(item)) return null
 
     const keys = getContentOperationKeys(item)
     activeContentOperationKeys.value = new Set([...activeContentOperationKeys.value, ...keys])
-    activeContentOperationCount++
-    isBulkOperating.value = true
+    if (blockBulkActions) {
+        activeContentOperationCount++
+        isBulkOperating.value = true
+    }
     setContentItemBusy(item, true)
 
-    return { keys, originalFileName: item.file_name }
+    return { keys, originalFileName: item.file_name, blockBulkActions }
 }
 
 function finishContentOperation(
     item: ContentItem,
-    operation: { keys: string[]; originalFileName: string },
+    operation: NonNullable<ReturnType<typeof beginContentOperation>>,
 ) {
     const nextKeys = new Set(activeContentOperationKeys.value)
     for (const key of operation.keys) {
@@ -1457,41 +1676,17 @@ function finishContentOperation(
         nextKeys.delete(key)
     }
     activeContentOperationKeys.value = nextKeys
-    activeContentOperationCount = Math.max(0, activeContentOperationCount - 1)
     setContentItemBusy(item, false, operation.originalFileName)
-    if (activeContentOperationCount === 0) {
-        isBulkOperating.value = false
+    if (operation.blockBulkActions) {
+        activeContentOperationCount = Math.max(0, activeContentOperationCount - 1)
+        if (activeContentOperationCount === 0) isBulkOperating.value = false
     }
-}
-
-function beginUpdateRequest() {
-    updateRequestId++
-    activeUpdateRequestId.value = updateRequestId
-    return updateRequestId
-}
-
-function isActiveUpdateRequest(requestId: number) {
-    return activeUpdateRequestId.value === requestId
 }
 
 function sortVersionsByPublishedDate(versions: Labrinth.Versions.v2.Version[]) {
     return [...versions].sort(
         (a, b) => new Date(b.date_published).getTime() - new Date(a.date_published).getTime(),
     )
-}
-
-function mergeVersionIntoList(
-    versions: Labrinth.Versions.v2.Version[],
-    version: Labrinth.Versions.v2.Version,
-) {
-    const existingIndex = versions.findIndex((v) => v.id === version.id)
-    if (existingIndex === -1) {
-        return sortVersionsByPublishedDate([version, ...versions])
-    }
-
-    const mergedVersions = [...versions]
-    mergedVersions[existingIndex] = version
-    return sortVersionsByPublishedDate(mergedVersions)
 }
 
 function parseCurseForgeProjectId(projectId: string): number | null {
@@ -1511,213 +1706,6 @@ function getCurseForgeProjectIdForItem(item: ContentItem | null | undefined): nu
     }
 
     return item.project?.id ? parseCurseForgeProjectId(item.project.id) : null
-}
-
-function mapCurseForgeFileToUpdaterVersion(
-    file: {
-        id: number
-        displayName: string
-        fileName: string
-        releaseType: number
-        fileDate: string
-        downloadUrl?: string | null
-        fileLength: number
-        gameVersions: string[]
-    },
-    projectId: number,
-): Labrinth.Versions.v2.Version {
-    const loaders = [
-        ...new Set(
-            file.gameVersions
-                .map((value) => {
-                    switch (value.toLowerCase().replaceAll(' ', '')) {
-                        case 'forge':
-                            return 'forge'
-                        case 'fabric':
-                        case 'fabricloader':
-                            return 'fabric'
-                        case 'quilt':
-                            return 'quilt'
-                        case 'neoforge':
-                            return 'neoforge'
-                        default:
-                            return null
-                    }
-                })
-                .filter(Boolean),
-        ),
-    ] as string[]
-    const gameVersions = file.gameVersions.filter((value) => {
-        const normalized = value.toLowerCase().replaceAll(' ', '')
-        return !['forge', 'fabric', 'fabricloader', 'quilt', 'neoforge'].includes(normalized)
-    })
-    return {
-        id: file.id.toString(),
-        project_id: `curseforge:${projectId}`,
-        name: file.displayName,
-        version_number: file.displayName,
-        game_versions: gameVersions,
-        loaders: loaders.length > 0 ? loaders : ['minecraft'],
-        date_published: file.fileDate,
-        version_type:
-            file.releaseType === 1 ? 'release' : file.releaseType === 2 ? 'beta' : 'alpha',
-        files: [
-            {
-                filename: file.fileName,
-                url: file.downloadUrl ?? '',
-                primary: true,
-                size: file.fileLength,
-                hashes: {},
-            },
-        ],
-    } as unknown as Labrinth.Versions.v2.Version
-}
-
-async function getUpdaterProjectVersions(
-    projectId: string,
-    pinnedVersionId?: string,
-    item?: ContentItem | null,
-) {
-    if (item?.instanceEntryId) {
-        const snapshot = contentSnapshot.value?.items.find(
-            (entry) => entry.entryId === item.instanceEntryId,
-        )
-        const project: SourceProjectRef | null =
-            snapshot?.artifactRef?.release.project ??
-            (snapshot?.provider && snapshot.providerProjectId
-                ? { source: snapshot.provider, projectId: snapshot.providerProjectId }
-                : null)
-        if (!project) return []
-        const requestId = activeUpdateRequestId.value
-        const releases = []
-        let cursor: string | null = null
-        const cursors = new Set<string>()
-        do {
-            const page = await resourceReleases({ kind: 'source', project }, undefined, cursor)
-            if (!isActiveUpdateRequest(requestId)) return []
-            releases.push(...page.entries)
-            cursor = page.cursor
-            if (cursor && cursors.has(cursor))
-                throw new Error(formatMessage(messages.versionsFailed))
-            if (cursor) cursors.add(cursor)
-        } while (cursor)
-        if (
-            pinnedVersionId &&
-            !releases.some((release) => release.reference.releaseId === pinnedVersionId)
-        ) {
-            const [document] = await resourceReleaseDocuments(
-                project.source,
-                [pinnedVersionId],
-                project.projectId,
-            )
-            if (!isActiveUpdateRequest(requestId)) return []
-            if (document) releases.push(document.release)
-        }
-        return sortVersionsByPublishedDate(
-            releases.map((release) => {
-                updaterReleaseRefs.set(release.reference.releaseId, release.reference)
-                return {
-                    id: release.reference.releaseId,
-                    project_id: release.reference.project.projectId,
-                    name: release.version,
-                    version_number: release.version,
-                    date_published: release.publishedAt ?? '',
-                    version_type: release.channel,
-                    game_versions: release.compatibility.gameVersions,
-                    loaders: release.compatibility.loaders,
-                    changelog:
-                        project.source === 'mcarchive' || project.source === 'planet_minecraft'
-                            ? ''
-                            : undefined,
-                    files: release.artifacts.map((artifact) => ({
-                        filename: artifact.fileName ?? '',
-                        url:
-                            artifact.acquisition.kind === 'publicDownload'
-                                ? (artifact.acquisition.urls[0] ?? '')
-                                : '',
-                        primary: artifact.role === 'primary',
-                        size: artifact.integrity.size ?? 0,
-                        hashes: Object.fromEntries(
-                            artifact.integrity.hashes.map((hash) => [hash.algorithm, hash.value]),
-                        ),
-                    })),
-                } as Labrinth.Versions.v2.Version
-            }),
-        )
-    }
-    const itemCurseForgeProjectId = getCurseForgeProjectIdForItem(item)
-    const curseForgeProjectId = itemCurseForgeProjectId ?? parseCurseForgeProjectId(projectId)
-    const useCurseForge =
-        item?.origin_provider === 'curseforge' ||
-        (!item && isCurseForgeLinkedModpack.value) ||
-        projectId.startsWith('curseforge:')
-    if (useCurseForge) {
-        if (curseForgeProjectId == null) return []
-        const { getCurseForgeFile, getCurseForgeFiles } = await import('@/helpers/curseforge')
-        const files: CurseForgeFile[] = []
-        let index = 0
-        while (true) {
-            const response = await getCurseForgeFiles(curseForgeProjectId, {
-                index,
-                pageSize: 50,
-            }).catch((err) => {
-                handleError(err as Error)
-                return null
-            })
-            if (!response) break
-            files.push(...response.files)
-            index += response.files.length
-            if (
-                response.files.length === 0 ||
-                index >= (response.pagination?.totalCount ?? response.files.length)
-            ) {
-                break
-            }
-        }
-        const pinnedFileId = Number(pinnedVersionId)
-        if (Number.isFinite(pinnedFileId) && !files.some((file) => file.id === pinnedFileId)) {
-            const pinnedFile = await getCurseForgeFile(curseForgeProjectId, pinnedFileId).catch(
-                () => null,
-            )
-            if (pinnedFile?.isAvailable) {
-                files.push(pinnedFile)
-            }
-        }
-        return sortVersionsByPublishedDate(
-            files
-                .filter((file) => file.isAvailable)
-                .map((file) => mapCurseForgeFileToUpdaterVersion(file, curseForgeProjectId)),
-        )
-    }
-
-    let fetchError: unknown = null
-    let versions = (await get_project_versions(projectId, 'bypass').catch((err) => {
-        fetchError = err
-        return null
-    })) as Labrinth.Versions.v2.Version[] | null
-
-    if (!versions) {
-        versions = (await get_project_versions(projectId).catch(() => null)) as
-            Labrinth.Versions.v2.Version[] | null
-    }
-
-    if (!versions && fetchError) {
-        handleError(fetchError as Error)
-    }
-
-    let mergedVersions = sortVersionsByPublishedDate(versions ?? [])
-
-    if (pinnedVersionId && !mergedVersions.some((version) => version.id === pinnedVersionId)) {
-        const pinnedVersion = (await get_version(pinnedVersionId, 'bypass').catch(
-            () => null,
-        )) as Labrinth.Versions.v2.Version | null
-
-        if (pinnedVersion) {
-            mergedVersions = mergeVersionIntoList(mergedVersions, pinnedVersion)
-        }
-    }
-
-    return mergedVersions
 }
 
 async function handleBrowseContent() {
@@ -1765,7 +1753,10 @@ async function handleUploadFiles() {
 }
 
 function dependencyRefMatchesContentItem(
-    reference: { provider: 'modrinth' | 'curseforge' | 'local'; projectId: string },
+    reference: {
+        provider: 'modrinth' | 'curseforge' | 'local' | 'mcarchive'
+        projectId: string
+    },
     item: ContentItem,
 ) {
     const itemProjectId = item.project?.id ?? ''
@@ -1912,7 +1903,7 @@ async function toggleDisableMod(
 async function applyToggleDisableMod(mod: ContentItem, enabled: boolean) {
     const contentId = getStableContentId(mod)
     if (!mod.file_path || !contentId || mod.instanceCapabilities?.canToggle === false) return
-    const operation = beginContentOperation(mod)
+    const operation = beginContentOperation(mod, false)
     if (!operation) return
     const originalFilePath = mod.file_path
     const originalFileName = mod.file_name
@@ -1935,7 +1926,6 @@ async function applyToggleDisableMod(mod: ContentItem, enabled: boolean) {
     operation.keys = [...operation.keys, ...optimisticKeys]
 
     try {
-        suppressSyncedUntil = Date.now() + CONTENT_EVENT_DEBOUNCE_MS * 4
         const newPath = await toggle_content_entry(props.instance.id, contentId, enabled)
         const newFileName = fileNameFromPath(newPath)
         const actualEnabled = !newPath.endsWith('.disabled')
@@ -1995,7 +1985,7 @@ async function applyToggleDisableBatch(items: ContentItem[], enabled: boolean) {
             keys: getContentOperationKeys(item),
             originalFileName: item.file_name,
             originalFilePath: item.file_path,
-            originalEnabled: item.enabled,
+            originalEnabled: item.enabled ?? false,
             optimisticPath: enabled ? trimmedPath : `${trimmedPath}.disabled`,
         })
     }
@@ -2011,7 +2001,6 @@ async function applyToggleDisableBatch(items: ContentItem[], enabled: boolean) {
     applyBatchToggleState(operations, enabled, undefined, false, true)
 
     try {
-        suppressSyncedUntil = Date.now() + CONTENT_EVENT_DEBOUNCE_MS * 4
         const results = await toggle_content_entries(
             props.instance.id,
             operations.map((operation) => getStableContentId(operation.item)!),
@@ -2057,10 +2046,6 @@ async function applyToggleDisableBatch(items: ContentItem[], enabled: boolean) {
         activeContentOperationCount = Math.max(0, activeContentOperationCount - operations.length)
         if (activeContentOperationCount === 0) {
             isBulkOperating.value = false
-            if (pendingContentRefreshAfterBulk) {
-                pendingContentRefreshAfterBulk = false
-                void initProjects()
-            }
         }
     }
 }
@@ -2115,15 +2100,16 @@ async function removeMod(mod: ContentItem) {
         mod.instanceCapabilities?.canDelete === false ||
         (!isWorldDatapackItem(mod) && !contentId)
     ) {
-        return
+        throw new Error(formatMessage(messages.contentDeleteUnavailable))
     }
     const operation = beginContentOperation(mod)
-    if (!operation) return
+    if (!operation) throw new Error(formatMessage(messages.contentDeleteUnavailable))
 
     try {
         if (isWorldDatapackItem(mod)) {
             await deleteWorldDatapackItem(mod)
         } else {
+            if (!contentId) return
             const removedPath = mod.file_path
             await remove_content_entry(props.instance.id, contentId)
             projects.value = projects.value.filter((x) => removedPath !== x.file_path)
@@ -2152,7 +2138,7 @@ async function restorePackDefault(item: ContentItem) {
     if (!operation) return
     try {
         await restore_pack_member_default(props.instance.id, memberId)
-        await refreshContentState('bypass')
+        await refreshContentState()
     } catch (error) {
         handleError(error as Error)
     } finally {
@@ -2274,6 +2260,19 @@ async function getDeleteDependencyWarning(items: ContentItem[]) {
 }
 
 async function reviewResourceChanges(entryIds: string[], release: SourceReleaseRef | null = null) {
+    if (!release)
+        return queueResourceEntryUpdates(
+            props.instance.id,
+            entryIds,
+            (job) => downloadManager.trackJob(job),
+            formatMessage,
+            () =>
+                addNotification({
+                    type: 'info',
+                    title: formatMessage(messages.updateNothingToApplyTitle),
+                    text: formatMessage(messages.updateNothingToApplyBody),
+                }),
+        )
     const preview = resourceOperationPreview.value
     if (!preview) return false
     return reviewResourceEntryChanges(
@@ -2290,17 +2289,20 @@ async function reviewResourceChanges(entryIds: string[], release: SourceReleaseR
 }
 
 async function bulkUpdateAllProjects() {
-    if (pendingContentChanges.value.length > 0 || activeContentChangeJobs.value.length > 0)
+    if (
+        localBulkOperating.value ||
+        pendingContentChanges.value.length > 0 ||
+        activeContentChangeJobs.value.length > 0
+    )
         return false
     localBulkOperating.value = true
     try {
-        const result = await resourceCheckUpdates(props.instance.id)
-        if (result.failures.length) handleError(new Error(result.failures.join('\n')))
-        const ids = result.entries.filter((id) =>
-            contentSnapshot.value?.items.some(
-                (item) => item.entryId === id && item.ownershipKind === 'user_added',
-            ),
-        )
+        // An entry whose latest check failed still shows its last found update;
+        // Update all leaves it out until a check succeeds.
+        const ids = [...projects.value, ...linkedModpackContentItems.value]
+            .filter((item) => item.instanceOwnershipKind === 'user_added' && !!item.resourceUpdate)
+            .map((item) => item.instanceEntryId)
+            .filter((id): id is string => !!id && !failedUpdateEntries.value.has(id))
         return ids.length ? await reviewResourceChanges(ids) : false
     } catch (err) {
         handleError(err as Error)
@@ -2311,7 +2313,9 @@ async function bulkUpdateAllProjects() {
 }
 
 async function bulkUpdateProjects(items: ContentItem[]) {
-    const ids = items.map((item) => item.instanceEntryId).filter((id): id is string => !!id)
+    const ids = items
+        .map((item) => item.instanceEntryId)
+        .filter((id): id is string => !!id && !failedUpdateEntries.value.has(id))
     if (!ids.length || items.some(hasGlobalContentChange)) return false
     try {
         return await reviewResourceChanges(ids)
@@ -2348,7 +2352,7 @@ async function switchProjectVersion(mod: ContentItem, version: Labrinth.Versions
     try {
         return await reviewResourceChanges(
             [mod.instanceEntryId],
-            updaterReleaseRefs.get(version.id) ?? {
+            updaterReleaseRefs.value.get(version.id) ?? {
                 project: { source, projectId },
                 releaseId: version.id,
             },
@@ -2393,7 +2397,7 @@ async function handleRollbackContent(mod: ContentItem) {
         handleError(err as Error)
     } finally {
         try {
-            if (changed) await refreshContentState('bypass')
+            if (changed) await refreshContentState()
         } finally {
             finishContentOperation(mod, operation)
         }
@@ -2406,38 +2410,19 @@ async function handleUpdate(item: ContentItem) {
 }
 
 async function handleSwitchVersion(item: ContentItem) {
-    const exact = contentSnapshot.value?.items.find(
+    contentUpdateError.value = undefined
+    const entry = contentSnapshot.value?.items.find(
         (entry) => entry.entryId === item.instanceEntryId,
-    )?.artifactRef
-    const initialVersionId = exact?.release.releaseId ?? item.version?.id
-    if (!initialVersionId || (!exact && !item.project?.id)) return
-
-    const requestId = beginUpdateRequest()
-    const itemId = getContentItemId(item)
-    updaterReleaseRefs.clear()
-
+    )
+    const context = contentVersionContext(item, entry)
+    if (!context) return
+    const { project, pinned: initialVersionId } = context
     updatingModpack.value = false
     updatingProject.value = item
-    updatingProjectVersions.value = []
-    loadingVersions.value = true
-
+    const pending = contentVersions.open(project, initialVersionId)
     await nextTick()
-
     contentUpdaterModal.value?.show(initialVersionId, { switchMode: true })
-
-    try {
-        const versions = await getUpdaterProjectVersions(
-            exact?.release.project.projectId ?? item.project!.id,
-            initialVersionId,
-            item,
-        )
-        if (isActiveUpdateRequest(requestId) && getContentItemId(updatingProject.value) === itemId)
-            updatingProjectVersions.value = versions
-    } catch (error) {
-        if (isActiveUpdateRequest(requestId)) handleError(error as Error)
-    } finally {
-        if (isActiveUpdateRequest(requestId)) loadingVersions.value = false
-    }
+    await pending
 }
 
 async function refreshContentState(cacheBehaviour?: CacheBehaviour) {
@@ -2454,99 +2439,35 @@ watch(
             handledRevision: handledInstallRevision.value,
         })
         handledInstallRevision.value = revision
-        await refreshContentState('bypass')
+        await refreshContentState()
     },
 )
 
 async function handleModpackUpdate() {
-    if (!props.instance?.link?.project_id) return
-
-    const requestId = beginUpdateRequest()
-
+    contentUpdateError.value = undefined
+    const link = props.instance.link
+    if (!link?.project_id) return
+    const projectId =
+        link.type === 'server_project_modpack'
+            ? (linkedModpackProject.value?.id ?? link.content_project_id ?? link.project_id)
+            : link.project_id
+    const initialVersionId = linkedModpackUpdateVersionId.value ?? link.version_id ?? undefined
     updatingModpack.value = true
     updatingProject.value = null
-    updatingProjectVersions.value = []
-    loadingVersions.value = true
-
+    const pending = contentVersions.open(
+        {
+            source: link.type === 'curseforge_modpack' ? 'curseforge' : 'modrinth',
+            projectId: projectId.replace(/^curseforge:/, ''),
+        },
+        initialVersionId,
+    )
     await nextTick()
-
-    const initialVersionId =
-        linkedModpackUpdateVersionId.value ?? props.instance?.link?.version_id ?? undefined
-    const projectId =
-        props.instance?.link?.type === 'server_project_modpack'
-            ? (linkedModpackProject.value?.id ??
-              props.instance.link.content_project_id ??
-              props.instance.link.project_id ??
-              '')
-            : (props.instance?.link?.project_id ?? linkedModpackProject.value?.id ?? '')
-    debug('handleModpackUpdate: resolved modpack updater project', {
-        type: 'modpack',
-        projectId,
-        linkedModpackProjectId: linkedModpackProject.value?.id ?? null,
-        updateProvider: contentSnapshot.value?.pack?.metadata?.update?.provider ?? null,
-        link: props.instance.link,
-    })
-    debug('handleModpackUpdate: opening modpack updater modal', {
-        type: 'modpack',
-        initialVersionId,
-        linkedModpackUpdateVersionId: linkedModpackUpdateVersionId.value,
-        linkedModpackProject: linkedModpackProject.value,
-        linkedModpackVersion: linkedModpackVersion.value,
-        linkedModpackHasUpdate: linkedModpackHasUpdate.value,
-        instance: {
-            path: props.instance.id,
-            name: props.instance.name,
-            gameVersion: props.instance.game_version,
-            loader: props.instance.loader,
-            link: props.instance.link,
-        },
-        modalStateBeforeFetch: {
-            updatingModpack: updatingModpack.value,
-            updatingProjectId: updatingProject.value?.id,
-            updatingProjectVersions: updatingProjectVersions.value.map((version) => ({
-                id: version.id,
-                versionNumber: version.version_number,
-                gameVersions: version.game_versions,
-                loaders: version.loaders,
-                datePublished: version.date_published,
-            })),
-        },
-    })
     contentUpdaterModal.value?.show(initialVersionId)
-
-    const versions = await getUpdaterProjectVersions(projectId, initialVersionId)
-
-    if (!isActiveUpdateRequest(requestId) || !updatingModpack.value) return
-
-    loadingVersions.value = false
-
-    if (versions.length === 0) return
-
-    const preselectedVersion =
-        versions.find((version) => version.id === initialVersionId) ?? versions[0] ?? null
-    debug('handleModpackUpdate: resolved modpack updater preselection', {
-        type: 'modpack',
-        initialVersionId,
-        foundInitialVersion: versions.some((version) => version.id === initialVersionId),
-        preselectedVersion: preselectedVersion
-            ? {
-                  id: preselectedVersion.id,
-                  versionNumber: preselectedVersion.version_number,
-                  gameVersions: preselectedVersion.game_versions,
-                  loaders: preselectedVersion.loaders,
-                  datePublished: preselectedVersion.date_published,
-              }
-            : null,
-        versionCount: versions.length,
-        linkedModpackUpdateVersionId: linkedModpackUpdateVersionId.value,
-        currentLinkedVersionId: props.instance.link.version_id,
-    })
-
-    updatingProjectVersions.value = versions
+    await pending
 }
 
 function updaterChangelogRef(version: Labrinth.Versions.v2.Version): SourceReleaseRef | null {
-    const exact = updaterReleaseRefs.get(version.id)
+    const exact = updaterReleaseRefs.value.get(version.id)
     if (exact) return exact
     const item = updatingProject.value
     const link = updatingModpack.value ? props.instance.link : null
@@ -2565,19 +2486,35 @@ function updaterChangelogRef(version: Labrinth.Versions.v2.Version): SourceRelea
 }
 
 function resetUpdateState() {
-    updaterReleaseRefs.clear()
-    activeUpdateRequestId.value = 0
+    contentUpdateError.value = undefined
+    contentVersions.reset()
     updatingModpack.value = false
     updatingProject.value = null
-    updatingProjectVersions.value = []
-    loadingVersions.value = false
 }
 
 async function handleModpackUpdateRequest(selectedVersion: Labrinth.Versions.v2.Version) {
     pendingModpackUpdateVersion.value = selectedVersion
 
     const currentVersionId = props.instance?.link?.version_id
+    // Versions arrive page by page. Until the installed one is listed, a pick
+    // cannot be told apart from a downgrade, so wait for the list to finish.
+    if (
+        loadingVersions.value &&
+        !updatingProjectVersions.value.some((version) => version.id === currentVersionId)
+    ) {
+        await new Promise<void>((resolve) => {
+            const stop = watch(loadingVersions, (loading) => {
+                if (loading) return
+                stop()
+                resolve()
+            })
+        })
+        if (!updatingModpack.value || pendingModpackUpdateVersion.value !== selectedVersion) return
+    }
     const currentVersion = updatingProjectVersions.value.find((v) => v.id === currentVersionId)
+    // The list stopped early, so whether this is a downgrade is unknown. The modal
+    // shows the loading error with a retry; nothing is applied until then.
+    if (!currentVersion && contentVersions.error.value) return
     isModpackUpdateDowngrade.value = currentVersion
         ? new Date(selectedVersion.date_published) < new Date(currentVersion.date_published)
         : false
@@ -2603,18 +2540,18 @@ async function handleModpackUpdateConfirm() {
     contentUpdateSubmitting.value = true
     let succeeded = false
     try {
-        const plan = await withContentOperationTimeout(
-            plan_content_updates(props.instance.id, 'pack', version.id),
-        )
-        await withContentOperationTimeout(apply_content_update_plan(plan.id))
+        const plan = await plan_content_updates(props.instance.id, 'pack', version.id)
+        const result = await apply_content_update_plan(plan.id)
+        if (result.status === 'queued') downloadManager.trackJob(result.job)
         await initProjects()
         succeeded = true
     } catch (error) {
-        handleError(error as Error)
+        contentUpdateError.value = resourceOperationError(error, formatMessage)
     } finally {
         isModpackUpdating.value = false
         contentUpdateSubmitting.value = false
         if (succeeded) {
+            await nextTick()
             contentUpdaterModal.value?.hide()
             resetUpdateState()
         }
@@ -2629,6 +2566,8 @@ async function handleModalUpdate(
     selectedVersion: Labrinth.Versions.v2.Version,
     event?: MouseEvent,
 ) {
+    if (contentUpdateSubmitting.value) return
+    contentUpdateError.value = undefined
     contentUpdateSubmitting.value = true
     let succeeded = false
     if (updatingModpack.value) {
@@ -2659,6 +2598,7 @@ async function handleModalUpdate(
         }
     }
     if (succeeded) {
+        await nextTick()
         contentUpdaterModal.value?.hide()
         resetUpdateState()
     }
@@ -2675,7 +2615,7 @@ async function unpairInstance() {
     linkedModpackUpdateVersionId.value = null
     localImportedModpackUnlinked.value = true
     linkedModpackContentItems.value = []
-    await initProjects('bypass')
+    await initProjects()
 }
 
 async function handleShareItems(
@@ -2785,6 +2725,17 @@ function getOverflowOptions(item: ContentItem): OverflowMenuOption[] {
         })
     }
 
+    const favorite = contentItemFavoriteInput(item)
+    if (favorite) {
+        const saved = contentFavorites.isFavorite(favorite.provider, favorite.project_id)
+        options.push({
+            id: formatMessage(saved ? messages.removeFromFavorites : messages.addToFavorites),
+            icon: saved ? BookmarkFilledIcon : BookmarkIcon,
+            disabled: contentFavorites.isPending(favorite.provider, favorite.project_id),
+            action: () => void contentFavorites.toggle(favorite).catch(handleError),
+        })
+    }
+
     return options
 }
 
@@ -2801,7 +2752,6 @@ async function initProjects(cacheBehaviour?: CacheBehaviour): Promise<void> {
         const refresh = initProjectsInternal(cacheBehaviour)
         const wrappedRefresh = refresh.finally(() => {
             if (activeBypassRefresh === wrappedRefresh) activeBypassRefresh = null
-            suppressSyncedUntil = Date.now() + 1000
         })
         activeBypassRefresh = wrappedRefresh
         return wrappedRefresh
@@ -2809,141 +2759,111 @@ async function initProjects(cacheBehaviour?: CacheBehaviour): Promise<void> {
     return initProjectsInternal(cacheBehaviour)
 }
 
-async function initProjectsInternal(cacheBehaviour?: CacheBehaviour) {
+function revalidateContent() {
+    return initProjectsInternal(
+        undefined,
+        queryClient.getQueryData<CachedModsContent>(contentKey.value),
+    )
+}
+
+async function initProjectsInternal(cacheBehaviour?: CacheBehaviour, cached?: CachedModsContent) {
     void loadWorldDatapacks()
     if (!props.instance || props.instance.install_stage !== 'installed') {
-        invalidateContentRequests(true)
+        suspendContentRequests()
         return
     }
-
+    loading.value = modsContentLoading({
+        hasSnapshot: contentSnapshot.value !== null,
+        hasItems: mergedProjects.value.length + displayedLinkedModpackContentItems.value.length > 0,
+        settled: contentRefreshSettlement.settled,
+    })
     const instanceId = props.instance.id
-    contentEnrichmentController?.abort()
     const generation = ++contentRequestGeneration
-    visibleMetadataRequestedPaths.clear()
-    visibleMetadataPendingPaths.clear()
-    debugState('initProjects start', { instanceId, cacheBehaviour, generation })
-    let contentData: InstanceContentData | null
     try {
-        contentData = await loadInstanceContentInStages(instanceId, cacheBehaviour, (local) => {
-            if (!isCurrentContentRequest(instanceId, generation)) return false
-            if (projects.value.length || linkedModpackContentItems.value.length) return true
-            if (
-                !local.contentItems.length &&
-                !local.linkedContentItems.length &&
-                (props.instance.linked_dot_minecraft || props.instance.symlink_target)
-            )
-                return true
-            return applyContentData(local)
-        })
-    } catch (error) {
-        if (isCurrentContentRequest(instanceId, generation)) {
-            handleError(error as Error)
-            if (!projects.value.length && !linkedModpackContentItems.value.length)
-                contentLoadError.value = error instanceof Error ? error : new Error(String(error))
-            loading.value = false
+        const alreadyConnected = subscribedInstanceId === instanceId && contentRefreshConnection
+        await connectContentRefresh(cached?.state)
+        if (!isCurrentContentRequest(instanceId, generation)) return
+        if (alreadyConnected || cached) {
+            const observed = await contentRefreshSubscription?.reload()
+            if (!observed || !isCurrentContentRequest(instanceId, generation)) return
+            if (cached && !needsContentRefresh(cached, observed)) return
+            if (cached && observed.task?.running) {
+                contentEventRefresh.enqueue({ event: 'synced' })
+                return
+            }
         }
-        return
-    }
-    if (!contentData) {
-        if (isCurrentContentRequest(instanceId, generation)) loading.value = false
-        return
-    }
-    if (!isCurrentContentRequest(instanceId, generation)) return
-    contentLoadError.value = null
-    try {
-        if (applyContentData(contentData)) enrichContentData(contentData, generation)
+        const task = await contentRefreshSubscription?.start(
+            cacheBehaviour === 'bypass' || cacheBehaviour === 'must_revalidate'
+                ? 'force_remote'
+                : 'normal',
+        )
+        if (task && isCurrentContentRequest(instanceId, generation))
+            loading.value = modsContentLoading({
+                hasSnapshot: contentSnapshot.value !== null,
+                hasItems:
+                    mergedProjects.value.length + displayedLinkedModpackContentItems.value.length >
+                    0,
+                settled: contentRefreshSettlement.started(task.id),
+            })
     } catch (error) {
-        if (isCurrentContentRequest(instanceId, generation)) handleError(error as Error)
+        if (!isCurrentContentRequest(instanceId, generation)) return
+        handleError(error as Error)
+        if (loading.value)
+            contentLoadError.value = error instanceof Error ? error : new Error(String(error))
     } finally {
-        if (isCurrentContentRequest(instanceId, generation)) loading.value = false
-    }
-    if (cacheBehaviour !== 'bypass' && beginLegacyCurseForgeReconciliation(contentData)) {
-        await initProjects('bypass')
+        if (isCurrentContentRequest(instanceId, generation) && contentLoadError.value)
+            loading.value = false
     }
 }
 
-function enrichContentData(data: InstanceContentData, generation: number) {
-    contentEnrichmentController?.abort()
-    const controller = new AbortController()
-    contentEnrichmentController = controller
+function enrichContentData(data: InstanceContentData) {
+    const controller = (contentEnrichmentController ??= new AbortController())
     const isCurrent = () =>
-        !controller.signal.aborted && isCurrentContentRequest(data.path, generation)
-    void refreshInstanceContentUpdates(data, controller.signal)
-        .then((updated) => {
-            if (!isCurrent()) return
-            const byEntry = new Map(
-                [...updated.contentItems, ...updated.linkedContentItems]
-                    .filter((item) => item.instanceEntryId)
-                    .map((item) => [item.instanceEntryId, item]),
-            )
-            const merge = (items: ContentItem[]) =>
-                items.map((item) => {
-                    const update = byEntry.get(item.instanceEntryId)
-                    if (!update || hasContentOperation(item) || item.file_path !== update.file_path)
-                        return item
-                    return {
-                        ...item,
-                        resourceUpdate: update.resourceUpdate,
-                        instanceCapabilities: item.instanceCapabilities
-                            ? {
-                                  ...item.instanceCapabilities,
-                                  canUpdate:
-                                      !!update.resourceUpdate &&
-                                      item.instanceMaterializationState === 'present',
-                              }
-                            : item.instanceCapabilities,
-                    }
-                })
-            projects.value = merge(projects.value)
-            linkedModpackContentItems.value = merge(linkedModpackContentItems.value)
-            if (contentSnapshot.value)
-                contentSnapshot.value = {
-                    ...contentSnapshot.value,
-                    warnings: updated.snapshot.warnings,
-                }
-        })
-        .catch((error) => {
-            if (isCurrent()) handleError(error as Error)
-        })
+        !controller.signal.aborted &&
+        !isUnmounted &&
+        props.instance.id === data.path &&
+        props.instance.install_stage === 'installed'
     const originals = [...data.contentItems, ...data.linkedContentItems]
-    void translateContentItemTitles(originals, i18n.global.locale.value)
+    const locale = i18n.global.locale.value
+    void contentTitleEnrichment
+        .enrich(originals, locale)
         .then((translated) => {
-            if (!isCurrent()) return
+            if (!isCurrent() || i18n.global.locale.value !== locale) return
             const byId = new Map(
-                translated.map((item, index) => [item.id, { item, original: originals[index] }]),
+                translated.map((item, index) => [
+                    getContentItemId(item),
+                    { item, original: originals[index] },
+                ]),
             )
-            const merge = (items: ContentItem[]) =>
-                items.map((item) => {
-                    const translated = byId.get(item.id)
+            const merge = (items: ContentItem[]) => {
+                const next = items.map((item) => {
+                    const translated = byId.get(getContentItemId(item))
                     if (
                         !translated?.item.project ||
                         hasContentOperation(item) ||
-                        item.project?.title !== translated.original.project?.title
+                        item.project?.title !== translated.original.project?.title ||
+                        item.project?.id !== translated.original.project?.id ||
+                        item.project?.slug !== translated.original.project?.slug ||
+                        item.origin_provider !== translated.original.origin_provider ||
+                        item.project?.title === translated.item.project.title
                     )
                         return item
-                    return {
+                    const updated = {
                         ...item,
                         project: { ...item.project, title: translated.item.project.title },
                     }
+                    const applied = appliedContentSources.get(toRaw(item))
+                    if (applied) appliedContentSources.set(updated, applied)
+                    return updated
                 })
+                return next.every((item, index) => item === items[index]) ? items : next
+            }
             projects.value = merge(projects.value)
             linkedModpackContentItems.value = merge(linkedModpackContentItems.value)
         })
         .catch((error) => {
             if (isCurrent()) handleError(error as Error)
         })
-}
-
-function beginLegacyCurseForgeReconciliation(contentData: InstanceContentData) {
-    if (
-        props.instance.link?.type !== 'curseforge_modpack' ||
-        curseForgeReconciliationAttempts.has(props.instance.id) ||
-        !contentData.snapshot.items.some((item) => item.ownershipKind === 'local_discovered')
-    ) {
-        return false
-    }
-    curseForgeReconciliationAttempts.add(props.instance.id)
-    return true
 }
 
 function applyContentData(contentData: InstanceContentData) {
@@ -2968,10 +2888,48 @@ function applyContentData(contentData: InstanceContentData) {
         paths: contentData.contentItems.map((c) => c.file_name).slice(0, 20),
     })
     contentSnapshot.value = contentData.snapshot
-    let contentItems = contentData.contentItems.filter((item) => !isWorldSaveContentItem(item))
-    let linkedContentItems = contentData.linkedContentItems.filter(
+    skippedActiveContentRows = false
+    const contentItemsFromSnapshot = contentData.contentItems.filter(
         (item) => !isWorldSaveContentItem(item),
     )
+    const linkedItemsFromSnapshot = contentData.linkedContentItems.filter(
+        (item) => !isWorldSaveContentItem(item),
+    )
+    const reconcile = (previous: ContentItem[], incoming: ContentItem[]) => {
+        const locale = i18n.global.locale.value
+        let changed = false
+        const byId = new Map(incoming.map((item) => [getContentItemId(item), item]))
+        const next: ContentItem[] = []
+        for (const old of previous) {
+            const item = byId.get(getContentItemId(old))
+            if (!item) continue
+            byId.delete(getContentItemId(old))
+            if (hasContentOperation(old)) {
+                skippedActiveContentRows = true
+                next.push(old)
+                continue
+            }
+            const applied = appliedContentSources.get(toRaw(old))
+            if (applied?.source !== item || applied.locale !== locale) {
+                Object.assign(old, contentTitleEnrichment.cached([item], locale)[0])
+                appliedContentSources.set(toRaw(old), { source: item, locale })
+                changed = true
+            }
+            next.push(old)
+        }
+        for (const source of byId.values()) {
+            const item = { ...contentTitleEnrichment.cached([source], locale)[0] }
+            appliedContentSources.set(item, { source, locale })
+            next.push(item)
+        }
+        return !changed &&
+            next.length === previous.length &&
+            next.every((item, index) => item === previous[index])
+            ? previous
+            : next
+    }
+    let contentItems = reconcile(projects.value, contentItemsFromSnapshot)
+    let linkedContentItems = reconcile(linkedModpackContentItems.value, linkedItemsFromSnapshot)
     if (!contentData.modpack && !isPackLocked.value && linkedContentItems.length > 0) {
         contentItems = [...contentItems, ...linkedContentItems]
         linkedContentItems = []
@@ -2986,7 +2944,7 @@ function applyContentData(contentData: InstanceContentData) {
                 : item.file_path === updatingProject.value?.file_path,
         )
         if (refreshed) updatingProject.value = refreshed
-        else {
+        else if (!contentUpdateSubmitting.value) {
             contentUpdaterModal.value?.hide()
             resetUpdateState()
         }
@@ -3007,26 +2965,6 @@ function applyContentData(contentData: InstanceContentData) {
         linkedModpackCategories.value = []
         linkedModpackHasUpdate.value = false
         linkedModpackUpdateVersionId.value = null
-    }
-
-    loading.value = false
-
-    const hasContent = contentItems.length > 0 || linkedContentItems.length > 0
-    if (hasContent) {
-        writeInstanceCache(props.instance.id, {
-            contentItems,
-            linkedContentItems,
-            modpack: contentData.modpack
-                ? {
-                      project: contentData.modpack.project,
-                      version: contentData.modpack.version,
-                      owner: contentData.modpack.owner,
-                      categories: [],
-                      hasUpdate: contentData.modpack.hasUpdate,
-                      updateVersionId: contentData.modpack.updateVersionId,
-                  }
-                : null,
-        })
     }
 
     return true
@@ -3069,6 +3007,7 @@ provideContentManager({
     filterOptionsReady: computed(
         () =>
             !loading.value &&
+            !contentRefreshTask.value?.running &&
             mergedProjects.value.length + displayedLinkedModpackContentItems.value.length > 0,
     ),
     modpackItems: displayedLinkedModpackContentItems,
@@ -3171,6 +3110,14 @@ provideContentManager({
     },
     getDeleteDependencyWarning,
     refresh: () => refreshContentState('bypass'),
+    refreshStatus: computed(() =>
+        contentRefreshTask.value?.running
+            ? formatMessage(messages.checkingContent, {
+                  current: contentRefreshTask.value.checked,
+                  total: contentRefreshTask.value.scanned,
+              })
+            : null,
+    ),
     browse: handleBrowseContent,
     uploadFiles: handleUploadFiles,
     hasUpdateSupport: true,
@@ -3206,7 +3153,7 @@ provideContentManager({
             effectiveProvider === 'curseforge'
                 ? item.provider_refs
                       ?.find(
-                          (ref): ref is { provider: 'curseforge'; project_id: number } =>
+                          (ref) =>
                               ref.provider === 'curseforge' && typeof ref.project_id === 'number',
                       )
                       ?.project_id.toString()
@@ -3219,7 +3166,7 @@ provideContentManager({
                       path: `/resource/${encodeURIComponent(item.instanceResourceId)}`,
                       query: instanceContentProjectQuery.value,
                   }
-                : effectiveProvider && item.project?.id && !item.project.id.startsWith('local:')
+                : effectiveProvider && item.project?.id && !isUnresolvedProjectId(item.project.id)
                   ? {
                         path:
                             effectiveProvider === 'curseforge' && curseForgeProjectId
@@ -3234,7 +3181,7 @@ provideContentManager({
         const versionLink =
             effectiveProvider === 'modrinth' &&
             item.project?.id &&
-            !item.project.id.startsWith('local:') &&
+            !isUnresolvedProjectId(item.project.id) &&
             item.version?.id
                 ? {
                       path: `/project/${item.project.id}/version/${item.version.id}`,
@@ -3246,6 +3193,10 @@ provideContentManager({
             ? {
                   ...item.owner,
                   link:
+                      // The author id's `local:` prefix means the author is
+                      // self-declared by a local mod file. That is a different
+                      // concept from an unresolved project id: keep the two
+                      // checks separate rather than sharing one predicate.
                       effectiveProvider !== 'modrinth' || item.owner.id.startsWith('local:')
                           ? undefined
                           : () =>
@@ -3300,8 +3251,8 @@ provideContentManager({
                 : null,
             compatibilityWarningTooltip:
                 item.compatibility &&
-                (item.compatibility.gameVersion !== 'compatible' ||
-                    item.compatibility.loader !== 'compatible')
+                (item.compatibility.gameVersion === 'incompatible' ||
+                    item.compatibility.loader === 'incompatible')
                     ? formatMessage(messages.compatibilityWarning, {
                           game: item.compatibility.gameVersion,
                           loader: item.compatibility.loader,
@@ -3316,6 +3267,7 @@ provideContentManager({
                       : null,
             toggleDisabled: item.instanceCapabilities?.canToggle === false,
             hideSwitchVersion:
+                item.project_type === 'schematic' ||
                 (isPackLocked.value && item.instanceOwnershipKind === 'pack_managed') ||
                 item.instanceCapabilities?.canChangeVersion === false,
             pendingManualDownload: item.pendingManualDownload,
@@ -3346,122 +3298,52 @@ function getInstallRevision() {
 
 async function loadInitialContent(): Promise<void> {
     if (props.instance.install_stage !== 'installed') {
-        invalidateContentRequests(true)
+        suspendContentRequests()
         return
     }
-    const installRevision = getInstallRevision()
-    const cached = readInstanceCache(props.instance.id)
-
-    // 优先使用缓存快速渲染，后台再刷新
-    const hasCachedContent =
-        (cached?.contentItems?.length ?? 0) > 0 || (cached?.linkedContentItems?.length ?? 0) > 0
-    if (hasCachedContent) {
-        debugState('loadInitialContent: restoring from localStorage cache', {
-            instanceId: props.instance.id,
-            contentItems: cached.contentItems.length,
-            linkedItems: cached.linkedContentItems.length,
-        })
-        let cachedContentItems = cached.contentItems.filter((item) => !isWorldSaveContentItem(item))
-        let cachedLinkedItems = cached.linkedContentItems.filter(
-            (item) => !isWorldSaveContentItem(item),
+    handledInstallRevision.value = getInstallRevision()
+    const cached = queryClient.getQueryData<CachedModsContent>(contentKey.value)
+    if (cached) {
+        const data = normalizeInstanceContentSnapshot(
+            props.instance.id,
+            cached.state.snapshot,
+            snapshotItemCache,
         )
-        if (!cached.modpack && !isPackLocked.value && cachedLinkedItems.length > 0) {
-            cachedContentItems = [...cachedContentItems, ...cachedLinkedItems]
-            cachedLinkedItems = []
-        }
-        projects.value = cachedContentItems
-        linkedModpackContentItems.value = cachedLinkedItems
-        if (cached.modpack) {
-            linkedModpackProject.value = cached.modpack.project
-            linkedModpackVersion.value = cached.modpack.version
-            linkedModpackOwner.value = cached.modpack.owner
-            linkedModpackCategories.value = cached.modpack.categories
-            linkedModpackHasUpdate.value = cached.modpack.hasUpdate
-            linkedModpackUpdateVersionId.value = cached.modpack.updateVersionId
-        }
+        applyContentData(data)
+        contentRefreshSettlement.reset(true)
         loading.value = false
-    }
-
-    if (installRevision > handledInstallRevision.value) {
-        handledInstallRevision.value = installRevision
-        await initProjects()
+        enrichContentData(data)
+        await initProjectsInternal(undefined, cached)
         return
     }
-
-    if (props.preloadedContent && applyContentData(props.preloadedContent)) {
-        enrichContentData(props.preloadedContent, ++contentRequestGeneration)
-        if (beginLegacyCurseForgeReconciliation(props.preloadedContent)) {
-            await initProjects('bypass')
-        }
-        return
-    }
-
-    if (hasCachedContent) {
-        initProjects().catch(handleError)
-        return
-    }
-
     await initProjects()
 }
 
 let unlistenInstances: UnlistenFn | null = null
-const CONTENT_EVENT_DEBOUNCE_MS = 180
-let contentEventTimer: ReturnType<typeof setTimeout> | null = null
-let pendingExternalContentSync = false
-let pendingContentChangedRevision: number | null = null
-let pendingContentRefreshAfterBulk = false
-let suppressSyncedUntil = 0
-
-function scheduleContentEventRefresh(event: { event: string; revision?: number }) {
-    if (event.event === 'synced') {
-        if (Date.now() < suppressSyncedUntil) return
-        pendingExternalContentSync = true
-    } else if (event.event === 'content_changed') {
-        if (
-            event.revision != null &&
-            contentSnapshot.value &&
-            event.revision <= contentSnapshot.value.revision
-        ) {
-            return
-        }
-        pendingContentChangedRevision = Math.max(
-            pendingContentChangedRevision ?? 0,
-            event.revision ?? 0,
-        )
-    } else {
-        return
-    }
-
-    if (contentEventTimer) return
-    contentEventTimer = setTimeout(() => {
-        contentEventTimer = null
-        const refreshFilesystem =
-            pendingExternalContentSync && pendingContentChangedRevision == null
-        pendingExternalContentSync = false
-        pendingContentChangedRevision = null
-        if (isBulkOperating.value) {
-            pendingContentRefreshAfterBulk = true
-            return
-        }
-        void initProjects(refreshFilesystem ? 'bypass' : undefined)
-    }, CONTENT_EVENT_DEBOUNCE_MS)
-}
 
 onMounted(() => {
-    void instance_listener((event: { event: string; instance_id: string; revision?: number }) => {
-        if (event.instance_id === props.instance.id && event.event === 'removed') {
-            invalidateContentRequests(true)
-            return
-        }
-        if (
-            props.instance &&
-            event.instance_id === props.instance.id &&
-            (event.event === 'synced' || event.event === 'content_changed') &&
-            props.instance.install_stage === 'installed'
-        ) {
-            scheduleContentEventRefresh(event)
-        }
-    })
+    void instance_listener(
+        (event: {
+            event: string
+            instance_id: string
+            revision?: number
+            toggle_only?: boolean
+        }) => {
+            if (event.instance_id === props.instance.id && event.event === 'removed') {
+                queryClient.removeQueries({ queryKey: instanceContentKeys(event.instance_id) })
+                invalidateContentRequests(true)
+                return
+            }
+            if (
+                props.instance &&
+                event.instance_id === props.instance.id &&
+                (event.event === 'synced' || event.event === 'content_changed') &&
+                props.instance.install_stage === 'installed'
+            ) {
+                contentEventRefresh.enqueue(event)
+            }
+        },
+    )
         .then((unlisten) => {
             if (isUnmounted) {
                 unlisten()
@@ -3474,48 +3356,25 @@ onMounted(() => {
 })
 
 watch(
-    () => props.instance?.install_stage,
-    async (newStage, oldStage) => {
-        if (oldStage !== 'installed' && newStage === 'installed') {
-            await refreshContentState('bypass')
-        } else if (newStage !== 'installed') {
-            invalidateContentRequests(true)
-        }
+    () => ({ id: props.instance.id, install_stage: props.instance.install_stage }),
+    async (current, previous) => {
+        const transition = modsContentScopeTransition(current, previous)
+        if (transition.clear) invalidateContentRequests(true)
+        if (transition.suspend) suspendContentRequests()
+        if (transition.refresh) await refreshContentState()
     },
 )
 
-watch(
-    () => props.instance.id,
-    async (newId, oldId) => {
-        if (newId === oldId) return
-        invalidateContentRequests(true)
-        if (props.instance.install_stage === 'installed') {
-            await refreshContentState('bypass')
-        }
-    },
-)
-
-watch(
-    () => props.instance?.link,
-    async (newInstanceLink, oldInstanceLink) => {
-        if (oldInstanceLink && !newInstanceLink) {
-            await initProjects('bypass')
-        }
-    },
-)
-
-watch(
-    () => props.instance?.update_channel,
-    async (newValue, oldValue) => {
-        if (newValue !== oldValue) {
-            await initProjects('bypass')
-        }
-    },
-)
+watch([contentScope, () => props.instance.id], async ([scope, id], [previousScope, previousId]) => {
+    if (scope === previousScope || id !== previousId) return
+    invalidateContentRequests(true)
+    await loadInitialContent()
+})
 
 onUnmounted(() => {
     isUnmounted = true
-    if (contentEventTimer) clearTimeout(contentEventTimer)
+    contentVersions.reset()
+    contentEventRefresh.clear()
     invalidateContentRequests()
     unlistenInstances?.()
 })

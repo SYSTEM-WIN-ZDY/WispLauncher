@@ -1,4 +1,7 @@
-import { invoke } from '@tauri-apps/api/core'
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
+import { invoke } from '@/helpers/invoke'
 
 import type { SchematicMeshData } from '../schematic-preview/mesh-worker'
 import type { SeedMapEdition } from './backend'

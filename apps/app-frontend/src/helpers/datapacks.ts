@@ -1,5 +1,7 @@
-import { invoke } from '@tauri-apps/api/core'
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
 
+import { invoke } from '@/helpers/invoke'
 import type { SingleplayerWorld } from '@/helpers/worlds'
 
 export type DatapackKind = 'folder' | 'zip'
@@ -21,6 +23,8 @@ export type WorldDatapack = {
 
 export type WorldWithDatapacks = SingleplayerWorld & {
     datapacks: WorldDatapack[]
+    read_error?: string
+    state_error?: string
 }
 
 export async function listDatapacks(instanceId: string): Promise<WorldWithDatapacks[]> {

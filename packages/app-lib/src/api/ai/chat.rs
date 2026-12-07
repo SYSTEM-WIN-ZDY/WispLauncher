@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 //! Model turns for tool-driven diagnostics. Credentials never leave Rust.
 
 mod bedrock;
@@ -32,7 +35,7 @@ pub struct ChatTurn {
 }
 
 pub struct ChatModel {
-    spec: AiProviderSpec,
+    definition: &'static AiProviderDefinition,
     config: AiProviderConfig,
     model_id: String,
     // A model is retained for all turns of one LogAgent analysis.
@@ -68,9 +71,8 @@ impl ChatModel {
         {
             return Err(input_error("LOCAL_LOGAGENT_UNSUPPORTED: Select an explicit tool-capable Copilot model instead of Auto.".to_string()));
         }
-        let spec = resolve_provider(provider_id).await?;
         Ok(Self {
-            spec,
+            definition: provider_definition(provider_id)?,
             config,
             model_id: model_id.to_string(),
             session_id: Uuid::new_v4(),
@@ -104,31 +106,33 @@ impl ChatModel {
         let proxy = state.proxy_config().await?;
         let client = proxy
             .apply(
-                reqwest::Client::builder()
+                crate::util::http::client_builder()
                     .timeout(Duration::from_secs(120))
                     .user_agent(crate::launcher_user_agent()),
             )?
             .build()?;
-        let mut token = read_credential(&self.spec.id, API_KEY_CREDENTIAL)?
-            .unwrap_or_default();
+        let mut token =
+            read_credential(self.definition.id, API_KEY_CREDENTIAL)?
+                .unwrap_or_default();
         let mut account_id = None;
-        if self.spec.auth_type == AiAuthType::OAuthDeviceFlow {
-            let credentials = fresh_oauth_credentials(&self.spec.id).await?;
-            token = if self.spec.id == "githubcopilot" {
+        if self.definition.auth_type == AiAuthType::OAuthDeviceFlow {
+            let credentials =
+                fresh_oauth_credentials(self.definition.id).await?;
+            token = if self.definition.id == "githubcopilot" {
                 credentials.bearer_token.unwrap_or_default()
             } else {
                 credentials.access_token
             };
             account_id = credentials.account_id;
         }
-        if self.spec.auth_type != AiAuthType::None
+        if self.definition.auth_type != AiAuthType::None
             && token.is_empty()
-            && self.spec.id != "vertexai"
+            && self.definition.id != "vertexai"
             && self.config.protocol != AiProtocol::Bedrock
         {
             return Err(input_error(format!(
                 "Configure credentials for {} before using LogAgent",
-                self.spec.name
+                self.definition.name
             )));
         }
         if self.config.protocol == AiProtocol::Google {
@@ -139,8 +143,8 @@ impl ChatModel {
             emit("delta", &result.content);
             return Ok(result);
         }
-        let copilot = self.spec.id == "githubcopilot";
-        if self.spec.id == "chatgpt"
+        let copilot = self.definition.id == "githubcopilot";
+        if self.definition.id == "chatgpt"
             || (copilot && github_copilot_uses_responses(&self.model_id))
         {
             return self
@@ -156,7 +160,7 @@ impl ChatModel {
                 .post(endpoint_with_path(&self.config.endpoint, "/v1/messages"))
                 .header("anthropic-version", "2023-06-01");
             let builder =
-                opencode_headers(builder, &self.spec.id, self.session_id);
+                opencode_headers(builder, self.definition.id, self.session_id);
             let builder = if copilot {
                 copilot_headers(builder.bearer_auth(token), None)
             } else {
@@ -168,7 +172,7 @@ impl ChatModel {
             }
             return stream::read(
                 builder.json(&body).send().await?,
-                &self.spec.name,
+                self.definition.name,
                 stream::Format::Anthropic,
                 emit,
             )
@@ -228,13 +232,13 @@ impl ChatModel {
         }
         let mut builder = opencode_headers(
             client.post(endpoint).json(&body),
-            &self.spec.id,
+            self.definition.id,
             self.session_id,
         );
         if !token.is_empty() {
             builder = if self.config.protocol == AiProtocol::Azure
                 || (self.config.protocol == AiProtocol::AzureAi
-                    && self.spec.id != "github")
+                    && self.definition.id != "github")
             {
                 builder.header("api-key", token)
             } else {
@@ -246,7 +250,7 @@ impl ChatModel {
         }
         stream::read(
             builder.send().await?,
-            &self.spec.name,
+            self.definition.name,
             if ollama {
                 stream::Format::Ollama
             } else {
@@ -280,7 +284,7 @@ impl ChatModel {
             }
         }
         let tools = turn.tools.iter().map(|tool| json!({ "type": "function", "name": tool["function"]["name"], "description": tool["function"]["description"], "parameters": tool["function"]["parameters"] })).collect::<Vec<_>>();
-        let lite = self.spec.id == "chatgpt"
+        let lite = self.definition.id == "chatgpt"
             && matches!(
                 self.model_id.as_str(),
                 "gpt-5.6-luna" | "gpt-5.6-sol" | "gpt-5.6-terra"
@@ -297,7 +301,7 @@ impl ChatModel {
             .bearer_auth(token)
             .header("Accept", "text/event-stream")
             .json(&body);
-        if self.spec.id == "chatgpt" {
+        if self.definition.id == "chatgpt" {
             builder = builder
                 .header(
                     "ChatGPT-Account-Id",
@@ -320,7 +324,7 @@ impl ChatModel {
         }
         let response = builder.send().await?;
         if !response.status().is_success() {
-            checked_json(response, &self.spec.name).await?;
+            checked_json(response, self.definition.name).await?;
             return Err(input_error("Invalid Responses result".to_string()));
         }
         parse_response_stream(response, emit).await

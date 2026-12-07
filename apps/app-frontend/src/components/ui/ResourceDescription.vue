@@ -1,5 +1,8 @@
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup lang="ts">
-import { Button, defineMessages, useVIntl } from '@modrinth/ui'
+import { Button, defineMessages, ProjectPageSkeleton, useVIntl } from '@modrinth/ui'
 import { useQuery } from '@tanstack/vue-query'
 import { computed, onScopeDispose, ref, useSlots, watch } from 'vue'
 
@@ -136,6 +139,7 @@ onScopeDispose(() => controller?.abort())
             <Button @click="load(attemptedSource)">{{ formatMessage(messages.retry) }}</Button>
         </div>
         <slot v-if="selected === source && $slots.default" />
+        <ProjectPageSkeleton v-else-if="busy && !text" variant="description" />
         <template v-else-if="!text" />
         <p v-else-if="text.format === 'plain'" class="m-0 whitespace-pre-wrap">{{ text.body }}</p>
         <TranslatedProjectDescription
@@ -145,7 +149,7 @@ onScopeDispose(() => controller?.abort())
             :active="false"
             :translations="{}"
             mode="bilingual"
-            style="weakened"
+            :style="'weakened'"
         />
     </div>
 </template>

@@ -1,6 +1,10 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import { defineMessages } from '#ui/composables/i18n'
 
 export const consoleMessages = defineMessages({
+    exportLog: { id: 'console.log.export', defaultMessage: 'Save complete log' },
     exportCrashContext: {
         id: 'console.crash.export-context',
         defaultMessage: 'Export crash context',

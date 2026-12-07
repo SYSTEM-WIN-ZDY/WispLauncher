@@ -1,3 +1,7 @@
+<!-- SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors -->
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <template>
     <div
         v-bind="wrapperAttrs"
@@ -30,6 +34,7 @@
             :id="id"
             v-bind="nativeAttrs()"
             ref="inputRef"
+            :aria-invalid="ariaInvalidValue()"
             :value="model"
             :placeholder="placeholder"
             :disabled="disabled"
@@ -59,6 +64,7 @@
             :id="id"
             v-bind="nativeAttrs()"
             ref="inputRef"
+            :aria-invalid="ariaInvalidValue()"
             :type="type"
             :value="model"
             :placeholder="placeholder"
@@ -158,10 +164,17 @@ type NativeInputAttrs = Omit<
 function nativeAttrs() {
     const { class: _class, style: _style, onInput: listener, ...native } = attrs
     const { onInput: inputListener, ...inputAttrs } = props.inputAttrs ?? {}
+    const inputListeners = [onInput, listener, inputListener].filter(
+        (fn): fn is (event: Event) => void => typeof fn === 'function',
+    )
     return {
         ...native,
         ...inputAttrs,
-        onInput: [onInput, listener, inputListener].flat().filter((fn) => typeof fn === 'function'),
+        onInput: (event: Event) => {
+            for (const inputListener of inputListeners) {
+                inputListener(event)
+            }
+        },
     }
 }
 
@@ -218,6 +231,13 @@ const props = withDefaults(
 const emit = defineEmits<{
     clear: []
 }>()
+
+function ariaInvalidValue(): string | undefined {
+    if (props.error) return 'true'
+    const supplied = props.inputAttrs?.['aria-invalid'] ?? attrs['aria-invalid']
+    if (supplied === undefined || supplied === null || supplied === false) return undefined
+    return String(supplied)
+}
 
 const inputRef = ref<HTMLInputElement | HTMLTextAreaElement>()
 const isFocused = ref(false)

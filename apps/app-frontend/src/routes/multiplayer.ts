@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import './meta'
 
 import type { RouteRecordRaw } from 'vue-router'
@@ -16,7 +19,7 @@ export const multiplayerRoutes: RouteRecordRaw[] = [
         children: [
             {
                 path: '',
-                redirect: { name: 'MultiplayerServers' },
+                redirect: { name: 'MultiplayerRooms' },
             },
             {
                 path: 'servers',

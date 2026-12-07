@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import { pathToFileURL } from 'node:url'
 
 import { isExcludedRelease } from './release-policy.mjs'
@@ -23,6 +26,11 @@ export function releaseVersion(tag) {
         throw new Error(`Expected an eligible version tag, received ${tag}`)
     }
     return tag.slice(1)
+}
+
+/** The static web demo of the launcher (apps/app-frontend/demo) that a release attaches. */
+export function webDemoAssetName(tag) {
+    return `Axolotl_Launcher_${releaseVersion(tag)}_web_demo.zip`
 }
 
 export function githubRepository() {
@@ -85,6 +93,13 @@ export function verifyAssetUrl(value, tag, filename, source = 'github') {
     ) {
         throw new Error(`Unexpected ${source} update URL: ${value}`)
     }
+}
+
+export function assetSha256(asset) {
+    if (typeof asset?.digest !== 'string' || !/^sha256:[a-f0-9]{64}$/i.test(asset.digest)) {
+        throw new Error(`Release asset ${asset?.name} is missing a SHA-256 digest`)
+    }
+    return asset.digest.slice('sha256:'.length).toLowerCase()
 }
 
 export function verifyRelease(release, tag, { published = false } = {}) {

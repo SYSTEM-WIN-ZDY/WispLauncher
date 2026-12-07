@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 use crate::state::{
     CoreComponent, CoreComponentKind, CoreComponentSource, CoreJarPreview,
     State,
@@ -78,6 +81,7 @@ pub async fn move_core_component(
         .into());
     }
     let (state, instance_path) = instance_context(instance_id).await?;
+    crate::state::store::recovery_mode::ensure_writable(&state.pool)?;
     let _lock = state.lock_instance_content(instance_id).await;
     let mut manifest = load_manifest(&instance_path).await?;
     manifest.components.sort_by_key(|component| component.order);
@@ -118,6 +122,7 @@ pub async fn set_core_component_enabled(
     enabled: bool,
 ) -> crate::Result<CoreComponent> {
     let (state, instance_path) = instance_context(instance_id).await?;
+    crate::state::store::recovery_mode::ensure_writable(&state.pool)?;
     let _lock = state.lock_instance_content(instance_id).await;
     let mut manifest = load_manifest(&instance_path).await?;
     let index = manifest
@@ -156,6 +161,7 @@ pub async fn remove_core_component(
     component_id: &str,
 ) -> crate::Result<()> {
     let (state, instance_path) = instance_context(instance_id).await?;
+    crate::state::store::recovery_mode::ensure_writable(&state.pool)?;
     let _lock = state.lock_instance_content(instance_id).await;
     let mut manifest = load_manifest(&instance_path).await?;
     let component = manifest
@@ -189,6 +195,7 @@ pub async fn restore_core_component(
     component_id: &str,
 ) -> crate::Result<CoreComponent> {
     let (state, instance_path) = instance_context(instance_id).await?;
+    crate::state::store::recovery_mode::ensure_writable(&state.pool)?;
     let _lock = state.lock_instance_content(instance_id).await;
     let mut manifest = load_manifest(&instance_path).await?;
     let component = manifest
@@ -227,6 +234,7 @@ pub async fn preview_core_jar(
     instance_id: &str,
 ) -> crate::Result<Option<CoreJarPreview>> {
     let (state, instance_path) = instance_context(instance_id).await?;
+    crate::state::store::recovery_mode::ensure_writable(&state.pool)?;
     let instance = crate::state::get_instance(instance_id, &state.pool)
         .await?
         .ok_or_else(|| {
@@ -462,20 +470,20 @@ fn resolve_modloader_file<'a>(
     &'a crate::mcarchive::McArchiveFile,
 )> {
     let version = modloader
-		.mod_versions
-		.iter()
-		.find(|version| {
-			version.name == game_version
-				|| version
-					.game_versions
-					.iter()
-					.any(|candidate| candidate.name == game_version)
-		})
-		.ok_or_else(|| {
-			crate::ErrorKind::InputError(format!(
-				"MCArchive has no ModLoader release for Minecraft {game_version}"
-			))
-		})?;
+        .mod_versions
+        .iter()
+        .find(|version| {
+            version.name == game_version
+                || version
+                    .game_versions
+                    .iter()
+                    .any(|candidate| candidate.name == game_version)
+        })
+        .ok_or_else(|| {
+            crate::ErrorKind::InputError(format!(
+                "MCArchive has no ModLoader release for Minecraft {game_version}"
+            ))
+        })?;
     let file = version
         .files
         .iter()
@@ -536,6 +544,7 @@ async fn add_component(
     display_file_name: Option<String>,
 ) -> crate::Result<CoreComponent> {
     let (state, instance_path) = instance_context(instance_id).await?;
+    crate::state::store::recovery_mode::ensure_writable(&state.pool)?;
     if target_game_version.is_empty() {
         return Err(crate::ErrorKind::InputError(
             "Core component target Minecraft version is required".to_string(),
@@ -549,10 +558,10 @@ async fn add_component(
         })?;
     if instance.applied_content_set.game_version != target_game_version {
         return Err(crate::ErrorKind::InputError(format!(
-			"Core component targets Minecraft {target_game_version}, but this instance uses {}",
-			instance.applied_content_set.game_version
-		))
-		.into());
+            "Core component targets Minecraft {target_game_version}, but this instance uses {}",
+            instance.applied_content_set.game_version
+        ))
+        .into());
     }
     let metadata = tokio::fs::metadata(&source_path).await?;
     if !metadata.is_file() {
@@ -711,7 +720,12 @@ async fn validate_archive(path: &Path) -> crate::Result<()> {
                     "Core component ZIP entry cannot be read: {error}"
                 ))
             })?;
-            validate_archive_entry(entry.name())?;
+            let name = entry.name().map_err(|error| {
+                crate::ErrorKind::InputError(format!(
+                    "Core component ZIP entry name cannot be read: {error}"
+                ))
+            })?;
+            validate_archive_entry(&name)?;
         }
         Ok(())
     })
@@ -785,7 +799,12 @@ fn assemble_archive(
                         "Cannot read core component ZIP entry: {error}"
                     ))
                 })?;
-                let name = validate_archive_entry(entry.name())?;
+                let name = entry.name().map_err(|error| {
+                    crate::ErrorKind::InputError(format!(
+                        "Cannot read core component ZIP entry name: {error}"
+                    ))
+                })?;
+                let name = validate_archive_entry(&name)?;
                 let Some(name) = name else {
                     continue;
                 };

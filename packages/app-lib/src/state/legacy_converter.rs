@@ -1,22 +1,23 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 use crate::data::{Dependency, ProjectType, User, Version};
 use crate::jre::check_jre;
 use crate::prelude::ModLoader;
 use crate::state;
-use crate::state::instances::{
-    InstanceLaunchOverrides, InstanceLaunchOverridesData, playtime_to_storage,
+use crate::state::instances::adapters::sqlite::legacy_import::{
+    self, LegacyLink, LegacyProfile,
 };
+use crate::state::store::Handle;
 use crate::state::{
     CacheValue, CachedEntry, CachedFileHash, CachedFileUpdate, Credentials,
-    DefaultPage, DependencyType, DeviceToken, DeviceTokenKey, DeviceTokenPair,
-    FileType, Hooks, InstanceInstallStage, LauncherFeatureVersion,
-    MemorySettings, MinecraftAccountType, ModrinthCredentials,
-    ModrinthHashMatch, ReleaseChannel, TeamMember, Theme, VersionFile,
-    WindowSize,
+    DefaultPage, DependencyType, FileType, Hooks, InstanceInstallStage,
+    JavaVersion, MemorySettings, MinecraftAccountType, ModrinthHashMatch,
+    ReleaseChannel, TeamMember, Theme, VersionFile, WindowSize,
 };
 use crate::util::fetch::{IoSemaphore, read_json};
 use chrono::{DateTime, Utc};
-use p256::ecdsa::SigningKey;
-use p256::pkcs8::DecodePrivateKey;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -25,20 +26,32 @@ use uuid::Uuid;
 
 use super::MinecraftProfile;
 
-pub async fn migrate_legacy_data<'a, E>(exec: E) -> crate::Result<()>
-where
-    E: sqlx::Executor<'a, Database = sqlx::Sqlite>
-        + sqlx::Acquire<'a, Database = sqlx::Sqlite>
-        + Copy,
-{
-    let mut settings = state::Settings::get(exec).await?;
+/// What the previous launcher left behind and this one has taken over.
+///
+/// The Java runtimes are returned rather than written: their document is
+/// written once the settings directory is in place, next to the cache entries
+/// that wait for the derived database.
+#[derive(Default)]
+pub struct LegacyMigration {
+    pub java_versions: Vec<JavaVersion>,
+    pub cached_entries: Vec<CachedEntry>,
+}
+
+/// Imports what the previous launcher left behind. The fetched responses it
+/// finds are returned rather than written: they belong to the derived
+/// database, which does not exist yet at this point of startup.
+pub async fn migrate_legacy_data(
+    handle: &Handle,
+    pool: &sqlx::SqlitePool,
+) -> crate::Result<LegacyMigration> {
+    let mut settings = state::Settings::get(handle).await?;
 
     if settings.migrated {
-        return Ok(());
+        return Ok(LegacyMigration::default());
     };
 
     let Some(old_launcher_root) = default_settings_dir() else {
-        return Ok(());
+        return Ok(LegacyMigration::default());
     };
     let old_launcher_root_str = old_launcher_root.to_string_lossy().to_string();
 
@@ -89,6 +102,7 @@ where
 
         settings.prev_custom_dir = Some(old_launcher_root_str.clone());
 
+        let mut java_versions = Vec::new();
         for (_, legacy_version) in legacy_settings.java_globals.0 {
             if crate::util::jre::is_java_install_staging_path(
                 std::path::Path::new(&legacy_version.path),
@@ -102,26 +116,8 @@ where
             if let Ok(java_version) =
                 check_jre(PathBuf::from(legacy_version.path)).await
             {
-                java_version.upsert(exec).await?;
+                java_versions.push(java_version);
             }
-        }
-
-        let modrinth_auth_path =
-            old_launcher_root.join("caches/metadata/auth.json");
-        if let Ok(creds) = read_json::<LegacyModrinthCredentials>(
-            &modrinth_auth_path,
-            &io_semaphore,
-        )
-        .await
-        {
-            ModrinthCredentials {
-                session: creds.session,
-                expires: creds.expires_at,
-                user_id: creds.user.id,
-                active: true,
-            }
-            .upsert(exec)
-            .await?;
         }
 
         let minecraft_auth_path =
@@ -134,7 +130,8 @@ where
         {
             let minecraft_users_len = minecraft_auth.users.len();
             for (uuid, legacy_credentials) in minecraft_auth.users {
-                Credentials {
+                let account = Credentials {
+                    credential_persistence: None,
                     account_id: None,
                     offline_profile: MinecraftProfile {
                         id: legacy_credentials.id,
@@ -142,38 +139,16 @@ where
                         ..MinecraftProfile::default()
                     },
                     account_type: MinecraftAccountType::Microsoft,
-                    access_token: legacy_credentials.access_token,
-                    refresh_token: legacy_credentials.refresh_token,
+                    access_token: String::new(),
+                    refresh_token: String::new(),
                     expires: legacy_credentials.expires,
                     active: minecraft_auth.default_user == Some(uuid)
                         || minecraft_users_len == 1,
                     yggdrasil: None,
+                };
+                if let Err(error) = account.upsert(handle).await {
+                    tracing::warn!(%error, "Optional legacy account metadata could not be imported");
                 }
-                .upsert(exec)
-                .await?;
-            }
-
-            if let Some(device_token) = minecraft_auth.token
-                && let Ok(private_key) =
-                    SigningKey::from_pkcs8_pem(&device_token.private_key)
-                && let Ok(uuid) = Uuid::parse_str(&device_token.id)
-            {
-                DeviceTokenPair {
-                    token: DeviceToken {
-                        issue_instant: device_token.token.issue_instant,
-                        not_after: device_token.token.not_after,
-                        token: device_token.token.token,
-                        display_claims: device_token.token.display_claims,
-                    },
-                    key: DeviceTokenKey {
-                        id: uuid,
-                        key: private_key,
-                        x: device_token.x,
-                        y: device_token.y,
-                    },
-                }
-                .upsert(exec)
-                .await?;
             }
         }
 
@@ -322,7 +297,7 @@ where
                 }
 
                 upsert_legacy_instance(
-                    exec,
+                    pool,
                     LegacyInstanceUpsert {
                         path: profile.path,
                         install_stage: match profile.install_stage {
@@ -339,7 +314,6 @@ where
                                 InstanceInstallStage::NotInstalled
                             }
                         },
-                        launcher_feature_version: LauncherFeatureVersion::None,
                         name: profile.metadata.name,
                         icon_path: profile.metadata.icon,
                         game_version: profile.metadata.game_version,
@@ -393,8 +367,14 @@ where
             }
         }
 
-        CachedEntry::upsert_many(
-            &cached_entries
+        settings.migrated = true;
+        settings.update(handle).await?;
+
+        // The cache lives in the derived database, which is opened after this
+        // runs, so the caller writes these once it exists.
+        return Ok(LegacyMigration {
+            java_versions,
+            cached_entries: cached_entries
                 .into_iter()
                 .map(|x| {
                     let mut entry = x.get_entry();
@@ -402,22 +382,16 @@ where
                         Utc::now().timestamp() - entry.type_.expiry();
                     entry
                 })
-                .collect::<Vec<_>>(),
-            exec,
-        )
-        .await?;
-
-        settings.migrated = true;
-        settings.update(exec).await?;
+                .collect(),
+        });
     }
 
-    Ok(())
+    Ok(LegacyMigration::default())
 }
 
 struct LegacyInstanceUpsert {
     path: String,
     install_stage: InstanceInstallStage,
-    launcher_feature_version: LauncherFeatureVersion,
     name: String,
     icon_path: Option<String>,
     game_version: String,
@@ -439,212 +413,63 @@ struct LegacyInstanceUpsert {
     hooks: Hooks,
 }
 
-async fn upsert_legacy_instance<'a, E>(
-    exec: E,
-    input: LegacyInstanceUpsert,
-) -> crate::Result<()>
-where
-    E: sqlx::Executor<'a, Database = sqlx::Sqlite> + Copy,
-{
-    let instance_id = format!("local:{}", Uuid::new_v4());
-    let content_set_id = format!("content-set:{}", Uuid::new_v4());
-    let instance_id_str = instance_id.as_str();
-    let content_set_id_str = content_set_id.as_str();
-    let path = input.path.as_str();
-    let install_stage = input.install_stage.as_str();
-    let launcher_feature_version = input.launcher_feature_version.as_str();
-    let update_channel = ReleaseChannel::Release.key();
-    let name = input.name.as_str();
-    let icon_path = input.icon_path.as_deref();
-    let game_version = input.game_version.as_str();
-    let loader = input.loader.as_str();
-    let loader_version = input.loader_version.as_deref();
-    let created = input.created.timestamp();
-    let modified = input.modified.timestamp();
-    let last_played = input.last_played.map(|value| value.timestamp());
-    let submitted_time_played = playtime_to_storage(
-        input.submitted_time_played,
-        "submitted_time_played",
-    )?;
-    let recent_time_played =
-        playtime_to_storage(input.recent_time_played, "recent_time_played")?;
-
-    sqlx::query!(
-        "
-        INSERT OR REPLACE INTO instances (
-            id,
-            path,
-            applied_content_set_id,
-            install_stage,
-            launcher_feature_version,
-            update_channel,
-            name,
-            icon_path,
-            created,
-            modified,
-            last_played,
-            submitted_time_played,
-            recent_time_played
-        )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ",
-        instance_id_str,
-        path,
-        content_set_id_str,
-        install_stage,
-        launcher_feature_version,
-        update_channel,
-        name,
-        icon_path,
-        created,
-        modified,
-        last_played,
-        submitted_time_played,
-        recent_time_played,
-    )
-    .execute(exec)
-    .await?;
-
-    let (
-        source_kind,
-        link_kind,
-        modrinth_project_id,
-        modrinth_version_id,
-        server_project_id,
-    ) = match input.linked_data {
-        Some(linked_data) => {
-            match (linked_data.project_id, linked_data.version_id) {
-                (Some(project_id), Some(version_id))
-                    if version_id.is_empty() =>
-                {
-                    (
-                        "server_project",
-                        "server_project",
-                        None,
-                        None,
-                        Some(project_id),
-                    )
+impl LegacyInstanceUpsert {
+    fn into_profile(self) -> LegacyProfile {
+        let link = match self.linked_data {
+            Some(linked_data) => {
+                match (linked_data.project_id, linked_data.version_id) {
+                    (Some(project_id), Some(version_id))
+                        if version_id.is_empty() =>
+                    {
+                        LegacyLink::ServerProject { project_id }
+                    }
+                    (Some(project_id), Some(version_id)) => {
+                        LegacyLink::ModrinthModpack {
+                            project_id,
+                            version_id,
+                        }
+                    }
+                    _ => LegacyLink::Unmanaged,
                 }
-                (Some(project_id), Some(version_id)) => (
-                    "modrinth_modpack",
-                    "modrinth_modpack",
-                    Some(project_id),
-                    Some(version_id),
-                    None,
-                ),
-                _ => ("local", "unmanaged", None, None, None),
             }
+            None => LegacyLink::Unmanaged,
+        };
+
+        LegacyProfile {
+            path: self.path,
+            install_stage: self.install_stage,
+            name: self.name,
+            icon_path: self.icon_path,
+            game_version: self.game_version,
+            loader: self.loader,
+            loader_version: self.loader_version,
+            groups: self.groups,
+            link,
+            created: self.created,
+            modified: self.modified,
+            last_played: self.last_played,
+            submitted_time_played: self.submitted_time_played,
+            recent_time_played: self.recent_time_played,
+            java_path: self.java_path,
+            extra_launch_args: self.extra_launch_args,
+            custom_env_vars: self.custom_env_vars,
+            memory: self.memory,
+            force_fullscreen: self.force_fullscreen,
+            game_resolution: self.game_resolution,
+            hooks: self.hooks,
         }
-        None => ("local", "unmanaged", None, None, None),
-    };
-
-    sqlx::query!(
-        "
-        INSERT OR REPLACE INTO instance_content_sets (
-            id,
-            instance_id,
-            name,
-            source_kind,
-            status,
-            game_version,
-            protocol_version,
-            loader,
-            loader_version,
-            created,
-            modified
-        )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ",
-        content_set_id_str,
-        instance_id_str,
-        "Default",
-        source_kind,
-        "available",
-        game_version,
-        None::<i64>,
-        loader,
-        loader_version,
-        created,
-        modified,
-    )
-    .execute(exec)
-    .await?;
-
-    sqlx::query!(
-        "
-        INSERT OR REPLACE INTO instance_links (
-            instance_id,
-            link_kind,
-            modrinth_project_id,
-            modrinth_version_id,
-            server_project_id,
-            content_project_id,
-            content_version_id,
-            hosting_server_id,
-            hosting_instance_ids,
-            hosting_active_instance_id,
-            shared_instance_id
-        )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, jsonb(?), ?, ?)
-        ",
-        instance_id_str,
-        link_kind,
-        modrinth_project_id,
-        modrinth_version_id,
-        server_project_id,
-        None::<&str>,
-        None::<&str>,
-        None::<&str>,
-        "[]",
-        None::<&str>,
-        None::<&str>,
-    )
-    .execute(exec)
-    .await?;
-
-    for group in input.groups {
-        sqlx::query!(
-            "
-            INSERT OR IGNORE INTO instance_groups (instance_id, group_name)
-            VALUES (?, ?)
-            ",
-            instance_id_str,
-            group,
-        )
-        .execute(exec)
-        .await?;
     }
+}
 
-    let launch_overrides = InstanceLaunchOverrides {
-        instance_id: instance_id.clone(),
-        java_path: input.java_path,
-        extra_launch_args: input.extra_launch_args,
-        custom_env_vars: input.custom_env_vars,
-        memory: input.memory,
-        force_fullscreen: input.force_fullscreen,
-        maximize_window: None,
-        game_resolution: input.game_resolution,
-        window_title: None,
-        launch_preparation_timeout: None,
-        hooks: input.hooks,
-    };
-    let launch_overrides_data = serde_json::to_string(
-        &InstanceLaunchOverridesData::from(&launch_overrides),
-    )?;
+async fn upsert_legacy_instance(
+    pool: &sqlx::SqlitePool,
+    input: LegacyInstanceUpsert,
+) -> crate::Result<()> {
+    let profile = input.into_profile();
 
-    sqlx::query!(
-        "
-        INSERT OR REPLACE INTO instance_launch_overrides (
-            instance_id,
-            overrides
-        )
-        VALUES (?, jsonb(?))
-        ",
-        instance_id_str,
-        launch_overrides_data,
-    )
-    .execute(exec)
-    .await?;
+    let mut unit = pool.begin_with("BEGIN IMMEDIATE").await?;
+    legacy_import::import_profile(&profile, &mut unit).await?;
+    crate::state::store::configuration::commit(unit, pool).await?;
 
     Ok(())
 }
@@ -738,17 +563,9 @@ struct LegacyModrinthUser {
     pub role: String,
 }
 
-#[derive(Deserialize, Clone, Debug)]
-struct LegacyModrinthCredentials {
-    pub session: String,
-    pub expires_at: DateTime<Utc>,
-    pub user: LegacyModrinthUser,
-}
-
 #[derive(Deserialize, Debug)]
 struct LegacyMinecraftAuthStore {
     pub users: HashMap<Uuid, LegacyCredentials>,
-    pub token: Option<LegacySaveDeviceToken>,
     pub default_user: Option<Uuid>,
 }
 
@@ -756,27 +573,7 @@ struct LegacyMinecraftAuthStore {
 struct LegacyCredentials {
     pub id: Uuid,
     pub username: String,
-    pub access_token: String,
-    pub refresh_token: String,
     pub expires: DateTime<Utc>,
-}
-
-#[derive(Deserialize, Debug)]
-struct LegacySaveDeviceToken {
-    pub id: String,
-    pub private_key: String,
-    pub x: String,
-    pub y: String,
-    pub token: LegacyDeviceToken,
-}
-
-#[derive(Deserialize, Clone, Debug)]
-#[serde(rename_all = "PascalCase")]
-struct LegacyDeviceToken {
-    pub issue_instant: DateTime<Utc>,
-    pub not_after: DateTime<Utc>,
-    pub token: String,
-    pub display_claims: HashMap<String, serde_json::Value>,
 }
 
 #[derive(Deserialize, Clone, Debug)]

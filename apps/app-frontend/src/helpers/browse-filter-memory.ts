@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import type { FilterValue } from '@modrinth/ui'
 
 export interface BrowseFilterMemory {
@@ -6,7 +9,7 @@ export interface BrowseFilterMemory {
     overriddenProvidedFilterTypes: string[]
 }
 
-const BROWSE_FILTER_MEMORY_STORAGE_KEY = 'wisp-browse-filter-memory-v1'
+const BROWSE_FILTER_MEMORY_STORAGE_KEY = 'axolotl-browse-filter-memory-v1'
 
 function isFilterValue(value: unknown): value is FilterValue {
     if (!value || typeof value !== 'object') return false

@@ -1,5 +1,11 @@
 [
   {
+    "name": "Mystic Stars",
+    "avatar": "mystic-stars.png",
+    "url": "https://github.com/Mystic-Stars",
+    "experience": "axolotl-merge"
+  },
+  {
     "name": "ItzJerry",
     "avatar": "itzjerry.png",
     "url": "https://github.com/ItzJerry317"
@@ -41,6 +47,18 @@
   {
     "name": "zzhzhouzhou",
     "avatar": "zzhzhouzhou.png",
-    "url": "https://github.com/zzhzhouzhou"
+    "avatarRemote": "https://avatars.githubusercontent.com/u/135128723?v=4&s=256",
+    "url": "https://github.com/zzhzhouzhou",
+    "experience": "axolotl-run"
+  },
+  {
+    "name": "AstroNot233",
+    "avatar": "astronot233.jpg",
+    "url": "https://codeberg.org/AstroNot233"
+  },
+  {
+    "name": "新v学员",
+    "avatar": "xinvxueyuan.jpg",
+    "url": "https://github.com/xinvxueyuan"
   }
 ]

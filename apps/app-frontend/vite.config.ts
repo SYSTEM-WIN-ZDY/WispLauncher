@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import vue from '@vitejs/plugin-vue'
 import { existsSync, readFileSync, statSync } from 'fs'
 import { extname, resolve, sep } from 'path'
@@ -131,6 +135,7 @@ export default defineConfig(({ command }) => ({
         }),
     ],
     optimizeDeps: {
+        exclude: ['monaco-editor'],
         include: [
             'deepagents/browser',
             'langchain',
@@ -140,7 +145,6 @@ export default defineConfig(({ command }) => ({
             '@langchain/core/utils/function_calling',
             'zod',
         ],
-        exclude: ['ace-builds', 'vue3-ace-editor'],
     },
 
     // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
@@ -148,6 +152,7 @@ export default defineConfig(({ command }) => ({
     clearScreen: false,
     // tauri expects a fixed port, fail if that port is not available
     server: {
+        host: '127.0.0.1',
         port: 5201,
         strictPort: true,
         headers: {
@@ -156,7 +161,7 @@ export default defineConfig(({ command }) => ({
                     // An additional websocket connect-src is required for Vite dev tools to work
                     if (directive === 'connect-src') {
                         sources = Array.isArray(sources) ? sources : [sources]
-                        sources.push('ws://localhost:5201')
+                        sources.push('ws://127.0.0.1:5201')
                     }
                     return Array.isArray(sources)
                         ? `${directive} ${sources.join(' ')}`

@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import type { Labrinth } from '@modrinth/api-client'
 import type { ContentInstallInstance, ContentInstallProjectInfo, ContentItem } from '@modrinth/ui'
 import { createContext } from '@modrinth/ui'
@@ -64,7 +68,11 @@ export interface ContentInstallContext {
     ) => void
     setContentInstallModal: (ref: ModalRef) => void
     setModpackInstallModal: (ref: ModpackInstallModalRef) => void
-    handleModpackInstall: (versionId: string, name: string) => Promise<void>
+    handleModpackInstall: (
+        versionId: string,
+        name: string,
+        gameDirOverride?: string | null,
+    ) => Promise<void>
     handleModpackInstallCancel: () => void
     setCurseForgeManualDownloadsModal: (ref: CurseForgeManualDownloadsModalRef) => void
     showCurseForgeManualDownloads: (

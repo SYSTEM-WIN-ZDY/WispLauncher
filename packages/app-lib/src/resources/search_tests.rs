@@ -1,6 +1,45 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 use super::*;
 use crate::resources::ipc::*;
 use std::collections::HashSet;
+
+#[tokio::test]
+async fn hidden_modrinth_projects_are_filtered_across_provider_pages() {
+    let (_temp, cache) = cache().await;
+    let mr = SearchProvider::new(
+        SourceId::modrinth(),
+        &(0..105)
+            .map(|index| format!("Project {index}"))
+            .collect::<Vec<_>>(),
+    );
+    let service =
+        ResourceService::new(cache.clone(), vec![mr.clone()]).unwrap();
+    let mut search = query(20);
+    search.filter = Some(ResourceSearchExpression::Predicate {
+        field: "projectId".into(),
+        values: (0..101)
+            .map(|index| format!("modrinth:{index:08}"))
+            .collect(),
+        excluded: true,
+    });
+    let page = service
+        .search(
+            search,
+            None,
+            RequestId::new("large-hidden-set").unwrap(),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(page.entries.len(), 4);
+    assert!(page.source_failures.is_empty());
+    assert!(mr.calls.lock().unwrap().iter().all(|call| matches!(
+        call, ProviderQuery::Search { query, .. } if query.filter.is_none()
+    )));
+    cache.close().await;
+}
 
 #[tokio::test]
 async fn provider_qualified_hidden_entries_do_not_disable_a_source_or_hide_another_provider()
@@ -130,6 +169,7 @@ impl ResourceProvider for SearchProvider {
                         .find(|entry| entry.project.project_id == *id)
                         .map(|metadata| {
                             ProviderValue::Project(ProjectDocument {
+                                owner: None,
                                 metadata: metadata.clone(),
                                 description: ResourceText {
                                     source: self.source.clone(),
@@ -634,10 +674,17 @@ async fn confirmed_favorites_preferences_and_descriptions_survive_cache_clear()
         .favorite_add(&pool, right.project.clone(), ResourceType::Mod)
         .await
         .unwrap();
-    sqlx::query("UPDATE resource_favorites SET saved_at = 123")
-        .execute(&pool)
-        .await
-        .unwrap();
+    crate::state::user_state::favorites::domain(
+        &crate::state::store::persistence_for_pool(&pool),
+    )
+    .update(|entries| {
+        for raw in entries.values_mut() {
+            raw["saved_at"] = json!(123);
+        }
+        Ok(())
+    })
+    .await
+    .unwrap();
     store
         .confirm_projects(
             &left,
@@ -711,7 +758,7 @@ async fn confirmed_favorites_preferences_and_descriptions_survive_cache_clear()
         .unwrap();
     assert!(service.favorites(&pool).await.unwrap().is_empty());
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM content_favorites")
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM resource_favorites")
             .fetch_one(&pool)
             .await
             .unwrap(),
@@ -733,8 +780,13 @@ async fn connector_favorites_use_stable_ids_without_the_legacy_provider_constrai
     let pool = main_pool().await;
     let (_directory, cache) = cache().await;
     let store = crate::state::resources::ResourceStore::new(pool.clone());
-    let service =
-        ResourceService::with_store(cache.clone(), vec![], store).unwrap();
+    let provider = SearchProvider::new(SourceId::planet_minecraft(), &[]);
+    let service = ResourceService::with_store(
+        cache.clone(),
+        vec![provider.clone()],
+        store,
+    )
+    .unwrap();
     let project = SourceProjectRef {
         source: SourceId::planet_minecraft(),
         project_id: SourceProjectId::new("connector-project").unwrap(),
@@ -746,6 +798,7 @@ async fn connector_favorites_use_stable_ids_without_the_legacy_provider_constrai
     assert_eq!(service.favorites(&pool).await.unwrap()[0].project, project);
     service.favorite_remove(&pool, &project).await.unwrap();
     assert!(service.favorites(&pool).await.unwrap().is_empty());
+    assert!(provider.calls.lock().unwrap().is_empty());
     cache.close().await;
 }
 
@@ -957,7 +1010,7 @@ async fn modrinth_boolean_filters_preserve_live_v3_shapes_and_unsupported_source
     assert_eq!(page.entries[0].environments, vec!["server_only"]);
     assert_eq!(page.entries[0].types, vec![ResourceType::Mod]);
     assert_eq!(page.entries[0].loaders, vec!["neoforge"]);
-    let cf = CurseForgeProvider::new(FixtureTransport::new(|_, _| {
+    let cf = CurseForgeProvider::for_tests(FixtureTransport::new(|_, _| {
         panic!("unsupported filters must not request a broadened search")
     }));
     assert!(matches!(
@@ -1291,4 +1344,32 @@ async fn all_sources_skip_archive_when_instance_filters_are_not_applicable() {
     assert!(page.entries.is_empty());
     assert_eq!(page.source_failures.len(), 1);
     cache.close().await;
+}
+
+#[tokio::test]
+async fn future_provider_favorites_survive_grouped_removal_of_supported_projects()
+ {
+    let pool = main_pool().await;
+    let (_directory, cache) = cache().await;
+    let provider = SearchProvider::new(SourceId::modrinth(), &["Known".into()]);
+    let project = provider.entries[0].project.clone();
+    let service = ResourceService::new(cache.clone(), vec![provider]).unwrap();
+    service
+        .favorite_add(&pool, project.clone(), ResourceType::Mod)
+        .await
+        .unwrap();
+    let persistence = crate::state::store::persistence_for_pool(&pool);
+    crate::state::user_state::favorites::domain(&persistence).update(|entries|{
+        entries.insert("future".into(),json!({"source":"future-provider","project_id":"x","content_type":"future-kind","saved_at":1,"schemaVersion":2}));Ok(())
+    }).await.unwrap();
+    assert_eq!(service.favorites(&pool).await.unwrap().len(), 1);
+    service.favorite_remove(&pool, &project).await.unwrap();
+    let data = crate::state::user_state::favorites::domain(&persistence)
+        .read()
+        .await
+        .unwrap();
+    assert_eq!(data["entries"]["future"]["schemaVersion"], 2);
+    assert!(service.favorites(&pool).await.unwrap().is_empty());
+    cache.close().await;
+    pool.close().await;
 }

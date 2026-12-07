@@ -1,14 +1,38 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import { arrayBufferToBase64 } from '@modrinth/utils'
-import { invoke } from '@tauri-apps/api/core'
+
+import { invoke } from '@/helpers/invoke'
 
 export interface Cape {
     id: string
     name: string
-    texture: string
+    texture: string | null
     is_equipped: boolean
 }
 
 export type SkinModel = 'CLASSIC' | 'SLIM' | 'UNKNOWN'
+
+export interface PlayerSkin {
+    status: 'found'
+    name: string
+    uuid: string
+    variant: 'CLASSIC' | 'SLIM'
+    texture: string
+    preview_texture: string
+}
+
+export type PlayerSkinLookup =
+    | PlayerSkin
+    | {
+          status: 'invalid_input' | 'not_found' | 'no_custom_skin' | 'rate_limited' | 'unavailable'
+      }
+
+export async function lookup_player_skin(input: string): Promise<PlayerSkinLookup> {
+    return invoke('plugin:minecraft-skins|lookup_player_skin', { input })
+}
 export type SkinSource = 'default' | 'custom_external' | 'custom'
 
 export interface Skin {
@@ -110,12 +134,12 @@ export function filterDefaultSkins(list: Skin[]) {
         })
 }
 
-export async function get_available_capes(): Promise<Cape[]> {
-    return invoke('plugin:minecraft-skins|get_available_capes', {})
+export async function get_available_capes(cachedOnly = false): Promise<Cape[]> {
+    return invoke('plugin:minecraft-skins|get_available_capes', { cachedOnly })
 }
 
-export async function get_available_skins(): Promise<Skin[]> {
-    return invoke('plugin:minecraft-skins|get_available_skins', {})
+export async function get_available_skins(cachedOnly = false): Promise<Skin[]> {
+    return invoke('plugin:minecraft-skins|get_available_skins', { cachedOnly })
 }
 
 export async function add_and_equip_custom_skin(
@@ -180,6 +204,25 @@ export async function normalize_skin_texture(
     })
 }
 
+const WINDOWS_RESERVED_NAMES = /^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(\..*)?$/i
+
+export function skinExportFilename(
+    skin: Pick<Skin, 'name' | 'texture_key'> | null | undefined,
+): string {
+    const name = skin?.name?.trim() || skin?.texture_key?.trim() || 'skin'
+    let safe = Array.from(name)
+        .filter((char) => {
+            const code = char.charCodeAt(0)
+            return code >= 32 && code !== 127
+        })
+        .join('')
+        .replace(/[\\/:*?"<>|]+/g, '-')
+        .replace(/[. ]+$/g, '')
+    if (!safe) safe = 'skin'
+    if (WINDOWS_RESERVED_NAMES.test(safe.replace(/\.png$/i, ''))) safe = `_${safe}`
+    return safe.toLowerCase().endsWith('.png') ? safe : `${safe}.png`
+}
+
 export async function unequip_skin(): Promise<void> {
     await invoke('plugin:minecraft-skins|unequip_skin')
 }
@@ -195,6 +238,6 @@ export async function flush_pending_skin_change_for_profile(profileId: string): 
 }
 
 export async function get_dragged_skin_data(path: string): Promise<Uint8Array> {
-    const data = await invoke('plugin:minecraft-skins|get_dragged_skin_data', { path })
+    const data = await invoke<number[]>('plugin:minecraft-skins|get_dragged_skin_data', { path })
     return new Uint8Array(data)
 }

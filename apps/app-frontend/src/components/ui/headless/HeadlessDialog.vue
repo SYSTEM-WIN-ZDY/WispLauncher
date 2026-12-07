@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <template>
     <DialogRoot :open="open" @update:open="emit('update:open', $event)">
         <DialogTrigger v-if="$slots.default" as-child>
@@ -7,7 +10,6 @@
             <DialogOverlay :class="headlessTokenClasses.dialogOverlay" />
             <DialogContent
                 :class="[headlessTokenClasses.dialogContent, $attrs.class as string | undefined]"
-                :data-onboarding-id="dataOnboardingId"
             >
                 <div class="flex items-start justify-between gap-3">
                     <DialogTitle v-if="$slots.title" :class="headlessTokenClasses.dialogTitle">
@@ -49,8 +51,6 @@ import { headlessTokenClasses } from './token-classes'
 
 defineProps<{
     open?: boolean
-    /** Onboarding target id on the dialog surface (see MODALS.md / onboarding). */
-    dataOnboardingId?: string
     closeLabel?: string
 }>()
 

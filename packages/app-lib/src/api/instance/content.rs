@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 use crate::state::{
     CacheBehaviour, ContentFile, ContentItem, ContentItemUpdate,
     ContentOwnershipKind, ContentProvider, ContentSet, ContentUpdatePlan,
@@ -12,7 +16,7 @@ use std::sync::LazyLock;
 static CONTENT_UPDATE_PLANS: LazyLock<DashMap<String, ContentUpdatePlan>> =
     LazyLock::new(DashMap::new);
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn sync_content_files(
     instance_id: &str,
 ) -> crate::Result<Vec<crate::state::instances::InstanceFile>> {
@@ -20,7 +24,7 @@ pub async fn sync_content_files(
     crate::state::sync_content_files(instance_id, &state).await
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn list_content_sets(
     instance_id: &str,
 ) -> crate::Result<Vec<ContentSet>> {
@@ -28,7 +32,7 @@ pub async fn list_content_sets(
     crate::state::list_content_sets(instance_id, &state.pool).await
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn get_projects(
     instance_id: &str,
     cache_behaviour: Option<CacheBehaviour>,
@@ -43,7 +47,7 @@ pub async fn get_projects(
     .await
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn get_installed_project_ids(
     instance_id: &str,
 ) -> crate::Result<Vec<String>> {
@@ -56,7 +60,7 @@ pub async fn get_installed_project_ids(
     .await
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn get_install_candidates(
     project_id: &str,
     project_type: ProjectType,
@@ -72,7 +76,7 @@ pub async fn get_install_candidates(
     .await
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn get_content_items(
     instance_id: &str,
     cache_behaviour: Option<CacheBehaviour>,
@@ -81,7 +85,7 @@ pub async fn get_content_items(
     crate::state::list_content(instance_id, None, cache_behaviour, &state).await
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn get_content_items_by_paths(
     instance_id: &str,
     paths: Vec<String>,
@@ -97,7 +101,7 @@ pub async fn get_content_items_by_paths(
     .await
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn get_content_snapshot(
     instance_id: &str,
 ) -> crate::Result<InstanceContentSnapshot> {
@@ -116,7 +120,7 @@ pub async fn get_content_snapshot_for_display(
     .await
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn refresh_content(
     instance_id: &str,
 ) -> crate::Result<InstanceContentSnapshot> {
@@ -125,7 +129,7 @@ pub async fn refresh_content(
     crate::state::get_content_snapshot(instance_id, true, &state).await
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn plan_content_updates(
     instance_id: &str,
     scope: ContentUpdateScope,
@@ -147,9 +151,16 @@ async fn plan_content_updates_with_refresh(
     refresh_remote: bool,
 ) -> crate::Result<ContentUpdatePlan> {
     let state = State::get().await?;
-    let snapshot =
+    let snapshot = if scope == ContentUpdateScope::Pack && refresh_remote {
+        crate::state::instances::commands::content_snapshot::get_pack_update_snapshot(
+            instance_id,
+            &state,
+        )
+        .await?
+    } else {
         crate::state::get_content_snapshot(instance_id, refresh_remote, &state)
-            .await?;
+            .await?
+    };
     let mut actions = Vec::new();
 
     match scope {
@@ -197,10 +208,10 @@ async fn plan_content_updates_with_refresh(
             })?;
             if !pack.reconciled {
                 return Err(crate::ErrorKind::InputError(
-					"Pack membership is not calibrated yet; refresh while online before updating the pack"
-						.to_string(),
-				)
-				.into());
+                    "Pack membership is not calibrated yet; refresh while online before updating the pack"
+                        .to_string(),
+                )
+                .into());
             }
             if let Some(target_release_id) = target {
                 let provider = pack.provider.ok_or_else(|| {
@@ -247,11 +258,28 @@ async fn plan_content_updates_with_refresh(
     Ok(plan)
 }
 
-#[tracing::instrument]
+#[derive(serde::Serialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub enum ContentUpdateApplyResult {
+    Queued {
+        job: crate::install::InstallJobSnapshot,
+    },
+    Completed {
+        snapshot: InstanceContentSnapshot,
+    },
+}
+
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn apply_content_update_plan(
     plan_id: &str,
     resolutions: Vec<ContentUpdateResolution>,
-) -> crate::Result<InstanceContentSnapshot> {
+) -> crate::Result<ContentUpdateApplyResult> {
+    let state = State::get().await?;
+    if let Some(job) =
+        crate::install::runner::content_plan_job(plan_id, &state).await?
+    {
+        return Ok(ContentUpdateApplyResult::Queued { job });
+    }
     let plan = CONTENT_UPDATE_PLANS
         .get(plan_id)
         .map(|entry| entry.clone())
@@ -260,18 +288,31 @@ pub async fn apply_content_update_plan(
                 "The content update plan has expired".to_string(),
             )
         })?;
-    let state = State::get().await?;
-    let current_revision = crate::state::instances::adapters::sqlite::content_rows::get_applied_content_set(
-		&plan.instance_id,
-		&state.pool,
-	)
-	.await?
-	.ok_or_else(|| {
-		crate::ErrorKind::InputError(
-			"Instance has no applied content set".to_string(),
-		)
-	})?
-	.revision;
+    if plan.scope == ContentUpdateScope::Pack {
+        if !resolutions.is_empty() {
+            return Err(crate::ErrorKind::InputError(
+                "Pack updates do not accept per-file override resolutions"
+                    .into(),
+            )
+            .into());
+        }
+        let job =
+            crate::install::runner::queue_content_update_plan(&plan).await?;
+        CONTENT_UPDATE_PLANS.remove(plan_id);
+        return Ok(ContentUpdateApplyResult::Queued { job });
+    }
+
+    let current_revision = crate::state::instances::adapters::sqlite::content_sets::get_applied_content_set(
+        &plan.instance_id,
+        &state.pool,
+    )
+    .await?
+    .ok_or_else(|| {
+        crate::ErrorKind::InputError(
+            "Instance has no applied content set".to_string(),
+        )
+    })?
+    .revision;
     if let Err(error) =
         ensure_update_plan_revision(plan.revision, current_revision)
     {
@@ -291,56 +332,25 @@ pub async fn apply_content_update_plan(
         }
     }
 
-    if plan.scope == ContentUpdateScope::Pack {
-        if let Some(action) = plan.actions.first() {
-            match action.provider {
-                ContentProvider::Modrinth => {
-                    super::projects::update_managed_modrinth_version(
-                        &plan.instance_id,
-                        &action.target_release_id,
-                    )
-                    .await?;
-                }
-                ContentProvider::CurseForge => {
-                    let file_id = action
-                        .target_release_id
-                        .parse::<u32>()
-                        .map_err(|_| {
-                            crate::ErrorKind::InputError(
-                                "The planned CurseForge file ID is invalid"
-                                    .to_string(),
-                            )
-                        })?;
-                    crate::install::runner::update_managed_curseforge_modpack(
-                        plan.instance_id.clone(),
-                        file_id,
-                    )
-                    .await?;
-                }
-                ContentProvider::McArchive => {
-                    return Err(crate::ErrorKind::InputError(
-                        "MCArchive does not support automatic pack updates"
-                            .to_string(),
-                    )
-                    .into());
-                }
-                ContentProvider::Local => {}
-            }
-        }
-    } else {
-        for action in &plan.actions {
-            super::projects::switch_content_entry_version(
-                &plan.instance_id,
-                &action.content_id,
-                &action.target_release_id,
-                None,
-            )
-            .await?;
-        }
+    for action in &plan.actions {
+        super::projects::switch_content_entry_version(
+            &plan.instance_id,
+            &action.content_id,
+            &action.target_release_id,
+            None,
+        )
+        .await?;
     }
 
     CONTENT_UPDATE_PLANS.remove(plan_id);
-    crate::state::get_content_snapshot(&plan.instance_id, false, &state).await
+    Ok(ContentUpdateApplyResult::Completed {
+        snapshot: crate::state::get_content_snapshot(
+            &plan.instance_id,
+            false,
+            &state,
+        )
+        .await?,
+    })
 }
 
 pub(crate) async fn resolve_content_change_actions(
@@ -605,7 +615,7 @@ fn ensure_update_plan_revision(
     .into())
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn get_linked_modpack_content(
     instance_id: &str,
     cache_behaviour: Option<CacheBehaviour>,
@@ -620,7 +630,7 @@ pub async fn get_linked_modpack_content(
     .await
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn get_dependencies_as_content_items(
     dependencies: Vec<Dependency>,
     cache_behaviour: Option<CacheBehaviour>,
@@ -629,13 +639,13 @@ pub async fn get_dependencies_as_content_items(
     crate::state::dependencies_to_content_items(
         &dependencies,
         cache_behaviour,
-        &state.pool,
+        state.cache_pool(),
         &state.api_semaphore,
     )
     .await
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn get_linked_modpack_info(
     instance_id: &str,
     cache_behaviour: Option<CacheBehaviour>,
@@ -689,6 +699,7 @@ mod tests {
         file_id: Option<&str>,
     ) -> InstanceContentSnapshotItem {
         InstanceContentSnapshotItem {
+            resource_update: None,
             artifact_ref: None,
             compatibility: None,
             resource_id: None,

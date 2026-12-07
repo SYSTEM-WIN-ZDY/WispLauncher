@@ -1,7 +1,14 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 use super::*;
 use crate::state::{DirectoryInfo, ModrinthProjectId, ModrinthVersionId};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use std::sync::Arc;
+
+use crate::state::instances::adapters::sqlite::{
+    content_entries, files, pack_members,
+};
 
 #[tokio::test]
 async fn pack_overrides_keep_membership_across_reconciliation() {
@@ -12,7 +19,7 @@ async fn pack_overrides_keep_membership_across_reconciliation() {
 
     let (_temp, state, original, _, _) = fixture().await;
     let mut tx = state.pool.begin().await.unwrap();
-    crate::state::instances::adapters::sqlite::instance_rows::upsert_instance_link(
+    crate::state::instances::adapters::sqlite::links::upsert_instance_link(
         "instance",
         &crate::state::InstanceLink::CurseForgeModpack {
             project_id: "1".into(),
@@ -103,7 +110,7 @@ async fn content_operation_repairs_legacy_pack_entries_without_members() {
         entries[0].ownership,
         ResourceOwnership::PackManaged { .. }
     ));
-    let member = content_rows::get_pack_members("set", &state.pool)
+    let member = pack_members::get_pack_members("set", &state.pool)
         .await
         .unwrap()
         .remove(0);
@@ -141,8 +148,8 @@ async fn legacy_pack_path_collisions_keep_all_members_and_stable_revisions() {
         sqlx::query("UPDATE instance_content_entries SET ownership_kind = 'pack_managed' WHERE id = ?")
             .bind(original.entry_id.as_str()).execute(&state.pool).await.unwrap();
         let missing_path = original.relative_path.trim_end_matches(".disabled");
-        let file = content_rows::upsert_instance_file_from_parts(
-            content_rows::UpsertInstanceFile {
+        let file = files::upsert_instance_file_from_parts(
+            files::UpsertInstanceFile {
                 instance_id: "instance",
                 relative_path: missing_path,
                 file_name: "prefix-old.zip",
@@ -157,8 +164,8 @@ async fn legacy_pack_path_collisions_keep_all_members_and_stable_revisions() {
         )
         .await
         .unwrap();
-        let missing = content_rows::upsert_content_entry_from_parts(
-            content_rows::UpsertContentEntry {
+        let missing = content_entries::upsert_content_entry_from_parts(
+            content_entries::UpsertContentEntry {
                 instance_id: "instance",
                 content_set_id: "set",
                 file_id: Some(&file.id),
@@ -186,7 +193,7 @@ async fn legacy_pack_path_collisions_keep_all_members_and_stable_revisions() {
         super::installed::refresh_install_snapshot(&state, "instance", &cancel)
             .await
             .unwrap();
-        let members = content_rows::get_pack_members("set", &state.pool)
+        let members = pack_members::get_pack_members("set", &state.pool)
             .await
             .unwrap();
         assert_eq!(members.len(), 2);
@@ -233,7 +240,7 @@ async fn legacy_pack_path_collisions_keep_all_members_and_stable_revisions() {
                 ResourceOwnership::PackManaged { .. }
             )));
             let current: std::collections::HashMap<_, _> =
-                content_rows::get_pack_members("set", &state.pool)
+                pack_members::get_pack_members("set", &state.pool)
                     .await
                     .unwrap()
                     .into_iter()
@@ -267,8 +274,8 @@ async fn install_snapshot_reuses_hashes_and_only_rehashes_changed_files() {
     .await;
     result.unwrap();
     assert_eq!(
-        scans, 0,
-        "an unchanged tracked file must not be rehashed even with a cold hash cache"
+        scans, 1,
+        "a legacy tracked file establishes its attribute baseline once"
     );
     std::fs::write(root.join(&original.relative_path), b"changed and longer")
         .unwrap();
@@ -303,10 +310,158 @@ async fn install_snapshot_reuses_hashes_and_only_rehashes_changed_files() {
     ))
     .await;
     result.unwrap();
+    assert_eq!(scans, 0, "a remote refresh reuses unchanged local bytes");
+    state.pool.close().await;
+}
+
+#[tokio::test]
+async fn installed_identity_reuses_verified_bytes_across_analysis_retries_and_cache_reopen()
+ {
+    use super::installed::installed_file_identity;
+    use crate::util::download::verified_file::track_scans;
+    let (_temp, state, original, _, root) = fixture().await;
+    let cancel = CancellationToken::new();
+    let cache_path = state
+        .directories
+        .caches_dir()
+        .join("local-identity-test.db");
+    let cache = cache::ResourceCache::open(cache_path.clone()).await;
+    let (first, scans) = track_scans(installed_file_identity(
+        &state, "instance", &root, &original, &cache, true, &cancel,
+    ))
+    .await;
+    let first = first.unwrap();
+    assert_eq!(scans, 1);
+    assert!(first.fingerprint.is_some());
+    assert!(identity::exact_integrity(
+        &original.integrity,
+        &first.integrity
+    ));
+    let (again, scans) = track_scans(installed_file_identity(
+        &state, "instance", &root, &original, &cache, true, &cancel,
+    ))
+    .await;
+    assert_eq!(again.unwrap().fingerprint, first.fingerprint);
     assert_eq!(
-        scans, 1,
-        "explicit verification still reads unchanged bytes"
+        scans, 0,
+        "unknown and unrecognized files still reuse byte evidence"
     );
+    cache.close().await;
+    let cache = cache::ResourceCache::open(cache_path).await;
+    let (again, scans) = track_scans(installed_file_identity(
+        &state, "instance", &root, &original, &cache, true, &cancel,
+    ))
+    .await;
+    assert_eq!(again.unwrap().integrity, first.integrity);
+    assert_eq!(scans, 0, "evidence survives a launcher restart");
+
+    let mut changed = original.clone();
+    let bytes = b"changed file contents";
+    std::fs::write(root.join(&changed.relative_path), bytes).unwrap();
+    changed.integrity = ArtifactIntegrity {
+        size: Some(bytes.len() as u64),
+        hashes: vec![ContentHash {
+            algorithm: HashAlgorithm::Sha1,
+            value: sha1_smol::Sha1::from(bytes).hexdigest(),
+        }],
+    };
+    super::installed::refresh_install_snapshot(&state, "instance", &cancel)
+        .await
+        .unwrap();
+    let (result, scans) = track_scans(installed_file_identity(
+        &state, "instance", &root, &changed, &cache, true, &cancel,
+    ))
+    .await;
+    assert!(identity::exact_integrity(
+        &changed.integrity,
+        &result.unwrap().integrity
+    ));
+    assert_eq!(scans, 0, "recognition reuses the scanner byte evidence");
+    let (result, scans) = track_scans(installed_file_identity(
+        &state, "instance", &root, &changed, &cache, false, &cancel,
+    ))
+    .await;
+    result.unwrap();
+    assert_eq!(scans, 1, "explicit checks still verify current bytes");
+
+    cache.clear().await.unwrap();
+    super::installed::refresh_install_snapshot(&state, "instance", &cancel)
+        .await
+        .unwrap();
+    let (result, scans) = track_scans(installed_file_identity(
+        &state, "instance", &root, &changed, &cache, true, &cancel,
+    ))
+    .await;
+    result.unwrap();
+    assert_eq!(
+        scans, 0,
+        "clearing remote caches preserves durable local byte evidence"
+    );
+    cancel.cancel();
+    assert!(matches!(
+        installed_file_identity(
+            &state, "instance", &root, &changed, &cache, true, &cancel
+        )
+        .await,
+        Err(ResourceError::Canceled)
+    ));
+    cache.close().await;
+    state.pool.close().await;
+}
+
+#[tokio::test]
+async fn local_identity_cache_rejects_stale_writes_and_same_size_content_changes()
+ {
+    use super::installed::installed_file_identity;
+    use crate::util::download::verified_file::track_scans;
+    let (_temp, state, original, _, root) = fixture().await;
+    let cancel = CancellationToken::new();
+    let cache = cache::ResourceCache::open(
+        state
+            .directories
+            .caches_dir()
+            .join("identity-generation.db"),
+    )
+    .await;
+    let generation = cache.generation().await;
+    let first = installed_file_identity(
+        &state, "instance", &root, &original, &cache, true, &cancel,
+    )
+    .await
+    .unwrap();
+    cache.clear().await.unwrap();
+    cache.store_local_identity(&first, generation).await;
+    assert!(cache.local_identity(&original.integrity).await.is_none());
+
+    let bytes = vec![b'x'; original.integrity.size.unwrap() as usize];
+    std::fs::write(root.join(&original.relative_path), &bytes).unwrap();
+    let mut changed = original.clone();
+    changed.integrity.hashes = vec![ContentHash {
+        algorithm: HashAlgorithm::Sha1,
+        value: sha1_smol::Sha1::from(&bytes).hexdigest(),
+    }];
+    super::installed::refresh_install_snapshot(&state, "instance", &cancel)
+        .await
+        .unwrap();
+    let (result, scans) = track_scans(installed_file_identity(
+        &state, "instance", &root, &changed, &cache, true, &cancel,
+    ))
+    .await;
+    assert!(identity::exact_integrity(
+        &changed.integrity,
+        &result.unwrap().integrity
+    ));
+    assert_eq!(scans, 0);
+    assert!(
+        installed_file_identity(
+            &state, "instance", &root, &original, &cache, false, &cancel
+        )
+        .await
+        .is_err(),
+        "an out-of-date snapshot cannot bless different bytes"
+    );
+    assert!(cache.local_identity(&original.integrity).await.is_none());
+    cache.close().await;
     state.pool.close().await;
 }
 
@@ -368,6 +523,43 @@ async fn unchanged_installed_artifacts_do_not_fetch_project_presentations() {
     assert_eq!(result.entries.len(), 1);
     assert_eq!(result.entries[0].artifact, original.artifact);
     assert_eq!(provider.0.load(Ordering::Relaxed), 0);
+
+    let batch = super::installed::hydrate_update_batch_with_service(
+        &state,
+        "instance",
+        &CancellationToken::new(),
+        &[original.entry_id.clone()],
+        &service,
+    )
+    .await
+    .unwrap();
+    assert_eq!(batch.entries.len(), 1);
+    assert!(batch.failures.is_empty());
+    assert_eq!(provider.0.load(Ordering::Relaxed), 0);
+
+    // Even an uncached installed entry must stay untouched outside the batch.
+    sqlx::query("DELETE FROM resource_installed_artifacts WHERE entry_id = ?")
+        .bind(original.entry_id.as_str())
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    for ids in [vec![], vec![InstalledEntryId::new("not-visible").unwrap()]] {
+        let batch = super::installed::hydrate_update_batch_with_service(
+            &state,
+            "instance",
+            &CancellationToken::new(),
+            &ids,
+            &service,
+        )
+        .await
+        .unwrap();
+        assert!(batch.entries.is_empty());
+        assert!(batch.failures.is_empty());
+        assert_eq!(provider.0.load(Ordering::Relaxed), 0);
+    }
+    sqlx::query("INSERT INTO resource_installed_artifacts(entry_id, artifact, scope) VALUES (?, ?, ?)")
+        .bind(original.entry_id.as_str()).bind(serde_json::to_string(&saved).unwrap())
+        .bind(serde_json::to_string(&original.scope).unwrap()).execute(&state.pool).await.unwrap();
 
     let child = SourceProjectRef {
         source: SourceId::modrinth(),
@@ -464,11 +656,21 @@ async fn missing_backup_is_only_idempotent_when_original_bytes_are_restored() {
         old: Some(old),
         target,
     };
-    assert!(recover_files(temp.path(), &[file.clone()]).await.is_err());
+    assert!(
+        recover_files(temp.path(), &[file.clone()], test_access())
+            .await
+            .is_err()
+    );
     std::fs::write(temp.path().join("new.jar"), b"new bytes").unwrap();
-    assert!(recover_files(temp.path(), &[file.clone()]).await.is_err());
+    assert!(
+        recover_files(temp.path(), &[file.clone()], test_access())
+            .await
+            .is_err()
+    );
     std::fs::write(temp.path().join("old.jar"), b"old bytes").unwrap();
-    recover_files(temp.path(), &[file]).await.unwrap();
+    recover_files(temp.path(), &[file], test_access())
+        .await
+        .unwrap();
     assert!(!temp.path().join("new.jar").exists());
 }
 
@@ -497,6 +699,15 @@ async fn restoring_a_missing_current_artifact_executes_without_inventing_a_backu
         .unwrap()
         .remove(0);
     assert!(!current.missing);
+    assert_eq!(current.entry_id, original.entry_id);
+    assert_eq!(current.artifact, original.artifact);
+    assert!(
+        sqlx::query("PRAGMA foreign_key_check")
+            .fetch_all(&state.pool)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     let history = history::list_with_state("instance", None, &state)
         .await
         .unwrap();
@@ -751,7 +962,7 @@ async fn replacing_import_files_restores_manual_requirements_and_increments_the_
     let plan = local_plan(&state, original, target, "download.zip", None).await;
     let id = plan.actions[0].node_id.clone();
     let added = plans::prepare_import_files_with_pool(
-        &state.pool,
+        &state.data,
         plan.clone(),
         HashMap::from([(id, source.to_string_lossy().to_string())]),
         &CancellationToken::new(),
@@ -766,7 +977,7 @@ async fn replacing_import_files_restores_manual_requirements_and_increments_the_
     );
     assert!(
         plans::prepare_import_files_with_pool(
-            &state.pool,
+            &state.data,
             plan,
             HashMap::new(),
             &CancellationToken::new()
@@ -777,13 +988,13 @@ async fn replacing_import_files_restores_manual_requirements_and_increments_the_
     let cancel = CancellationToken::new();
     let (first, second) = tokio::join!(
         plans::prepare_import_files_with_pool(
-            &state.pool,
+            &state.data,
             added.clone(),
             HashMap::new(),
             &cancel
         ),
         plans::prepare_import_files_with_pool(
-            &state.pool,
+            &state.data,
             added.clone(),
             HashMap::new(),
             &cancel
@@ -931,6 +1142,8 @@ async fn verified_manual_import_rejects_changed_bytes_and_preserves_connector_so
         entry_id: None,
         blocking: true,
         message: "manual".into(),
+        conflict: None,
+        context: None,
     });
     plans::verify_import_files(&mut draft).await.unwrap();
     assert!(draft.plan.issues.is_empty());
@@ -1012,11 +1225,9 @@ async fn externally_replaced_file_does_not_reuse_local_metadata_or_icon() {
             version_id: None,
         })
         .get_entry();
-    let mut tx = state.pool.begin().await.unwrap();
-    crate::state::CachedEntry::upsert_many(&[cache], &mut *tx)
+    crate::state::CachedEntry::upsert_many(&[cache], state.cache_pool())
         .await
         .unwrap();
-    tx.commit().await.unwrap();
     crate::state::sync_content_files("instance", &state)
         .await
         .unwrap();
@@ -1159,14 +1370,14 @@ async fn update_restart_cache_clear_unlink_rollback_and_cleanup_keep_business_fa
         serde_json::to_value(&request).unwrap()
     );
     assert_eq!(recovered.status, crate::install::InstallJobStatus::Queued);
-    let settings = crate::state::Settings::get(&state.pool).await.unwrap();
+    let settings = crate::state::Settings::get(&state.data).await.unwrap();
     assert!(
         !settings.resource_chinese_filenames
             && !settings.resource_preserve_filenames
     );
     execute("instance", &plan, None, &state).await.unwrap();
     assert!(
-        plans::frozen_request_completed(&request, &state.pool)
+        plans::frozen_request_completed(&request, &state.data)
             .await
             .unwrap()
     );
@@ -1323,7 +1534,7 @@ fn artifact(
     }
 }
 
-async fn fixture() -> (
+pub(crate) async fn fixture() -> (
     tempfile::TempDir,
     std::sync::Arc<crate::State>,
     InstalledResource,
@@ -1356,8 +1567,8 @@ async fn fixture() -> (
     let old = artifact(SourceId::modrinth(), "root0000", "old", b"old bytes");
     let current_path = "resourcepacks/prefix-old.zip.disabled";
     std::fs::write(root.join(current_path), b"old bytes").unwrap();
-    let file = content_rows::upsert_instance_file_from_parts(
-        content_rows::UpsertInstanceFile {
+    let file = files::upsert_instance_file_from_parts(
+        files::UpsertInstanceFile {
             instance_id: "instance",
             relative_path: current_path,
             file_name: "prefix-old.zip.disabled",
@@ -1372,8 +1583,8 @@ async fn fixture() -> (
     )
     .await
     .unwrap();
-    let entry = content_rows::upsert_content_entry_from_parts(
-        content_rows::UpsertContentEntry {
+    let entry = content_entries::upsert_content_entry_from_parts(
+        content_entries::UpsertContentEntry {
             instance_id: "instance",
             content_set_id: "set",
             file_id: Some(&file.id),
@@ -1393,7 +1604,7 @@ async fn fixture() -> (
         project_id: ModrinthProjectId::new("root0000").unwrap(),
         version_id: Some(ModrinthVersionId::new("old").unwrap()),
     };
-    content_rows::upsert_content_provider_ref(
+    content_entries::upsert_content_provider_ref(
         &entry.id, &reference, true, &pool,
     )
     .await
@@ -1488,6 +1699,91 @@ async fn local_plan(
     plan
 }
 
+#[cfg(not(feature = "tauri"))]
+#[tokio::test]
+async fn frozen_resource_file_details_survive_history_compaction() {
+    use crate::install::{
+        DownloadItemStatus, InstallJobEventKind, InstallJobState,
+        InstallJobStatus, InstallProgressReporter, InstallRequest,
+    };
+
+    crate::event::EventState::init().await.unwrap();
+    // State is process-global, so its temporary root must outlive this test.
+    let reporter_root = tempfile::tempdir().unwrap().keep();
+    let app_state = crate::State::init_for_test(
+        reporter_root.to_string_lossy().into_owned(),
+    )
+    .await
+    .unwrap();
+    for fail in [false, true] {
+        let (_temp, state, original, _, root) = fixture().await;
+        std::fs::write(root.join("new.zip"), b"new bytes").unwrap();
+        let target =
+            artifact(SourceId::modrinth(), "root0000", "new", b"new bytes");
+        let plan =
+            local_plan(&state, original.clone(), target, "new.zip", None).await;
+        if fail {
+            std::fs::write(root.join("new.zip"), b"changed bytes").unwrap();
+        }
+        // Reporter persistence is isolated from the execution fixture's DB.
+        let job = InstallJobState::new(InstallRequest::DownloadJava {
+            vendor: "test".into(),
+            version: 21,
+        });
+        let job_id = uuid::Uuid::new_v4();
+        crate::install::store::insert(
+            job_id,
+            &job,
+            InstallJobStatus::Running,
+            &app_state,
+        )
+        .await
+        .unwrap();
+        let reporter = InstallProgressReporter::new(job_id, job);
+        let result =
+            execute("instance", &plan, Some(reporter.clone()), &state).await;
+        assert_eq!(result.is_err(), fail);
+        let mut job = reporter.current_state().await.unwrap();
+        let items = job.download_items();
+        assert_eq!(items.len(), 1, "the actual execution must record its file");
+        assert_eq!(items[0].id, original.relative_path);
+        if fail {
+            assert_eq!(items[0].status, DownloadItemStatus::Failed);
+            assert!(items[0].error.is_some());
+            assert_eq!(
+                std::fs::read(root.join(&original.relative_path)).unwrap(),
+                b"old bytes"
+            );
+        } else {
+            assert_eq!(items[0].status, DownloadItemStatus::Completed);
+            assert_eq!(items[0].bytes_downloaded, 9);
+            assert_eq!(items[0].bytes_total, Some(9));
+            job.record_event(InstallJobEventKind::JobSucceeded {
+                instance_id: None,
+            });
+        }
+        job.compact_transient_download_events();
+        let restored: InstallJobState =
+            serde_json::from_str(&serde_json::to_string(&job).unwrap())
+                .unwrap();
+        crate::install::store::update_state(job_id, &restored, &app_state)
+            .await
+            .unwrap();
+        let history = crate::install::store::get_required(job_id, &app_state)
+            .await
+            .unwrap()
+            .snapshot();
+        assert_eq!(history.items.len(), 1);
+        assert_eq!(history.items[0].name, original.relative_path);
+        assert_eq!(history.items[0].status, items[0].status);
+        assert_eq!(
+            history.items[0].bytes_downloaded,
+            items[0].bytes_downloaded
+        );
+        state.pool.close().await;
+    }
+}
+
 #[tokio::test]
 async fn forced_writes_skip_readonly_files_without_changing_their_database_or_history()
  {
@@ -1504,7 +1800,7 @@ async fn forced_writes_skip_readonly_files_without_changing_their_database_or_hi
             None,
         )
         .await;
-        let mut draft = plans::load(&state.pool, &plan.id, plan.revision)
+        let mut draft = plans::load(&state.data, &plan.id, plan.revision)
             .await
             .unwrap();
         let mut added = plan.actions[0].clone();
@@ -1631,7 +1927,7 @@ async fn forced_writes_detect_windows_files_open_without_delete_sharing() {
         artifact(SourceId::modrinth(), "root0000", "new", b"new bytes");
     let plan =
         local_plan(&state, original.clone(), target, "new.zip", None).await;
-    let mut draft = plans::load(&state.pool, &plan.id, plan.revision)
+    let mut draft = plans::load(&state.data, &plan.id, plan.revision)
         .await
         .unwrap();
     let locked = std::fs::OpenOptions::new()
@@ -1679,6 +1975,10 @@ async fn exact_cross_source_replace_and_rollback_preserve_entry_disabled_path_an
     let mut target =
         artifact(SourceId::curseforge(), "123", "456", b"new bytes");
     use sha2::Digest;
+
+    use crate::state::instances::adapters::sqlite::{
+        content_entries, files, pack_members,
+    };
     target.integrity.hashes = vec![ContentHash {
         algorithm: HashAlgorithm::Sha512,
         value: format!("{:x}", sha2::Sha512::digest(b"new bytes")),
@@ -1706,6 +2006,7 @@ async fn exact_cross_source_replace_and_rollback_preserve_entry_disabled_path_an
     assert!(!changed.enabled);
     assert_eq!(changed.artifact, Some(target.reference));
     let mut snapshot = vec![crate::state::InstanceContentSnapshotItem {
+        resource_update: None,
         artifact_ref: None,
         compatibility: None,
         resource_id: None,
@@ -1835,7 +2136,7 @@ async fn exact_cross_source_replace_and_rollback_preserve_entry_disabled_path_an
         display_icon: None,
     };
     assert!(
-        plans::frozen_request_completed(&request, &state.pool)
+        plans::frozen_request_completed(&request, &state.data)
             .await
             .unwrap()
     );
@@ -1943,32 +2244,41 @@ async fn exact_cross_source_replace_and_rollback_preserve_entry_disabled_path_an
     let backups = super::history_cleanup::scan_with_state("instance", &state)
         .await
         .unwrap();
+    let retired_path = consumed.backup_relative_path.as_ref().unwrap();
+    assert!(backups.iter().all(|backup| backup.id != consumed.id));
     let retired = backups
         .iter()
-        .find(|backup| backup.id == consumed.id)
+        .find(|backup| &backup.relative_path == retired_path)
         .unwrap();
-    assert_eq!(retired.history_id.as_ref(), Some(&consumed.id));
-    assert!(retired.exists);
+    assert!(retired.history_id.is_none());
+    assert!(retired.exists && retired.recognized);
     assert!(!retired.rollback_available);
+    assert!(
+        super::history_cleanup::prepare_with_state(
+            "instance",
+            vec![consumed.id.clone()],
+            &state,
+        )
+        .await
+        .is_err()
+    );
     let cleanup = super::history_cleanup::prepare_with_state(
         "instance",
-        vec![consumed.id.clone()],
+        vec![retired.id.clone()],
         &state,
     )
     .await
     .unwrap();
-    super::history_cleanup::execute_with_state(
+    let result = super::history_cleanup::execute_with_state(
         cleanup.id,
         cleanup.revision,
         &state,
     )
     .await
     .unwrap();
-    assert!(
-        !root
-            .join(consumed.backup_relative_path.as_ref().unwrap())
-            .exists()
-    );
+    assert_eq!(result.removed, vec![retired.id.clone()]);
+    assert!(result.failures.is_empty());
+    assert!(!root.join(retired_path).exists());
     let retained: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM store_retained_refs WHERE reason = ?",
     )
@@ -1981,7 +2291,7 @@ async fn exact_cross_source_replace_and_rollback_preserve_entry_disabled_path_an
         std::fs::read(root.join(&original.relative_path)).unwrap(),
         b"old bytes"
     );
-    let entry = content_rows::get_content_entry_by_id(
+    let entry = content_entries::get_content_entry_by_id(
         original.entry_id.as_str(),
         &state.pool,
     )
@@ -2107,14 +2417,20 @@ async fn interrupted_materialization_recovers_exact_backup_and_rejects_external_
         old: Some(old.integrity),
         target: new.integrity,
     }];
-    recover_files(temp.path(), &journal).await.unwrap();
+    recover_files(temp.path(), &journal, test_access())
+        .await
+        .unwrap();
     assert_eq!(
         std::fs::read(temp.path().join("active.zip")).unwrap(),
         b"old bytes"
     );
     std::fs::write(temp.path().join("backup.old"), b"old bytes").unwrap();
     std::fs::write(temp.path().join("active.zip"), b"user changes").unwrap();
-    assert!(recover_files(temp.path(), &journal).await.is_err());
+    assert!(
+        recover_files(temp.path(), &journal, test_access())
+            .await
+            .is_err()
+    );
     assert_eq!(
         std::fs::read(temp.path().join("active.zip")).unwrap(),
         b"user changes"
@@ -2403,6 +2719,154 @@ async fn backup_cleanup_checks_selection_snapshot_tasks_references_and_rollback_
     .await
     .unwrap();
     assert_eq!(retained, 0);
+    state.pool.close().await;
+}
+
+#[tokio::test]
+async fn missing_backup_cleanup_preserves_history_and_releases_only_its_hold() {
+    use super::history_cleanup::{
+        execute_with_state, prepare_with_state, scan_with_state,
+    };
+
+    let (_temp, state, original, old, root) = fixture().await;
+    std::fs::write(root.join("new.zip"), b"new bytes").unwrap();
+    let plan = local_plan(
+        &state,
+        original.clone(),
+        artifact(SourceId::curseforge(), "123", "456", b"new bytes"),
+        "new.zip",
+        None,
+    )
+    .await;
+    execute("instance", &plan, None, &state).await.unwrap();
+    let tracked = scan_with_state("instance", &state).await.unwrap().remove(0);
+    let path = root.join(&tracked.relative_path);
+    let digest = &old.integrity.hashes[0].value;
+    sqlx::query("INSERT OR IGNORE INTO store_blobs (digest, size, state, created_at, last_used_at) VALUES (?, 9, 'ready', 1, 1)")
+        .bind(digest).execute(&state.pool).await.unwrap();
+    let reason = format!("resource-history:{}", tracked.id.as_str());
+    for hold in [reason.as_str(), "other-backup"] {
+        crate::state::store::store_retained_refs::retain(
+            &state.pool,
+            digest,
+            hold,
+            1,
+        )
+        .await
+        .unwrap();
+    }
+    let holds = || {
+        sqlx::query_scalar::<_, String>(
+            "SELECT reason FROM store_retained_refs WHERE digest = ? ORDER BY reason",
+        )
+        .bind(digest)
+        .fetch_all(&state.pool)
+    };
+
+    std::fs::remove_file(&path).unwrap();
+    let missing = scan_with_state("instance", &state).await.unwrap().remove(0);
+    assert_eq!(missing.history_id.as_ref(), Some(&tracked.id));
+    assert!(!missing.exists && !missing.rollback_available);
+    let mut expected = history::list_with_state("instance", None, &state)
+        .await
+        .unwrap()
+        .remove(0);
+    assert!(!expected.backup_retired);
+
+    let review =
+        prepare_with_state("instance", vec![tracked.id.clone()], &state)
+            .await
+            .unwrap();
+    assert!(!review.files[0].exists);
+    std::fs::create_dir(&path).unwrap();
+    assert!(scan_with_state("instance", &state).await.is_err());
+    assert!(
+        execute_with_state(review.id.clone(), review.revision, &state)
+            .await
+            .is_err()
+    );
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::write(&path, b"old bytes").unwrap();
+    assert!(
+        execute_with_state(review.id, review.revision, &state)
+            .await
+            .is_err()
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), b"old bytes");
+    assert!(holds().await.unwrap().contains(&reason));
+
+    std::fs::remove_file(&path).unwrap();
+    let review =
+        prepare_with_state("instance", vec![tracked.id.clone()], &state)
+            .await
+            .unwrap();
+    sqlx::raw_sql("CREATE TRIGGER fail_missing_cleanup BEFORE UPDATE OF consumed ON resource_history_cleanup_plans BEGIN SELECT RAISE(ABORT, 'test failure'); END;")
+        .execute(&state.pool).await.unwrap();
+    assert!(matches!(
+        execute_with_state(review.id.clone(), review.revision, &state).await,
+        Err(ResourceError::Database(_))
+    ));
+    assert_eq!(
+        history::list_with_state("instance", None, &state)
+            .await
+            .unwrap(),
+        vec![expected.clone()]
+    );
+    assert!(holds().await.unwrap().contains(&reason));
+    sqlx::query("DROP TRIGGER fail_missing_cleanup")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let result = execute_with_state(review.id, review.revision, &state)
+        .await
+        .unwrap();
+    assert_eq!(result.removed, vec![tracked.id.clone()]);
+    assert!(result.failures.is_empty());
+    expected.backup_retired = true;
+    assert_eq!(
+        history::list_with_state("instance", None, &state)
+            .await
+            .unwrap(),
+        vec![expected]
+    );
+    assert_eq!(holds().await.unwrap(), vec!["other-backup".to_string()]);
+    assert!(
+        scan_with_state("instance", &state)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        prepare_with_state("instance", vec![tracked.id.clone()], &state)
+            .await
+            .is_err()
+    );
+    std::fs::write(&path, b"reappeared").unwrap();
+    let orphan = scan_with_state("instance", &state).await.unwrap().remove(0);
+    assert_ne!(orphan.id, tracked.id);
+    assert_eq!(orphan.history_id, None);
+    assert!(orphan.exists && orphan.recognized && !orphan.rollback_available);
+    assert!(
+        prepare_with_state("instance", vec![tracked.id], &state)
+            .await
+            .is_err()
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), b"reappeared");
+    let review =
+        prepare_with_state("instance", vec![orphan.id.clone()], &state)
+            .await
+            .unwrap();
+    assert!(review.entries.is_empty());
+    let result = execute_with_state(review.id, review.revision, &state)
+        .await
+        .unwrap();
+    assert_eq!(result.removed, vec![orphan.id]);
+    assert!(result.failures.is_empty());
+    assert!(!path.exists());
+    assert_eq!(
+        std::fs::read(root.join(&original.relative_path)).unwrap(),
+        b"new bytes"
+    );
     state.pool.close().await;
 }
 
@@ -2717,7 +3181,11 @@ async fn local_pack_without_unlink_history_stays_managed_without_a_warning() {
         },
     ] {
         let mut tx = state.pool.begin().await.unwrap();
-        crate::state::instances::adapters::sqlite::instance_rows::upsert_instance_link("instance", &link, &mut tx).await.unwrap();
+        crate::state::instances::adapters::sqlite::links::upsert_instance_link(
+            "instance", &link, &mut tx,
+        )
+        .await
+        .unwrap();
         tx.commit().await.unwrap();
         for _ in 0..2 {
             let snapshot =
@@ -2939,7 +3407,19 @@ async fn rollback_after_unlink_does_not_restore_pack_ownership_or_missing_member
         0
     );
     let mut tx = state.pool.begin().await.unwrap();
-    crate::state::instances::adapters::sqlite::instance_rows::upsert_instance_link("instance", &crate::state::InstanceLink::ImportedModpack { project_id: None, version_id: None, name: Some("Local".into()), version_number: None, filename: None }, &mut tx).await.unwrap();
+    crate::state::instances::adapters::sqlite::links::upsert_instance_link(
+        "instance",
+        &crate::state::InstanceLink::ImportedModpack {
+            project_id: None,
+            version_id: None,
+            name: Some("Local".into()),
+            version_number: None,
+            filename: None,
+        },
+        &mut tx,
+    )
+    .await
+    .unwrap();
     tx.commit().await.unwrap();
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
@@ -2970,23 +3450,42 @@ async fn rollback_after_unlink_does_not_restore_pack_ownership_or_missing_member
 }
 
 #[tokio::test]
-async fn cleanup_recovery_restores_uncommitted_moves_and_finishes_committed_deletion()
- {
-    let (_temp, state, _, _, root) = fixture().await;
-    let path = "resourcepacks/current.zip_previous.zip.old";
+async fn mixed_backup_cleanup_recovers_only_staged_files() {
+    let (_temp, state, original, _, root) = fixture().await;
+    std::fs::write(root.join("new.zip"), b"new bytes").unwrap();
+    let plan = local_plan(
+        &state,
+        original,
+        artifact(SourceId::curseforge(), "123", "456", b"new bytes"),
+        "new.zip",
+        None,
+    )
+    .await;
+    execute("instance", &plan, None, &state).await.unwrap();
+    let tracked = super::history_cleanup::scan_with_state("instance", &state)
+        .await
+        .unwrap()
+        .remove(0);
+    let missing = root.join(&tracked.relative_path);
+    std::fs::remove_file(&missing).unwrap();
+    let path = "resourcepacks/zzzz-current.zip_previous.zip.old";
     std::fs::write(root.join(path), b"old bytes").unwrap();
     let files = super::history_cleanup::scan_with_state("instance", &state)
         .await
         .unwrap();
+    let ids = files.iter().map(|file| file.id.clone()).collect::<Vec<_>>();
     let review = super::history_cleanup::prepare_with_state(
         "instance",
-        vec![files[0].id.clone()],
+        ids.clone(),
         &state,
     )
     .await
     .unwrap();
+    assert!(!review.files[0].exists);
+    assert_eq!(review.files[1].relative_path, path);
     let temporary = "resourcepacks/.cleanup-test.old";
     let mut draft = super::history_cleanup::CleanupDraft {
+        schema_version: 1,
         plan: review.clone(),
         moves: vec![temporary.into()],
         committed: false,
@@ -3003,27 +3502,67 @@ async fn cleanup_recovery_restores_uncommitted_moves_and_finishes_committed_dele
     let recovered = super::history_cleanup::scan_with_state("instance", &state)
         .await
         .unwrap();
-    assert_eq!(recovered[0].relative_path, path);
+    assert_eq!(recovered[1].relative_path, path);
+    assert!(!recovered[0].exists);
     assert!(root.join(path).exists());
     assert!(!root.join(temporary).exists());
     let review = super::history_cleanup::prepare_with_state(
         "instance",
-        vec![files[0].id.clone()],
+        ids.clone(),
         &state,
     )
     .await
     .unwrap();
-    draft.plan = review.clone();
-    draft.committed = true;
-    sqlx::query("UPDATE resource_history_cleanup_plans SET payload = ?, consumed = 1 WHERE id = ?").bind(serde_json::to_string(&draft).unwrap()).bind(review.id.as_str()).execute(&state.pool).await.unwrap();
-    std::fs::rename(root.join(path), root.join(temporary)).unwrap();
-    assert!(
+    sqlx::raw_sql("CREATE TRIGGER fail_mixed_cleanup BEFORE UPDATE ON resource_history BEGIN SELECT RAISE(ABORT, 'test failure'); END;")
+        .execute(&state.pool).await.unwrap();
+    assert!(matches!(
+        super::history_cleanup::execute_with_state(
+            review.id,
+            review.revision,
+            &state
+        )
+        .await,
+        Err(ResourceError::Database(_))
+    ));
+    assert!(!missing.exists());
+    assert_eq!(std::fs::read(root.join(path)).unwrap(), b"old bytes");
+    assert_eq!(
         super::history_cleanup::scan_with_state("instance", &state)
             .await
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+        recovered
     );
+    sqlx::query("DROP TRIGGER fail_mixed_cleanup")
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    let review =
+        super::history_cleanup::prepare_with_state("instance", ids, &state)
+            .await
+            .unwrap();
+    draft.plan = review.clone();
+    draft.committed = true;
+    let mut tx = state.pool.begin().await.unwrap();
+    sqlx::query("UPDATE resource_history_cleanup_plans SET payload = ?, consumed = 1 WHERE id = ?").bind(serde_json::to_string(&draft).unwrap()).bind(review.id.as_str()).execute(&mut *tx).await.unwrap();
+    sqlx::query(
+        "UPDATE resource_history SET backup_available = 0 WHERE id = ?",
+    )
+    .bind(tracked.id.as_str())
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    std::fs::rename(root.join(path), root.join(temporary)).unwrap();
+    std::fs::write(&missing, b"reappeared").unwrap();
+    let recovered = super::history_cleanup::scan_with_state("instance", &state)
+        .await
+        .unwrap();
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].relative_path, tracked.relative_path);
+    assert_eq!(recovered[0].history_id, None);
+    assert!(recovered[0].exists && recovered[0].recognized);
     assert!(!root.join(temporary).exists());
+    assert_eq!(std::fs::read(missing).unwrap(), b"reappeared");
     state.pool.close().await;
 }
 
@@ -3100,8 +3639,8 @@ async fn a_satisfied_filename_dependency_is_rechecked_before_any_file_is_replace
     let local =
         artifact(SourceId::modrinth(), "local000", "localver", b"local bytes");
     std::fs::write(root.join("mods/local.jar"), b"local bytes").unwrap();
-    let file = content_rows::upsert_instance_file_from_parts(
-        content_rows::UpsertInstanceFile {
+    let file = files::upsert_instance_file_from_parts(
+        files::UpsertInstanceFile {
             instance_id: "instance",
             relative_path: "mods/local.jar",
             file_name: "local.jar",
@@ -3116,8 +3655,8 @@ async fn a_satisfied_filename_dependency_is_rechecked_before_any_file_is_replace
     )
     .await
     .unwrap();
-    let entry = content_rows::upsert_content_entry_from_parts(
-        content_rows::UpsertContentEntry {
+    let entry = content_entries::upsert_content_entry_from_parts(
+        content_entries::UpsertContentEntry {
             instance_id: "instance",
             content_set_id: "set",
             file_id: Some(&file.id),
@@ -3201,4 +3740,150 @@ async fn a_satisfied_filename_dependency_is_rechecked_before_any_file_is_replace
         b"local bytes"
     );
     state.pool.close().await;
+}
+
+fn test_access() -> WriteAccess<'static> {
+    critical_section::whitelisted_for_test(
+        critical_section::WhitelistSite::Tests,
+    )
+    .into()
+}
+
+#[tokio::test]
+async fn hydration_preserves_unknown_fields_in_unchanged_artifacts() {
+    use crate::resources::providers::*;
+    struct MetadataProvider;
+    #[async_trait::async_trait]
+    impl ResourceProvider for MetadataProvider {
+        fn source(&self) -> ResourceSource {
+            ResourceSource {
+                id: SourceId::modrinth(),
+                types: vec![ResourceType::ResourcePack],
+                capabilities: vec![
+                    SourceCapability::Project,
+                    SourceCapability::IdentifyHash,
+                ],
+                available: true,
+                supported_search_sorts: vec![],
+            }
+        }
+        fn namespace(&self) -> String {
+            "unknown-fields-hydration".into()
+        }
+        fn batch_limit(&self, _: &ProviderQuery) -> usize {
+            100
+        }
+        async fn fetch_many(
+            &self,
+            queries: &[ProviderQuery],
+        ) -> Vec<ResourceResult<ProviderValue>> {
+            queries
+                .iter()
+                .map(|query| {
+                    Ok(match query {
+                        ProviderQuery::Project { id, .. } => {
+                            let mut value =
+                                crate::resources::tests::project_value(
+                                    SourceId::modrinth(),
+                                    id.as_str(),
+                                    "Known pack",
+                                );
+                            if let ProviderValue::Project(document) = &mut value
+                            {
+                                document.metadata.types =
+                                    vec![ResourceType::ResourcePack];
+                            }
+                            value
+                        }
+                        ProviderQuery::Identify { .. } => {
+                            ProviderValue::Matches(Vec::new())
+                        }
+                        _ => ProviderValue::NotFound,
+                    })
+                })
+                .collect()
+        }
+    }
+    let (temporary, state, original, artifact, _) = fixture().await;
+    let mut payload = serde_json::to_value(&artifact).unwrap();
+    payload["futureMetadata"] = serde_json::json!({"keep": true});
+    payload["integrity"]["hashes"][0]["futureProof"] =
+        serde_json::json!("keep-hash-extension");
+    sqlx::query(
+        "UPDATE resource_installed_artifacts SET artifact=? WHERE entry_id=?",
+    )
+    .bind(payload.to_string())
+    .bind(original.entry_id.as_str())
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql("CREATE TABLE hydration_write_observations (entry_id TEXT NOT NULL); CREATE TRIGGER observe_hydrated_artifact AFTER UPDATE ON resource_installed_artifacts BEGIN INSERT INTO hydration_write_observations VALUES(NEW.entry_id); END;")
+        .execute(&state.pool).await.unwrap();
+    let cache = Arc::new(
+        cache::ResourceCache::open(temporary.path().join("hydration-cache.db"))
+            .await,
+    );
+    let service =
+        ResourceService::new(cache, vec![Arc::new(MetadataProvider)]).unwrap();
+    let hydrated = super::installed::hydrate_selected_with_service(
+        &state,
+        "instance",
+        &CancellationToken::new(),
+        Some(&[original.entry_id.clone()]),
+        &service,
+    )
+    .await
+    .unwrap();
+    assert!(hydrated.failures.is_empty());
+    assert_eq!(hydrated.entries.len(), 1);
+    let raw: String = sqlx::query_scalar(
+        "SELECT artifact FROM resource_installed_artifacts WHERE entry_id=?",
+    )
+    .bind(original.entry_id.as_str())
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    let value: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    let writes: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM hydration_write_observations WHERE entry_id=?",
+    )
+    .bind(original.entry_id.as_str())
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert!(writes > 0, "hydration must actually persist the record");
+    assert_eq!(value["futureMetadata"]["keep"], true);
+    assert_eq!(
+        value["integrity"]["hashes"][0]["futureProof"],
+        "keep-hash-extension"
+    );
+}
+
+#[tokio::test]
+async fn future_execution_journal_does_not_move_or_remove_files() {
+    let (_temp, state, original, old, root) = fixture().await;
+    let plan =
+        local_plan(&state, original.clone(), old.clone(), "unused.zip", None)
+            .await;
+    let path = root.join(&original.relative_path);
+    let before = tokio::fs::read(&path).await.unwrap();
+    let payload = serde_json::json!({"schema_version": 2, "files": [{"path": original.relative_path, "previous_path": null, "backup": null, "old": null, "target": old.integrity}]}).to_string();
+    sqlx::query(
+        "INSERT INTO resource_execution_journals(plan_id,payload) VALUES(?,?)",
+    )
+    .bind(plan.id.as_str())
+    .bind(&payload)
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    assert!(recover_plan(&plan, &state).await.is_err());
+    assert_eq!(tokio::fs::read(&path).await.unwrap(), before);
+    let stored: String = sqlx::query_scalar(
+        "SELECT payload FROM resource_execution_journals WHERE plan_id=?",
+    )
+    .bind(plan.id.as_str())
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(stored, payload);
 }

@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 //! Authentication flow interface
 use crate::event::emit::{
     emit_java_discovery_update, emit_loading, init_loading,
@@ -11,7 +15,8 @@ use crate::util::fetch::{
     ContentValidation, DownloadRequest, FetchProgressFn, Integrity,
     ResourceClass, download_to_path, fetch_json,
 };
-use futures::{TryStreamExt, stream};
+use dashmap::DashMap;
+use futures::{StreamExt, TryStreamExt, stream};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -23,7 +28,9 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use sysinfo::{MemoryRefreshKind, RefreshKind};
 
+use crate::state::documents;
 use crate::util::io;
+use crate::util::java_storage::{self, JavaStorage, StorageKind};
 use crate::util::jre::extract_java_version;
 use crate::{
     LoadingBarType, State,
@@ -31,14 +38,172 @@ use crate::{
 };
 use xz2::read::XzDecoder;
 
+#[derive(Debug, Serialize)]
+pub struct RegisteredJavaVersions {
+    pub runtimes: Vec<JavaVersion>,
+    pub defaults: Vec<JavaVersion>,
+}
+
+#[derive(Serialize)]
+pub struct JavaSelectionInfo {
+    pub runtime: JavaVersion,
+    pub storage: JavaStorage,
+    pub requires_confirmation: bool,
+}
+
+pub async fn get_java_selection_info(
+    path: PathBuf,
+) -> crate::Result<JavaSelectionInfo> {
+    let runtime = check_jre(path).await?;
+    let storage = java_storage::inspect(Path::new(&runtime.path)).await?;
+    let state = State::get().await?;
+    let document =
+        documents::java::read(&documents::Documents::new(&state)).await?;
+    let requires_confirmation =
+        !storage_approved(&runtime.path, &storage, &document);
+    Ok(JavaSelectionInfo {
+        runtime,
+        storage,
+        requires_confirmation,
+    })
+}
+
+/// Records the actual volume that the user reviewed, never a drive letter alone.
+pub async fn approve_java_selection(
+    path: PathBuf,
+    volume_id: String,
+) -> crate::Result<JavaVersion> {
+    let selection = get_java_selection_info(path).await?;
+    if selection.storage.volume_id != volume_id {
+        return Err(crate::ErrorKind::InputError("The Java storage device changed. Select Java again before continuing.".into()).into());
+    }
+    let state = State::get().await?;
+    documents::java::approve_external(
+        &documents::Documents::new(&state),
+        selection.runtime.path.clone(),
+        volume_id,
+    )
+    .await?;
+    ensure_java_storage_approved(&selection.runtime).await?;
+    Ok(selection.runtime)
+}
+
+fn storage_approved(
+    path: &str,
+    storage: &JavaStorage,
+    document: &documents::java::JavaDocument,
+) -> bool {
+    !storage.requires_confirmation()
+        || document.external_approvals.iter().any(|approval| {
+            approval.path == path && approval.volume_id == storage.volume_id
+        })
+}
+
+pub async fn ensure_java_storage_approved(
+    java: &JavaVersion,
+) -> crate::Result<()> {
+    let state = State::get().await?;
+    let document =
+        documents::java::read(&documents::Documents::new(&state)).await?;
+    let storage = java_storage::inspect(Path::new(&java.path)).await?;
+    if storage_approved(&java.path, &storage, &document) {
+        return Ok(());
+    }
+    Err(crate::ErrorKind::LauncherError(format!(
+        "Java at {} is on external, network or unrecognized storage. Select it in Java settings and confirm that the device will remain connected.", java.path
+    )).into())
+}
+
+async fn automatic_candidates(
+    state: &State,
+    candidates: Vec<JavaVersion>,
+    major: u32,
+) -> crate::Result<Vec<JavaVersion>> {
+    let document =
+        documents::java::read(&documents::Documents::new(state)).await?;
+    let root = state.directories.java_versions_dir();
+    let document = &document;
+    let root = &root;
+    Ok(
+        validated_java_candidates(candidates, major, |candidate| async move {
+            let runtime =
+                jre::check_java_at_filepath(Path::new(&candidate.path))
+                    .await
+                    .ok()?;
+            let storage =
+                java_storage::inspect(Path::new(&runtime.path)).await.ok()?;
+            if !storage_approved(&runtime.path, &storage, document) {
+                return None;
+            }
+            let rank = match storage.kind {
+                StorageKind::Local
+                    if Path::new(&runtime.path).starts_with(root) =>
+                {
+                    0
+                }
+                StorageKind::Local => 1,
+                _ => 2,
+            };
+            Some((runtime, rank))
+        })
+        .await,
+    )
+}
+
+async fn validated_java_candidates<Validate, Checked>(
+    candidates: Vec<JavaVersion>,
+    major: u32,
+    mut validate: Validate,
+) -> Vec<JavaVersion>
+where
+    Validate: FnMut(JavaVersion) -> Checked,
+    Checked: Future<Output = Option<(JavaVersion, u8)>>,
+{
+    let mut valid = Vec::new();
+    let mut seen = HashSet::new();
+    for candidate in candidates {
+        if candidate.parsed_version < major
+            || !seen.insert(candidate.path.clone())
+        {
+            continue;
+        }
+        if let Some((java, rank)) = validate(candidate).await
+            && java.parsed_version >= major
+        {
+            valid.push((java, rank));
+        }
+    }
+    valid.sort_by(|(left, left_rank), (right, right_rank)| {
+        (left.parsed_version, left_rank, &left.path).cmp(&(
+            right.parsed_version,
+            right_rank,
+            &right.path,
+        ))
+    });
+    valid.into_iter().map(|(java, _)| java).collect()
+}
+
+/// Read stored Java registrations without discovery, execution or registration.
+pub async fn get_registered_java_versions()
+-> crate::Result<RegisteredJavaVersions> {
+    let state = State::get().await?;
+    let documents = documents::Documents::new(&state);
+    Ok(RegisteredJavaVersions {
+        runtimes: JavaVersion::get_all(&documents).await?,
+        defaults: JavaVersion::get_all_defaults(&documents).await?,
+    })
+}
+
 pub async fn get_java_versions() -> crate::Result<Vec<JavaVersion>> {
     let state = State::get().await?;
     register_managed_java_versions(&state).await?;
 
-    JavaVersion::get_all(&state.pool).await
+    JavaVersion::get_all(&documents::Documents::new(&state)).await
 }
 
 async fn register_managed_java_versions(state: &State) -> crate::Result<()> {
+    let _install_guard = JAVA_INSTALL_LOCK.lock().await;
+    let documents = documents::Documents::new(state);
     let root = state.directories.java_versions_dir();
     let mut entries = match tokio::fs::read_dir(&root).await {
         Ok(entries) => entries,
@@ -56,25 +221,7 @@ async fn register_managed_java_versions(state: &State) -> crate::Result<()> {
             continue;
         }
 
-        let mut candidates = vec![
-            install_root.join("bin").join(jre::JAVA_BIN),
-            install_root.join("Contents/Home/bin").join(jre::JAVA_BIN),
-            install_root
-                .join("jre.bundle/Contents/Home/bin")
-                .join(jre::JAVA_BIN),
-        ];
-        let legacy_pointer = install_root.join("bin");
-        if legacy_pointer.is_file()
-            && let Ok(relative) =
-                tokio::fs::read_to_string(&legacy_pointer).await
-        {
-            let relative = relative.trim();
-            if !relative.is_empty() {
-                candidates.push(install_root.join(relative));
-            }
-        }
-
-        for candidate in candidates {
+        for candidate in managed_java_candidates(&install_root).await {
             let Ok(java) = jre::check_java_at_filepath(&candidate).await else {
                 continue;
             };
@@ -84,23 +231,18 @@ async fn register_managed_java_versions(state: &State) -> crate::Result<()> {
                 .rsplit_once("-jdk-")
                 .and_then(|(_, version)| version.parse::<u32>().ok())
                 == Some(java.parsed_version)
-                && JavaVersion::get(java.parsed_version, &state.pool)
+                && JavaVersion::get(java.parsed_version, &documents)
                     .await?
                     .is_none();
-            let mut transaction = state.pool.begin().await?;
-            java.upsert(&mut *transaction).await?;
-            if set_default {
-                JavaVersion::set_default(
-                    java.parsed_version,
-                    &java.path,
-                    &mut *transaction,
-                )
-                .await?;
+            if set_default && ensure_java_storage_approved(&java).await.is_ok()
+            {
+                java.upsert_as_default(&documents).await?;
+            } else {
+                java.upsert(&documents).await?;
             }
             if let Some(discovered) = DiscoveredJava::from_java(java) {
-                discovered.upsert(&mut *transaction).await?;
+                discovered.upsert(&state.derived).await?;
             }
-            transaction.commit().await?;
             break;
         }
     }
@@ -108,21 +250,35 @@ async fn register_managed_java_versions(state: &State) -> crate::Result<()> {
     Ok(())
 }
 
+async fn managed_java_candidates(install_root: &Path) -> Vec<PathBuf> {
+    let mut candidates = vec![
+        install_root.join("bin").join(jre::JAVA_BIN),
+        install_root.join("Contents/Home/bin").join(jre::JAVA_BIN),
+        install_root
+            .join("jre.bundle/Contents/Home/bin")
+            .join(jre::JAVA_BIN),
+    ];
+    let legacy_pointer = install_root.join("bin");
+    if legacy_pointer.is_file()
+        && let Ok(relative) = tokio::fs::read_to_string(&legacy_pointer).await
+    {
+        let relative = Path::new(relative.trim());
+        if !relative.as_os_str().is_empty()
+            && relative
+                .components()
+                .all(|component| matches!(component, Component::Normal(_)))
+        {
+            candidates.push(install_root.join(relative));
+        }
+    }
+    candidates
+}
+
 pub async fn get_java_default_versions() -> crate::Result<Vec<JavaVersion>> {
     let state = State::get().await?;
     register_managed_java_versions(&state).await?;
 
-    JavaVersion::get_all_defaults(&state.pool).await
-}
-
-#[cfg(feature = "tauri")]
-pub fn respond_to_java_download_confirmation(
-    request_id: uuid::Uuid,
-    approved: bool,
-) -> bool {
-    crate::event::emit::respond_to_java_download_confirmation(
-        request_id, approved,
-    )
+    JavaVersion::get_all_defaults(&documents::Documents::new(&state)).await
 }
 
 /// Lists available Java major versions from the specified distribution API.
@@ -144,7 +300,6 @@ pub async fn list_java_distribution_versions(
                 None,
                 None,
                 &state.api_semaphore,
-                &state.pool,
             )
             .await?;
             let mut versions: Vec<u32> = packages
@@ -165,7 +320,9 @@ pub async fn list_java_distribution_versions(
 
 pub async fn set_java_version(java_version: JavaVersion) -> crate::Result<()> {
     let state = State::get().await?;
-    java_version.upsert(&state.pool).await?;
+    java_version
+        .upsert(&documents::Documents::new(&state))
+        .await?;
     Ok(())
 }
 
@@ -181,17 +338,12 @@ pub async fn set_java_default_version(
         ))
         .into());
     }
+    ensure_java_storage_approved(&java_version).await?;
 
     let state = State::get().await?;
-    let mut transaction = state.pool.begin().await?;
-    java_version.upsert(&mut *transaction).await?;
-    JavaVersion::set_default(
-        major_version,
-        &java_version.path,
-        &mut *transaction,
-    )
-    .await?;
-    transaction.commit().await?;
+    java_version
+        .upsert_as_default(&documents::Documents::new(&state))
+        .await?;
 
     Ok(java_version)
 }
@@ -200,23 +352,148 @@ pub async fn remove_java_default_version(
     major_version: u32,
 ) -> crate::Result<()> {
     let state = State::get().await?;
-    JavaVersion::remove_default(major_version, &state.pool).await
+    JavaVersion::remove_default(
+        major_version,
+        &documents::Documents::new(&state),
+    )
+    .await
 }
 
 /// Removes a configured Java version by its executable path.
 pub async fn remove_java_version(path: String) -> crate::Result<()> {
     let state = State::get().await?;
-    let mut transaction = state.pool.begin().await?;
-    JavaVersion::remove_default_for_path(&path, &mut *transaction).await?;
-    JavaVersion::delete(&path, &mut *transaction).await?;
-    transaction.commit().await?;
+    JavaVersion::delete(&path, &documents::Documents::new(&state)).await
+}
+
+/// Removes a Java installation from the desktop list. External installations
+/// remain on disk; the registration-only tools use `remove_java_version`.
+pub async fn remove_installed_java_version(path: String) -> crate::Result<()> {
+    let state = State::get().await?;
+    let _install_guard = JAVA_INSTALL_LOCK.lock().await;
+    let documents = documents::Documents::new(&state);
+    if !JavaVersion::get_all(&documents)
+        .await?
+        .iter()
+        .any(|java| java.path == path)
+    {
+        return Ok(());
+    }
+    if let Some(install_root) = managed_java_root(
+        &state.directories.java_versions_dir(),
+        Path::new(&path),
+    )
+    .await?
+    {
+        if !state.process_manager.get_all().is_empty()
+            || !crate::api::servers::running_server_ids().is_empty()
+        {
+            return Err(crate::ErrorKind::InputError(
+                "Stop running Minecraft games and servers before uninstalling a managed Java runtime.".into(),
+            ).into());
+        }
+        io::remove_dir_all(install_root).await?;
+    }
+    JavaVersion::delete(&path, &documents).await?;
+    if let Err(error) = DiscoveredJava::remove(&path, &state.derived).await {
+        tracing::warn!(%error, "Could not refresh the Java discovery cache after removing a registration");
+    }
     Ok(())
+}
+
+async fn managed_java_root(
+    root: &Path,
+    executable: &Path,
+) -> crate::Result<Option<PathBuf>> {
+    use std::io::ErrorKind::NotFound;
+    let canonical_root = match tokio::fs::canonicalize(root).await {
+        Ok(path) => path,
+        Err(error) if error.kind() == NotFound => return Ok(None),
+        Err(error) => return Err(io::IOError::with_path(error, root).into()),
+    };
+    let Ok(relative) = executable
+        .strip_prefix(&canonical_root)
+        .or_else(|_| {
+            executable.strip_prefix(dunce::simplified(&canonical_root))
+        })
+        .or_else(|_| executable.strip_prefix(root))
+    else {
+        return Ok(None);
+    };
+    if relative
+        .components()
+        .any(|component| !matches!(component, Component::Normal(_)))
+        || jre::is_java_install_staging_path(relative)
+    {
+        return Ok(None);
+    }
+    let Some(Component::Normal(name)) = relative.components().next() else {
+        return Ok(None);
+    };
+    let install_root = canonical_root.join(name);
+    let resolved = match tokio::fs::canonicalize(executable).await {
+        Ok(path) => path,
+        Err(error) if error.kind() == NotFound => return Ok(None),
+        Err(error) => {
+            return Err(io::IOError::with_path(error, executable).into());
+        }
+    };
+    if !resolved.starts_with(&install_root)
+        || tokio::fs::canonicalize(&install_root).await? != install_root
+    {
+        return Ok(None);
+    }
+    for candidate in managed_java_candidates(&install_root).await {
+        if tokio::fs::canonicalize(candidate)
+            .await
+            .is_ok_and(|path| path == resolved)
+        {
+            return Ok(Some(install_root));
+        }
+    }
+    Ok(None)
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn managed_java_removal_only_selects_a_known_owned_installation() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("runtimes");
+    let managed = root.join("vendor-jdk-21");
+    let sibling = root.join("vendor-jdk-17");
+    let staging = root.join(".staged.installing");
+    let external = temp.path().join("external");
+    for install in [&managed, &sibling, &staging, &external] {
+        tokio::fs::create_dir_all(install.join("bin"))
+            .await
+            .unwrap();
+        tokio::fs::write(install.join("bin").join(jre::JAVA_BIN), b"fixture")
+            .await
+            .unwrap();
+    }
+    let exe = managed.join("bin").join(jre::JAVA_BIN);
+    let directory = managed_java_root(&root, &exe).await.unwrap().unwrap();
+    assert_eq!(directory, tokio::fs::canonicalize(&managed).await.unwrap());
+    for unowned in [
+        external.join("bin").join(jre::JAVA_BIN),
+        staging.join("bin").join(jre::JAVA_BIN),
+        managed.join("../vendor-jdk-17/bin").join(jre::JAVA_BIN),
+        managed.join("bin"),
+    ] {
+        assert!(managed_java_root(&root, &unowned).await.unwrap().is_none());
+    }
+    io::remove_dir_all(directory).await.unwrap();
+    assert!(!exe.exists());
+    assert!(sibling.is_dir() && staging.is_dir() && external.is_dir());
 }
 
 const JAVA_RESCAN_DEBOUNCE: Duration = Duration::from_secs(60);
 
-static JAVA_SCAN_STATE: LazyLock<tokio::sync::Mutex<Option<Instant>>> =
+static JAVA_FULL_SCAN_STATE: LazyLock<tokio::sync::Mutex<Option<Instant>>> =
     LazyLock::new(|| tokio::sync::Mutex::new(None));
+
+fn full_java_scan_is_recent(last_full_scan: Option<Instant>) -> bool {
+    last_full_scan.is_some_and(|at| at.elapsed() < JAVA_RESCAN_DEBOUNCE)
+}
 
 // Searches for jres on the system given a java version (ex: 8, 17, 21)
 pub async fn find_filtered_jres(
@@ -226,9 +503,12 @@ pub async fn find_filtered_jres(
     exhaustive: bool,
 ) -> crate::Result<Vec<JavaVersion>> {
     get_available_jres(full_scan, force_fresh, exhaustive).await?;
+    if let Some(major_version) = java_version {
+        find_java_for_version(major_version).await?;
+    }
 
     let state = State::get().await?;
-    let jres = JavaVersion::get_all(&state.pool).await?;
+    let jres = JavaVersion::get_all(&documents::Documents::new(&state)).await?;
 
     Ok(if let Some(java_version) = java_version {
         jres.into_iter()
@@ -242,7 +522,8 @@ pub async fn find_filtered_jres(
 /// Returns all known Java installations, served from the discovery cache
 /// when possible. When the cache is hit, a debounced rescan runs in the
 /// background and a `java_discovery_update` event fires if it changes
-/// anything; the cache being empty forces a full scan instead.
+/// anything. An empty cache forces a quick scan unless a recent full scan
+/// already established that no installations were found.
 ///
 /// When `full_scan` is true the cache is always bypassed and a fresh
 /// full scan (including BFS directory traversal) is performed.
@@ -258,9 +539,9 @@ pub async fn get_available_jres(
     let state = State::get().await?;
 
     if full_scan || exhaustive {
-        let mut last_scan = JAVA_SCAN_STATE.lock().await;
+        let mut last_full_scan = JAVA_FULL_SCAN_STATE.lock().await;
         let jres = refresh_discovered_javas(&state, true, exhaustive).await?;
-        *last_scan = Some(Instant::now());
+        *last_full_scan = Some(Instant::now());
         return Ok(jres);
     }
 
@@ -272,17 +553,19 @@ pub async fn get_available_jres(
         }
     }
 
-    let mut last_scan = JAVA_SCAN_STATE.lock().await;
+    let mut last_full_scan = JAVA_FULL_SCAN_STATE.lock().await;
     if !force_fresh {
         // Re-check after taking the lock: a concurrent caller may have just
         // finished the initial scan while this one was waiting
         let cached = validate_cached_javas(&state).await?;
-        if !cached.is_empty() {
+        if !cached.is_empty() || full_java_scan_is_recent(*last_full_scan) {
             return Ok(cached);
         }
     }
     let jres = refresh_discovered_javas(&state, false, false).await?;
-    *last_scan = Some(Instant::now());
+    // A quick scan replaces the cache with a narrower set of results, so a
+    // previous full scan can no longer establish that a runtime is absent.
+    *last_full_scan = None;
     Ok(jres)
 }
 
@@ -292,7 +575,7 @@ pub async fn get_available_jres(
 async fn validate_cached_javas(
     state: &State,
 ) -> crate::Result<Vec<JavaVersion>> {
-    let entries = DiscoveredJava::get_all(&state.pool).await?;
+    let entries = DiscoveredJava::get_all(&state.derived).await?;
     let mut valid = Vec::new();
 
     for entry in entries {
@@ -308,15 +591,16 @@ async fn validate_cached_javas(
                     && let Some(refreshed) =
                         DiscoveredJava::from_java(java.clone())
                 {
-                    refreshed.upsert(&state.pool).await?;
+                    refreshed.upsert(&state.derived).await?;
                     valid.push(java);
                 } else {
-                    DiscoveredJava::remove(&entry.java.path, &state.pool)
+                    DiscoveredJava::remove(&entry.java.path, &state.derived)
                         .await?;
                 }
             }
             None => {
-                DiscoveredJava::remove(&entry.java.path, &state.pool).await?;
+                DiscoveredJava::remove(&entry.java.path, &state.derived)
+                    .await?;
             }
         }
     }
@@ -335,7 +619,7 @@ async fn refresh_discovered_javas(
     let jres = jre::get_all_jre(full_scan, exhaustive).await?;
 
     let previous: HashSet<(String, String)> =
-        DiscoveredJava::get_all(&state.pool)
+        DiscoveredJava::get_all(&state.derived)
             .await?
             .into_iter()
             .map(|entry| (entry.java.path, entry.java.version))
@@ -345,16 +629,13 @@ async fn refresh_discovered_javas(
         .iter()
         .filter_map(|java| DiscoveredJava::from_java(java.clone()))
         .collect();
-    DiscoveredJava::replace_all(&state.pool, &entries).await?;
+    DiscoveredJava::replace_all(&state.derived, &entries).await?;
 
-    // Also upsert into java_versions so they appear in the settings list
-    for java in &jres {
-        if let Err(e) = java.upsert(&state.pool).await {
-            tracing::warn!(
-                "Failed to upsert discovered Java {} into java_versions: {e}",
-                java.parsed_version
-            );
-        }
+    // Also record them in the Java document so they appear in the settings list
+    if let Err(e) =
+        JavaVersion::save_all(&documents::Documents::new(state), &jres).await
+    {
+        tracing::warn!("Failed to record the discovered Java runtimes: {e}");
     }
 
     let current: HashSet<(String, String)> = entries
@@ -371,10 +652,8 @@ async fn refresh_discovered_javas(
 // Schedules a debounced background rescan of system Javas
 fn schedule_background_java_rescan() {
     tokio::spawn(async {
-        let mut last_scan = JAVA_SCAN_STATE.lock().await;
-        if let Some(at) = *last_scan
-            && at.elapsed() < JAVA_RESCAN_DEBOUNCE
-        {
+        let mut last_full_scan = JAVA_FULL_SCAN_STATE.lock().await;
+        if full_java_scan_is_recent(*last_full_scan) {
             return;
         }
 
@@ -382,7 +661,7 @@ fn schedule_background_java_rescan() {
             return;
         };
         match refresh_discovered_javas(&state, true, false).await {
-            Ok(_) => *last_scan = Some(Instant::now()),
+            Ok(_) => *last_full_scan = Some(Instant::now()),
             Err(e) => {
                 tracing::warn!("Background Java rescan failed: {e}");
             }
@@ -398,54 +677,95 @@ pub async fn find_cached_java(
 ) -> crate::Result<Option<JavaVersion>> {
     let state = State::get().await?;
 
-    for entry in DiscoveredJava::get_all(&state.pool).await? {
-        if entry.java.parsed_version != major_version {
-            continue;
-        }
-        let path = PathBuf::from(&entry.java.path);
-        if let Ok(java) = jre::check_java_at_filepath(&path).await
-            && java.parsed_version == major_version
-        {
-            return Ok(Some(java));
-        }
-    }
-
-    Ok(None)
+    let candidates = DiscoveredJava::get_all(&state.derived)
+        .await?
+        .into_iter()
+        .map(|entry| entry.java)
+        .collect();
+    Ok(automatic_candidates(&state, candidates, major_version)
+        .await?
+        .into_iter()
+        .find(|java| java.parsed_version == major_version))
 }
 
-/// Resolves an installed Java for `major_version` without downloading: serves
-/// it from the discovery cache when present, otherwise runs a system scan and
-/// checks again. Returns `None` only when no matching Java is installed, so
-/// launch/install callers fall back to downloading a runtime as a last resort.
+/// Resolves an installed Java for `major_version` without downloading. A miss
+/// in the defaults, cache or quick scan waits for a full scan of likely
+/// installation directories before callers can offer a runtime download.
 pub async fn find_java_for_version(
     major_version: u32,
 ) -> crate::Result<Option<JavaVersion>> {
     let state = State::get().await?;
+    let documents = documents::Documents::new(&state);
     if let Some(configured) =
-        JavaVersion::get(major_version, &state.pool).await?
+        JavaVersion::get(major_version, &documents).await?
     {
         let path = PathBuf::from(&configured.path);
         if let Ok(java) = jre::check_java_at_filepath(&path).await
             && java.parsed_version == major_version
         {
-            java.upsert(&state.pool).await?;
-            return Ok(Some(java));
+            if ensure_java_storage_approved(&java).await.is_ok() {
+                java.upsert(&documents).await?;
+                return Ok(Some(java));
+            }
+        } else {
+            tracing::warn!(major_version, path = %configured.path, "Configured Java default is no longer available; retaining the user's registration");
         }
-
-        tracing::warn!(
-            major_version,
-            path = %configured.path,
-            "Configured Java default is no longer valid"
-        );
-        JavaVersion::remove_default(major_version, &state.pool).await?;
     }
 
     if let Some(java) = find_cached_java(major_version).await? {
         return Ok(Some(java));
     }
 
-    let scanned = get_available_jres(false, false, false).await?;
-    Ok(scanned
+    let scanned = automatic_candidates(
+        &state,
+        get_available_jres(false, false, false).await?,
+        major_version,
+    )
+    .await?;
+    if let Some(java) = scanned
+        .into_iter()
+        .find(|java| java.parsed_version == major_version)
+    {
+        return Ok(Some(java));
+    }
+
+    find_java_after_cache_miss(
+        major_version,
+        &JAVA_FULL_SCAN_STATE,
+        || find_cached_java(major_version),
+        || async {
+            let scanned = refresh_discovered_javas(&state, true, false).await?;
+            automatic_candidates(&state, scanned, major_version).await
+        },
+    )
+    .await
+}
+
+async fn find_java_after_cache_miss<Cache, Cached, Scan, Scanned>(
+    major_version: u32,
+    scan_state: &tokio::sync::Mutex<Option<Instant>>,
+    cached: Cache,
+    scan: Scan,
+) -> crate::Result<Option<JavaVersion>>
+where
+    Cache: FnOnce() -> Cached,
+    Cached: Future<Output = crate::Result<Option<JavaVersion>>>,
+    Scan: FnOnce() -> Scanned,
+    Scanned: Future<Output = crate::Result<Vec<JavaVersion>>>,
+{
+    let mut last_full_scan = scan_state.lock().await;
+    // Another lookup or background scan may have populated the cache while
+    // this lookup was waiting for the shared scan lock.
+    if let Some(java) = cached().await? {
+        return Ok(Some(java));
+    }
+    if full_java_scan_is_recent(*last_full_scan) {
+        return Ok(None);
+    }
+
+    let jres = scan().await?;
+    *last_full_scan = Some(Instant::now());
+    Ok(jres
         .into_iter()
         .find(|java| java.parsed_version == major_version))
 }
@@ -463,8 +783,13 @@ pub async fn find_compatible_java_for_version(
 
     let state = State::get().await?;
     let mut jres = get_available_jres(false, false, false).await?;
-    jres.extend(JavaVersion::get_all(&state.pool).await?);
-    Ok(closest_compatible_java(jres.iter(), major_version))
+    jres.extend(
+        JavaVersion::get_all(&documents::Documents::new(&state)).await?,
+    );
+    Ok(automatic_candidates(&state, jres, major_version)
+        .await?
+        .into_iter()
+        .next())
 }
 
 fn closest_compatible_java<'a>(
@@ -480,26 +805,116 @@ fn closest_compatible_java<'a>(
 pub async fn auto_install_java(
     java_version: u32,
 ) -> crate::Result<Option<PathBuf>> {
-    auto_install_java_inner(java_version, true, None, false).await
-}
-
-pub async fn auto_install_java_with_loading(
-    java_version: u32,
-    show_loading: bool,
-) -> crate::Result<Option<PathBuf>> {
-    auto_install_java_inner(java_version, show_loading, None, true).await
-}
-
-pub async fn auto_install_java_with_reporter(
-    java_version: u32,
-    reporter: InstallProgressReporter,
-) -> crate::Result<Option<PathBuf>> {
-    auto_install_java_inner(java_version, false, Some(reporter), true).await
+    auto_install_java_inner(java_version, true, None).await
 }
 
 const JAVA_INSTALL_STEPS: u64 = 4;
 const JAVA_DOWNLOAD_PROGRESS_MIN_BYTES: u64 = 256 * 1024;
 const MOJANG_RUNTIME_INDEX_URL: &str = "https://piston-meta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json";
+
+#[derive(Default)]
+struct JavaInstalls {
+    active: DashMap<uuid::Uuid, (u32, tokio_util::sync::CancellationToken)>,
+}
+
+struct JavaInstall<'a> {
+    installs: &'a JavaInstalls,
+    id: uuid::Uuid,
+    finished: tokio_util::sync::CancellationToken,
+}
+
+impl JavaInstalls {
+    fn begin(&self, major: u32) -> JavaInstall<'_> {
+        let id = uuid::Uuid::new_v4();
+        let finished = tokio_util::sync::CancellationToken::new();
+        self.active.insert(id, (major, finished.clone()));
+        JavaInstall {
+            installs: self,
+            id,
+            finished,
+        }
+    }
+
+    fn pending(
+        &self,
+        major: u32,
+    ) -> HashMap<uuid::Uuid, tokio_util::sync::CancellationToken> {
+        self.active
+            .iter()
+            .filter_map(|entry| {
+                (entry.value().0 == major)
+                    .then(|| (*entry.key(), entry.value().1.clone()))
+            })
+            .collect()
+    }
+}
+
+impl Drop for JavaInstall<'_> {
+    fn drop(&mut self) {
+        self.installs.active.remove(&self.id);
+        // Every exit, including a failed download or a dropped future, wakes
+        // installers waiting for this attempt to publish a usable runtime.
+        self.finished.cancel();
+    }
+}
+
+static JAVA_INSTALLS: LazyLock<JavaInstalls> =
+    LazyLock::new(JavaInstalls::default);
+
+/// Wait only for runtime installations already requested for this major.
+/// Snapshot before discovery so completion during the initial scan is observed.
+pub(crate) async fn find_java_for_install(
+    major: u32,
+    cancellation: &tokio_util::sync::CancellationToken,
+) -> crate::Result<Option<JavaVersion>> {
+    find_java_after_downloads(&JAVA_INSTALLS, major, cancellation, || {
+        find_java_for_version(major)
+    })
+    .await
+}
+
+async fn find_java_after_downloads<Lookup, Found>(
+    installs: &JavaInstalls,
+    major: u32,
+    cancellation: &tokio_util::sync::CancellationToken,
+    mut lookup: Lookup,
+) -> crate::Result<Option<JavaVersion>>
+where
+    Lookup: FnMut() -> Found,
+    Found: Future<Output = crate::Result<Option<JavaVersion>>>,
+{
+    loop {
+        let mut pending = installs.pending(major);
+        let found = tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => {
+                return Err(crate::ErrorKind::OtherError("Install was canceled".into()).into());
+            }
+            found = lookup() => found?,
+        };
+        if found.is_some() {
+            return Ok(found);
+        }
+        // Include attempts requested while discovery was running, while retaining
+        // attempts that completed during it so a stale miss is checked again.
+        pending.extend(installs.pending(major));
+        let mut pending: stream::FuturesUnordered<_> = pending
+            .into_values()
+            .map(tokio_util::sync::CancellationToken::cancelled_owned)
+            .collect();
+        tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => {
+                return Err(crate::ErrorKind::OtherError("Install was canceled".into()).into());
+            }
+            completed = pending.next() => {
+                if completed.is_none() {
+                    return Ok(None);
+                }
+            },
+        }
+    }
+}
 
 static JAVA_INSTALL_LOCK: LazyLock<tokio::sync::Mutex<()>> =
     LazyLock::new(|| tokio::sync::Mutex::new(()));
@@ -652,41 +1067,15 @@ fn java_step_progress(current: u64) -> InstallProgress {
     }
 }
 
-async fn confirm_java_download(
-    java_version: u32,
-    reporter: Option<&InstallProgressReporter>,
-) -> crate::Result<bool> {
-    if let Some(reporter) = reporter
-        && reporter.is_java_download_postponed(java_version).await
-    {
-        return Ok(false);
-    }
-
-    let approved =
-        crate::event::emit::request_java_download_confirmation(java_version)
-            .await?;
-    if !approved && let Some(reporter) = reporter {
-        reporter.postpone_java_download(java_version).await;
-    }
-
-    Ok(approved)
-}
-
 async fn auto_install_java_inner(
     java_version: u32,
     show_loading: bool,
     reporter: Option<InstallProgressReporter>,
-    confirm_download: bool,
 ) -> crate::Result<Option<PathBuf>> {
+    let _attempt = JAVA_INSTALLS.begin(java_version);
     let _metadata_usage = crate::storage::usage::lease().await?;
     let state = State::get().await?;
     let _install_guard = JAVA_INSTALL_LOCK.lock().await;
-    if confirm_download
-        && !confirm_java_download(java_version, reporter.as_ref()).await?
-    {
-        return Ok(None);
-    }
-
     let loading_bar = if show_loading {
         Some(
             init_loading(
@@ -901,12 +1290,14 @@ async fn validate_installed_java(
         Some(java_step_progress(4)),
     )
     .await?;
-    if !test_jre(path.clone(), java_version).await? {
+    let java = check_jre(path.clone()).await?;
+    if java.parsed_version != java_version {
         return Err(crate::ErrorKind::LauncherError(format!(
             "Downloaded Java runtime did not report major version {java_version}"
         ))
         .into());
     }
+    register_installed_java(&java).await?;
     if let Some(loading_bar) = loading_bar {
         emit_loading(loading_bar, 10.0, Some("Done installing java"))?;
     }
@@ -945,7 +1336,6 @@ async fn install_mojang_runtime(
         None,
         None,
         &state.api_semaphore,
-        &state.pool,
     )
     .await?;
     let Some(release) = index
@@ -997,7 +1387,6 @@ async fn install_mojang_runtime(
         request,
         &manifest_path,
         &state.download_semaphore,
-        &state.pool,
         None,
     )
     .await?;
@@ -1165,7 +1554,6 @@ async fn install_mojang_runtime(
                         request,
                         &path,
                         &state.download_semaphore,
-                        &state.pool,
                         Some(&mut progress as &mut FetchProgressFn<'_>),
                     )
                     .await?;
@@ -1234,18 +1622,26 @@ fn extract_azul_archive(
             "Failed to read Java archive: {error}"
         ))
     })?;
-    let root = archive
-        .file_names()
-        .find_map(|name| {
-            name.split('/').find(|component| !component.is_empty())
-        })
-        .map(PathBuf::from)
-        .ok_or_else(|| {
-            crate::ErrorKind::InputError(
-                "Java archive does not contain an install directory"
-                    .to_string(),
-            )
+    let mut root = None;
+    for name in archive.file_names() {
+        let name = name.map_err(|error| {
+            crate::ErrorKind::InputError(format!(
+                "Failed to read Java archive entry name: {error}"
+            ))
         })?;
+        root = name
+            .split('/')
+            .find(|component| !component.is_empty())
+            .map(PathBuf::from);
+        if root.is_some() {
+            break;
+        }
+    }
+    let root = root.ok_or_else(|| {
+        crate::ErrorKind::InputError(
+            "Java archive does not contain an install directory".to_string(),
+        )
+    })?;
     validate_archive_file_name(&root)?;
     archive.extract(staging_root).map_err(|error| {
         crate::ErrorKind::InputError(format!(
@@ -1286,7 +1682,6 @@ async fn install_azul_runtime(
         None,
         None,
         &state.api_semaphore,
-        &state.pool,
     )
     .await?;
     let summary = packages.first().ok_or_else(|| {
@@ -1308,7 +1703,6 @@ async fn install_azul_runtime(
         None,
         None,
         &state.api_semaphore,
-        &state.pool,
     )
     .await?;
     validate_archive_file_name(&download.name)?;
@@ -1400,7 +1794,6 @@ async fn install_azul_runtime(
         request,
         &archive_path,
         &state.download_semaphore,
-        &state.pool,
         Some(&mut progress as &mut FetchProgressFn<'_>),
     )
     .await?;
@@ -1638,6 +2031,7 @@ async fn download_java_from_feed_inner(
     jdk_version_major: u32,
     reporter: Option<InstallProgressReporter>,
 ) -> crate::Result<PathBuf> {
+    let _attempt = JAVA_INSTALLS.begin(jdk_version_major);
     let _metadata_usage = crate::storage::usage::lease().await?;
     let state = State::get().await?;
     let _install_guard = JAVA_INSTALL_LOCK.lock().await;
@@ -1792,7 +2186,6 @@ async fn download_java_from_feed_inner(
         request,
         &archive_path,
         &state.download_semaphore,
-        &state.pool,
         Some(&mut progress as &mut FetchProgressFn<'_>),
     )
     .await
@@ -1870,18 +2263,7 @@ async fn download_java_from_feed_inner(
     .await?;
 
     let result = check_jre(executable).await?;
-    let mut transaction = state.pool.begin().await?;
-    result.upsert(&mut *transaction).await?;
-    JavaVersion::set_default(
-        result.parsed_version,
-        &result.path,
-        &mut *transaction,
-    )
-    .await?;
-    if let Some(discovered) = DiscoveredJava::from_java(result.clone()) {
-        discovered.upsert(&mut *transaction).await?;
-    }
-    transaction.commit().await?;
+    register_installed_java(&result).await?;
 
     // Complete the remaining 10 % of the bar
     if let Some(loading_bar) = &loading_bar {
@@ -1889,6 +2271,20 @@ async fn download_java_from_feed_inner(
     }
 
     Ok(result.path.into())
+}
+
+async fn register_installed_java(java: &JavaVersion) -> crate::Result<()> {
+    let state = State::get().await?;
+    let documents = documents::Documents::new(&state);
+    if ensure_java_storage_approved(java).await.is_ok() {
+        java.upsert_as_default(&documents).await?;
+    } else {
+        java.upsert(&documents).await?;
+    }
+    if let Some(discovered) = DiscoveredJava::from_java(java.clone()) {
+        discovered.upsert(&state.derived).await?;
+    }
+    Ok(())
 }
 
 fn system_memory() -> sysinfo::System {
@@ -2118,8 +2514,373 @@ fn count_mods(instance_path: &std::path::Path) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::{Cell, RefCell};
 
     const GIB: u64 = 1024 * 1024 * 1024;
+
+    #[tokio::test]
+    async fn install_java_lookup_without_a_download_returns_missing_immediately()
+     {
+        let installs = JavaInstalls::default();
+        let _unrelated = installs.begin(17);
+        let result = find_java_after_downloads(
+            &installs,
+            21,
+            &tokio_util::sync::CancellationToken::new(),
+            || async { Ok(None) },
+        )
+        .await
+        .unwrap();
+        assert!(result.is_none());
+    }
+
+    #[tokio::test]
+    async fn install_java_lookup_observes_published_runtime_after_completion() {
+        let installs = JavaInstalls::default();
+        let attempt = installs.begin(21);
+        let _other_attempt = installs.begin(21);
+        let published = RefCell::new(None);
+        let cancellation = tokio_util::sync::CancellationToken::new();
+        let mut lookup = Box::pin(find_java_after_downloads(
+            &installs,
+            21,
+            &cancellation,
+            || async { Ok(published.borrow().clone()) },
+        ));
+        assert!(futures::poll!(&mut lookup).is_pending());
+        let expected = java(21, "/managed/java21/bin/java");
+        *published.borrow_mut() = Some(expected.clone());
+        drop(attempt);
+        assert_eq!(lookup.await.unwrap(), Some(expected));
+    }
+
+    #[tokio::test]
+    async fn install_java_lookup_keeps_waiting_until_download_finishes() {
+        let installs = JavaInstalls::default();
+        let attempt = installs.begin(21);
+        let cancellation = tokio_util::sync::CancellationToken::new();
+        let mut lookup = Box::pin(find_java_after_downloads(
+            &installs,
+            21,
+            &cancellation,
+            || async { Ok(None) },
+        ));
+        // No fixed timer turns an active download into a missing runtime.
+        for _ in 0..150 {
+            assert!(futures::poll!(&mut lookup).is_pending());
+            tokio::task::yield_now().await;
+        }
+        drop(attempt);
+        assert!(lookup.await.unwrap().is_none());
+        assert!(installs.pending(21).is_empty());
+    }
+
+    #[tokio::test]
+    async fn install_java_lookup_propagates_cancellation_during_discovery_and_wait()
+     {
+        let installs = JavaInstalls::default();
+        let attempt = installs.begin(21);
+        for blocked_discovery in [false, true] {
+            let cancellation = tokio_util::sync::CancellationToken::new();
+            let mut lookup = Box::pin(find_java_after_downloads(
+                &installs,
+                21,
+                &cancellation,
+                || async {
+                    if blocked_discovery {
+                        std::future::pending::<()>().await;
+                    }
+                    Ok(None)
+                },
+            ));
+            assert!(futures::poll!(&mut lookup).is_pending());
+            cancellation.cancel();
+            assert!(lookup.await.unwrap_err().to_string().contains("canceled"));
+        }
+        let cancellation = tokio_util::sync::CancellationToken::new();
+        cancellation.cancel();
+        drop(attempt);
+        assert!(
+            find_java_after_downloads(&installs, 21, &cancellation, || async {
+                panic!("Canceled lookup must not run discovery")
+            },)
+            .await
+            .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn install_java_lookup_handles_completion_during_initial_discovery() {
+        let installs = JavaInstalls::default();
+        let attempt = RefCell::new(Some(installs.begin(21)));
+        let scans = Cell::new(0);
+        let expected = java(21, "/managed/java21/bin/java");
+        assert_eq!(
+            find_java_after_downloads(
+                &installs,
+                21,
+                &tokio_util::sync::CancellationToken::new(),
+                || async {
+                    scans.set(scans.get() + 1);
+                    if let Some(attempt) = attempt.borrow_mut().take() {
+                        drop(attempt);
+                        Ok(None)
+                    } else {
+                        Ok(Some(expected.clone()))
+                    }
+                },
+            )
+            .await
+            .unwrap(),
+            Some(expected)
+        );
+        assert_eq!(scans.get(), 2);
+    }
+
+    #[tokio::test]
+    async fn install_java_lookup_includes_download_started_during_discovery() {
+        let installs = JavaInstalls::default();
+        let attempt = RefCell::new(None);
+        let scans = Cell::new(0);
+        let cancellation = tokio_util::sync::CancellationToken::new();
+        let mut lookup = Box::pin(find_java_after_downloads(
+            &installs,
+            21,
+            &cancellation,
+            || async {
+                scans.set(scans.get() + 1);
+                if scans.get() == 1 {
+                    *attempt.borrow_mut() = Some(installs.begin(21));
+                }
+                Ok(None)
+            },
+        ));
+        assert!(futures::poll!(&mut lookup).is_pending());
+        drop(attempt.borrow_mut().take());
+        assert!(lookup.await.unwrap().is_none());
+        assert_eq!(scans.get(), 2);
+    }
+
+    #[test]
+    fn external_approval_is_bound_to_runtime_and_volume() {
+        let mut document = documents::java::JavaDocument::default();
+        let storage = JavaStorage {
+            kind: StorageKind::External,
+            volume_id: "volume-a".into(),
+        };
+        assert!(!storage_approved(
+            "E:/jdk/bin/javaw.exe",
+            &storage,
+            &document
+        ));
+        document.external_approvals.push(
+            documents::java::ExternalJavaApproval {
+                path: "E:/jdk/bin/javaw.exe".into(),
+                volume_id: "volume-a".into(),
+            },
+        );
+        assert!(storage_approved(
+            "E:/jdk/bin/javaw.exe",
+            &storage,
+            &document
+        ));
+        assert!(!storage_approved(
+            "E:/other/bin/javaw.exe",
+            &storage,
+            &document
+        ));
+        assert!(!storage_approved(
+            "E:/jdk/bin/javaw.exe",
+            &JavaStorage {
+                kind: StorageKind::External,
+                volume_id: "volume-b".into()
+            },
+            &document
+        ));
+    }
+
+    #[tokio::test]
+    async fn automatic_resolution_rejects_stale_records_and_ranks_local_candidates()
+     {
+        let candidates = vec![
+            java(17, "missing"),
+            java(21, "newer-local"),
+            java(17, "usb"),
+            java(17, "local-b"),
+            java(17, "local-a"),
+        ];
+        for candidates in
+            [candidates.clone(), candidates.into_iter().rev().collect()]
+        {
+            let valid =
+                validated_java_candidates(candidates, 17, |java| async move {
+                    if java.path == "missing" {
+                        return None;
+                    }
+                    let rank = if java.path == "usb" { 2 } else { 1 };
+                    Some((java, rank))
+                })
+                .await;
+            assert_eq!(
+                valid
+                    .iter()
+                    .map(|java| java.path.as_str())
+                    .collect::<Vec<_>>(),
+                ["local-a", "local-b", "usb", "newer-local"]
+            );
+        }
+        let valid = validated_java_candidates(
+            vec![java(17, "missing"), java(21, "available")],
+            17,
+            |candidate| async move {
+                (candidate.path != "missing").then_some((candidate, 1))
+            },
+        )
+        .await;
+        assert_eq!(valid.first().unwrap().path, "available");
+    }
+
+    fn java(parsed_version: u32, path: &str) -> JavaVersion {
+        JavaVersion {
+            parsed_version,
+            version: parsed_version.to_string(),
+            architecture: "x86_64".to_string(),
+            path: path.to_string(),
+            distribution: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn java_cache_miss_waits_for_supplementary_scan() {
+        let scan_state = tokio::sync::Mutex::new(None);
+        let cached = [java(8, "/java8"), java(21, "/java21")];
+        let started = tokio::sync::Notify::new();
+        let finish = tokio::sync::Notify::new();
+        let expected = java(17, "/custom/java17/bin/java");
+        let mut lookup = Box::pin(find_java_after_cache_miss(
+            17,
+            &scan_state,
+            || async {
+                Ok(cached.iter().find(|j| j.parsed_version == 17).cloned())
+            },
+            || async {
+                started.notify_one();
+                finish.notified().await;
+                let mut found: Vec<_> = (0..243)
+                    .map(|index| java(21, &format!("/runtimes/{index}/java")))
+                    .collect();
+                found.push(expected.clone());
+                Ok(found)
+            },
+        ));
+
+        tokio::select! {
+            _ = started.notified() => {},
+            result = &mut lookup => panic!("Lookup returned before scanning: {result:?}"),
+        }
+        finish.notify_one();
+        assert_eq!(lookup.await.unwrap(), Some(expected));
+        assert!(scan_state.lock().await.is_some());
+    }
+
+    #[tokio::test]
+    async fn concurrent_java_cache_misses_share_scan_results() {
+        let scan_state = tokio::sync::Mutex::new(None);
+        let cached = RefCell::new(vec![java(21, "/java21")]);
+        let scans = Cell::new(0);
+        let expected = java(17, "/custom/java17/bin/java");
+        let lookup = || {
+            find_java_after_cache_miss(
+                17,
+                &scan_state,
+                || async {
+                    Ok(cached
+                        .borrow()
+                        .iter()
+                        .find(|j| j.parsed_version == 17)
+                        .cloned())
+                },
+                || async {
+                    scans.set(scans.get() + 1);
+                    tokio::task::yield_now().await;
+                    cached.borrow_mut().push(expected.clone());
+                    Ok(cached.borrow().clone())
+                },
+            )
+        };
+
+        let (first, second) = tokio::join!(lookup(), lookup());
+        assert_eq!(first.unwrap(), Some(expected.clone()));
+        assert_eq!(second.unwrap(), Some(expected));
+        assert_eq!(scans.get(), 1);
+    }
+
+    #[tokio::test]
+    async fn absent_java_reuses_only_a_recent_full_scan() {
+        let scan_state = tokio::sync::Mutex::new(None);
+        let scans = Cell::new(0);
+        let lookup = |major| {
+            find_java_after_cache_miss(
+                major,
+                &scan_state,
+                || async { Ok(None) },
+                || async {
+                    scans.set(scans.get() + 1);
+                    tokio::task::yield_now().await;
+                    Ok(vec![java(21, "/java21")])
+                },
+            )
+        };
+
+        let (seventeen, eight) = tokio::join!(lookup(17), lookup(8));
+        assert_eq!(seventeen.unwrap(), None);
+        assert_eq!(eight.unwrap(), None);
+        assert_eq!(scans.get(), 1);
+
+        *scan_state.lock().await = Some(Instant::now() - JAVA_RESCAN_DEBOUNCE);
+        assert_eq!(lookup(17).await.unwrap(), None);
+        assert_eq!(scans.get(), 2);
+    }
+
+    #[tokio::test]
+    async fn failed_java_scan_is_an_error_and_can_be_retried() {
+        let scan_state = tokio::sync::Mutex::new(None);
+        let result = find_java_after_cache_miss(
+            17,
+            &scan_state,
+            || async { Ok(None) },
+            || async {
+                Err(crate::ErrorKind::OtherError("scan failed".into()).into())
+            },
+        )
+        .await;
+        assert!(result.is_err());
+        assert!(scan_state.lock().await.is_none());
+
+        let expected = java(17, "/custom/java17/bin/java");
+        let result = find_java_after_cache_miss(
+            17,
+            &scan_state,
+            || async { Ok(None) },
+            || async { Ok(vec![expected.clone()]) },
+        )
+        .await;
+        assert_eq!(result.unwrap(), Some(expected));
+    }
+
+    #[tokio::test]
+    async fn java_found_while_waiting_avoids_another_scan() {
+        let scan_state = tokio::sync::Mutex::new(None);
+        let expected = java(17, "/custom/java17/bin/java");
+        let result = find_java_after_cache_miss(
+            17,
+            &scan_state,
+            || async { Ok(Some(expected.clone())) },
+            || async { panic!("A cached match must not trigger a scan") },
+        )
+        .await;
+        assert_eq!(result.unwrap(), Some(expected));
+    }
 
     #[test]
     fn closest_compatible_prefers_exact_then_newest_small_enough() {

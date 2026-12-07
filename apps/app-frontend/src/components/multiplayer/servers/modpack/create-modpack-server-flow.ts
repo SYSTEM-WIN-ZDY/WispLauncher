@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import type { Labrinth } from '@modrinth/api-client'
 import { RefreshCwIcon } from '@modrinth/assets'
 import { requiredJavaMajorVersion, type ServerTypeId, setEulaAccepted } from '@modrinth/server'
@@ -132,7 +135,6 @@ export function createModpackServerFlowContext(
     const eulaText = ref('')
     const createdServer = ref<ServerManifestData | null>(null)
     const showEulaModal = ref(false)
-    const saveServerProperties = ref<(() => Promise<boolean>) | null>(null)
     let installSession = 0
 
     const modpackTitle = ref('')
@@ -444,7 +446,6 @@ export function createModpackServerFlowContext(
         eulaText.value = ''
         createdServer.value = null
         showEulaModal.value = false
-        saveServerProperties.value = null
         selectedJava.value = { path: '', version: '' }
         memoryMb.value = 2048
         void loadMaxMemory()
@@ -529,7 +530,6 @@ export function createModpackServerFlowContext(
         eulaText,
         createdServer,
         showEulaModal,
-        saveServerProperties,
         needsLoaderVersion,
         typeSupported,
         canContinueFromType,

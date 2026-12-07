@@ -1,6 +1,8 @@
-import { invoke } from '@tauri-apps/api/core'
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
 
 import { check_mojang_services, check_reachable } from '@/helpers/auth.js'
+import { invoke } from '@/helpers/invoke'
 import { get, getProxyConfig } from '@/helpers/settings'
 
 import type { MojangAuthConfiguration, MojangAuthSource, MojangServiceStatus } from './monitor'

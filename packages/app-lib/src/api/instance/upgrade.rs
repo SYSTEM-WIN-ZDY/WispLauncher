@@ -1,12 +1,16 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 
 use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
 
-use crate::state::instances::adapters::sqlite::content_rows;
 use crate::state::{
     ContentSourceKind, InstanceLink, InstanceUpgradeAction,
     InstanceUpgradeFixedConstraint, InstanceUpgradePlan,
+    InstanceUpgradePlanningPhase, InstanceUpgradePlanningProgress,
     InstanceUpgradeResolution, InstanceUpgradeResolutionBatchResult,
     InstanceUpgradeResolutionResult, InstanceUpgradeSolutionChoice,
     InstanceUpgradeSolutionKind, State,
@@ -16,6 +20,8 @@ use crate::install::{
     InstallJobSnapshot, InstanceUpgradeExecution, InstanceUpgradeWatchBaseline,
     SharedUpgradeMode,
 };
+
+use crate::state::instances::adapters::sqlite::content_sets;
 
 struct StoredUpgradePlanState {
     plan: InstanceUpgradePlan,
@@ -51,11 +57,21 @@ fn start_plan_cleanup() {
     }
 }
 
-#[tracing::instrument]
+/// Creates an upgrade plan. `progress` follows the work while it runs and
+/// `cancel` stops it at the next checkpoint; a canceled plan is never stored.
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn plan_instance_upgrade(
     instance_id: &str,
     target_environment: crate::state::InstanceUpgradeEnvironment,
+    cancel: CancellationToken,
+    progress: Option<
+        Arc<dyn Fn(InstanceUpgradePlanningProgress) + Send + Sync>,
+    >,
 ) -> crate::Result<InstanceUpgradePlan> {
+    let observer =
+        crate::state::instances::commands::UpgradePlanningObserver::new(
+            cancel, progress,
+        );
     let state = State::get().await?;
     let creation_watch =
         state.file_watcher.content_watch_snapshot(instance_id).await;
@@ -63,8 +79,10 @@ pub async fn plan_instance_upgrade(
         instance_id,
         target_environment,
         &state,
+        &observer,
     )
     .await?;
+    observer.phase(InstanceUpgradePlanningPhase::Validating, 0, 0);
     let mut validation =
         crate::state::instances::commands::UpgradePlanRuntimeValidation::new(
             source,
@@ -73,7 +91,10 @@ pub async fn plan_instance_upgrade(
             &state,
         )
         .await;
-    validation.validate(&plan, &state).await?;
+    validation
+        .validate_observed(&plan, &state, &observer)
+        .await?;
+    observer.check()?;
     start_plan_cleanup();
     INSTANCE_UPGRADE_PLANS.insert(
         plan.id.clone(),
@@ -86,7 +107,7 @@ pub async fn plan_instance_upgrade(
     Ok(plan)
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn get_instance_upgrade_plan(
     plan_id: &str,
 ) -> crate::Result<InstanceUpgradePlan> {
@@ -101,7 +122,7 @@ pub async fn get_instance_upgrade_plan(
     Ok(stored.plan.clone())
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn update_instance_upgrade_resolution(
     plan_id: &str,
     resolution: InstanceUpgradeResolution,
@@ -144,7 +165,7 @@ pub async fn update_instance_upgrade_resolution(
     Ok(plan)
 }
 
-#[tracing::instrument(skip(resolutions))]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn update_instance_upgrade_resolutions(
     plan_id: &str,
     resolutions: Vec<InstanceUpgradeResolution>,
@@ -230,7 +251,7 @@ pub async fn update_instance_upgrade_resolutions(
     })
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn reset_instance_upgrade_resolution(
     plan_id: &str,
     content_id: &str,
@@ -340,7 +361,7 @@ fn automatic_resolution(
     }
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn select_instance_upgrade_solution(
     plan_id: &str,
     choice: InstanceUpgradeSolutionChoice,
@@ -378,7 +399,7 @@ pub async fn select_instance_upgrade_solution(
     Ok(plan)
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn resolve_custom_instance_upgrade_solution(
     plan_id: &str,
     fixed_constraints: Vec<InstanceUpgradeFixedConstraint>,
@@ -402,7 +423,7 @@ pub async fn resolve_custom_instance_upgrade_solution(
     Ok(plan)
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn execute_instance_upgrade(
     plan_id: &str,
     create_full_backup: bool,
@@ -420,7 +441,7 @@ pub async fn execute_instance_upgrade(
     }
     let _execution_guard =
         state.lock_instance_content(&stored.plan.instance_id).await;
-    let current_revision = content_rows::get_applied_content_set(
+    let current_revision = content_sets::get_applied_content_set(
         &stored.plan.instance_id,
         &state.pool,
     )
@@ -667,7 +688,7 @@ async fn ensure_current_revision(
     stored: &mut StoredUpgradePlanState,
     state: &State,
 ) -> crate::Result<crate::state::instances::commands::ReadOnlyUpgradeSource> {
-    let current_revision = content_rows::get_applied_content_set(
+    let current_revision = content_sets::get_applied_content_set(
         &stored.plan.instance_id,
         &state.pool,
     )
@@ -743,12 +764,12 @@ fn validate_fixed_constraints(
         });
         if !root_exists {
             return Err(crate::ErrorKind::InputError(format!(
-				"Custom upgrade constraint does not match root content {} at {}:{}",
-				constraint.content_id,
-				constraint.provider.as_str(),
-				constraint.project_id
-			))
-			.into());
+                "Custom upgrade constraint does not match root content {} at {}:{}",
+                constraint.content_id,
+                constraint.provider.as_str(),
+                constraint.project_id
+            ))
+            .into());
         }
     }
     Ok(())
@@ -757,6 +778,8 @@ fn validate_fixed_constraints(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::state::instances::adapters::sqlite::content_sets;
 
     #[test]
     fn custom_fixed_constraint_preserves_content_id_through_serde() {

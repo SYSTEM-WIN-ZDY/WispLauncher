@@ -1,11 +1,18 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 //! Launcher storage snapshots and reference-aware metadata cleanup.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
+use std::time::{Duration, Instant};
+use std::{fs::Metadata, io};
 
 use async_recursion::async_recursion;
 use chrono::{DateTime, Utc};
+use futures::FutureExt;
 use serde::{Deserialize, Serialize};
 use tokio::fs;
 
@@ -13,6 +20,8 @@ use crate::state::DirectoryInfo;
 
 pub const STORAGE_CACHE_VERSION: u32 = 5;
 const STORAGE_CACHE_FILE: &str = "launcher-storage.cbor";
+const SCAN_PROGRESS_INTERVAL: Duration = Duration::from_millis(150);
+const SCAN_METADATA_BATCH: usize = 16;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -158,7 +167,46 @@ pub enum StorageScanEvent {
         completed: usize,
         total: usize,
         category: StorageNodeType,
+        visited: usize,
     },
+}
+
+struct ScanProgress<'a> {
+    emit: &'a (dyn Fn(StorageScanEvent) + Send + Sync),
+    completed: usize,
+    total: usize,
+    category: StorageNodeType,
+    visited: usize,
+    last_update: Option<Instant>,
+}
+
+impl ScanProgress<'_> {
+    fn emit(&self) {
+        (self.emit)(StorageScanEvent::Progress {
+            completed: self.completed,
+            total: self.total,
+            category: self.category.clone(),
+            visited: self.visited,
+        });
+    }
+
+    fn start_section(&mut self, completed: usize, category: StorageNodeType) {
+        self.completed = completed;
+        self.category = category;
+        self.last_update = None;
+        self.emit();
+    }
+
+    fn visit(&mut self) {
+        self.visited += 1;
+        let now = Instant::now();
+        if self.last_update.is_none_or(|last| {
+            now.duration_since(last) >= SCAN_PROGRESS_INTERVAL
+        }) {
+            self.last_update = Some(now);
+            self.emit();
+        }
+    }
 }
 
 mod cache;
@@ -167,8 +215,34 @@ mod meta;
 mod tests;
 pub(crate) mod usage;
 
+pub use crate::state::store::recovery_documents::RecoveryHistoryReport;
 pub use cache::{CacheCleanupResult, clear_cache};
-pub use meta::{MetaAnalysis, MetaCleanupResult, analyze_meta, clean_meta};
+
+pub async fn review_recovery_history(
+    approved: &[String],
+) -> crate::Result<RecoveryHistoryReport> {
+    let state = crate::State::get().await?;
+    if !approved.is_empty() {
+        crate::state::store::recovery_mode::ensure_writable(&state.pool)?;
+    }
+    if crate::state::store::recovery_mode::root(&state.pool).is_none() {
+        crate::state::store::recovery_documents::rebind_copied_history(
+            &state.pool,
+            &state.directories.settings_dir,
+            &state.directories.config_dir,
+        )
+        .await?;
+    }
+    crate::state::store::recovery_documents::review_unavailable_history(
+        &state.pool,
+        approved,
+    )
+    .await
+}
+pub use meta::{
+    MetaAnalysis, MetaCleanupResult, analyze_meta,
+    analyze_meta_until_cancelled, clean_meta,
+};
 
 static SCAN_LOCK: LazyLock<tokio::sync::Mutex<()>> =
     LazyLock::new(|| tokio::sync::Mutex::new(()));
@@ -191,6 +265,23 @@ fn snapshot_is_fresh(tree: &StorageTree) -> bool {
         .signed_duration_since(tree.scanned_at)
         .num_seconds();
     (0..300).contains(&age)
+}
+
+#[derive(Clone, Copy)]
+enum ScanMode {
+    Force,
+    ReuseFresh,
+    ReuseExisting,
+}
+
+impl ScanMode {
+    fn reuse(self, tree: &StorageTree) -> bool {
+        match self {
+            Self::Force => false,
+            Self::ReuseFresh => snapshot_is_fresh(tree),
+            Self::ReuseExisting => true,
+        }
+    }
 }
 
 fn dirs() -> crate::Result<DirectoryInfo> {
@@ -259,21 +350,26 @@ fn minimal_roots(paths: Vec<PathBuf>) -> Vec<PathBuf> {
     roots
 }
 
-/// Traverses each owned subtree once. Links are measured as references and never
-/// contribute to the owned byte count, including when the scan starts at a link.
+#[derive(Default)]
+struct ScanTraversal {
+    excluded: HashSet<PathBuf>,
+    active_links: HashSet<PathBuf>,
+    measured_links: HashMap<PathBuf, u64>,
+    links_seen: usize,
+}
+
+/// Links are measured as references and never contribute to owned bytes.
 #[async_recursion]
 async fn scan_entry(
     path: &Path,
+    metadata: io::Result<Metadata>,
     depth: usize,
-    excluded: &HashSet<PathBuf>,
     reference: bool,
-    visited: &mut HashSet<PathBuf>,
+    traversal: &mut ScanTraversal,
     warnings: &mut Vec<String>,
+    progress: &mut ScanProgress<'_>,
 ) -> Option<StorageNode> {
-    if excluded.contains(&ownership_key(path)) {
-        return None;
-    }
-    let metadata = match fs::symlink_metadata(path).await {
+    let metadata = match metadata {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return None;
@@ -283,11 +379,13 @@ async fn scan_entry(
             return None;
         }
     };
+    progress.visit();
     let mut node = folder(path, StorageNodeType::Folder);
     node.name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned());
     if crate::util::io::is_symlink_or_reparse(&metadata) {
+        traversal.links_seen += 1;
         let target = match fs::canonicalize(path).await {
             Ok(target) => target,
             Err(error) => {
@@ -295,15 +393,42 @@ async fn scan_entry(
                 return Some(node);
             }
         };
-        if !visited.insert(ownership_key(&target)) {
+        let key = ownership_key(&target);
+        if traversal.excluded.contains(&key)
+            || traversal.active_links.contains(&key)
+        {
             return Some(node);
         }
-        if let Some(target_node) =
-            scan_entry(&target, 0, excluded, true, visited, warnings).await
+        if let Some(&size) = traversal.measured_links.get(&key) {
+            node.size.symlink = size;
+            return Some(node);
+        }
+        traversal.active_links.insert(key.clone());
+        let links_before = traversal.links_seen;
+        let warnings_before = warnings.len();
+        if let Some(target_node) = scan_entry(
+            &target,
+            fs::symlink_metadata(&target).await,
+            0,
+            true,
+            traversal,
+            warnings,
+            progress,
+        )
+        .await
         {
             node.size.symlink = target_node.size.total();
+            // A nested link can reach an active ancestor. Reuse only sizes
+            // whose measurement is independent of the active link chain.
+            if traversal.links_seen == links_before
+                && warnings.len() == warnings_before
+            {
+                traversal
+                    .measured_links
+                    .insert(key.clone(), node.size.symlink);
+            }
         }
-        visited.remove(&ownership_key(&target));
+        traversal.active_links.remove(&key);
         return Some(node);
     }
     if metadata.is_file() {
@@ -328,31 +453,51 @@ async fn scan_entry(
     };
     let mut children = Vec::new();
     let mut count = 0;
+    let mut batch = Vec::with_capacity(SCAN_METADATA_BATCH);
     loop {
-        match entries.next_entry().await {
-            Ok(Some(entry)) => {
-                if let Some(child) = scan_entry(
-                    &entry.path(),
-                    depth.saturating_sub(1),
-                    excluded,
-                    reference,
-                    visited,
-                    warnings,
-                )
-                .await
-                {
-                    node.size += child.size;
-                    count += child.count.unwrap_or(0);
-                    if depth > 0 && child.size.total() > 0 {
-                        children.push(child);
+        let mut end = None;
+        for _ in 0..SCAN_METADATA_BATCH {
+            match entries.next_entry().await {
+                Ok(Some(entry)) => {
+                    let path = entry.path();
+                    if !traversal.excluded.contains(&ownership_key(&path)) {
+                        batch.push((path, entry));
                     }
                 }
+                result => {
+                    end = Some(result);
+                    break;
+                }
             }
-            Ok(None) => break,
-            Err(error) => {
+        }
+        let measured = futures::future::join_all(batch.drain(..).map(
+            |(path, entry)| async move { (path, entry.metadata().await) },
+        ))
+        .await;
+        for (path, metadata) in measured {
+            if let Some(child) = scan_entry(
+                &path,
+                metadata,
+                depth.saturating_sub(1),
+                reference,
+                traversal,
+                warnings,
+                progress,
+            )
+            .await
+            {
+                node.size += child.size;
+                count += child.count.unwrap_or(0);
+                if depth > 0 && child.size.total() > 0 {
+                    children.push(child);
+                }
+            }
+        }
+        if let Some(end) = end {
+            if let Err(error) = end {
                 warnings.push(format!("{}: {error}", path.display()));
-                break;
             }
+            break;
         }
     }
     node.count = Some(count);
@@ -367,10 +512,25 @@ async fn scan(
     depth: usize,
     excluded: &HashSet<PathBuf>,
     warnings: &mut Vec<String>,
+    progress: &mut ScanProgress<'_>,
 ) -> Option<StorageNode> {
-    let excluded = excluded.iter().map(|path| ownership_key(path)).collect();
-    scan_entry(path, depth, &excluded, false, &mut HashSet::new(), warnings)
-        .await
+    let mut traversal = ScanTraversal {
+        excluded: excluded.iter().map(|path| ownership_key(path)).collect(),
+        ..ScanTraversal::default()
+    };
+    if traversal.excluded.contains(&ownership_key(path)) {
+        return None;
+    }
+    scan_entry(
+        path,
+        fs::symlink_metadata(path).await,
+        depth,
+        false,
+        &mut traversal,
+        warnings,
+        progress,
+    )
+    .await
 }
 
 fn classify_children(node: &mut StorageNode, category: &StorageNodeType) {
@@ -485,9 +645,65 @@ pub async fn scan_storage_with_progress(
     progress: &(dyn Fn(StorageScanEvent) + Send + Sync),
 ) -> crate::Result<StorageTree> {
     let _scan = SCAN_LOCK.lock().await;
+    let mode = if force {
+        ScanMode::Force
+    } else {
+        ScanMode::ReuseFresh
+    };
+    Ok(prepare_storage_scan(mode, progress).await?.publish().await)
+}
+
+pub async fn scan_storage_until_cancelled(
+    force: bool,
+    progress: &(dyn Fn(StorageScanEvent) + Send + Sync),
+    cancelled: impl Future<Output = ()>,
+) -> crate::Result<Option<StorageTree>> {
+    let mode = if force {
+        ScanMode::Force
+    } else {
+        ScanMode::ReuseExisting
+    };
+    scan_until_cancelled(prepare_storage_scan(mode, progress), cancelled).await
+}
+
+async fn scan_until_cancelled(
+    prepare: impl Future<Output = crate::Result<PreparedStorageScan>>,
+    cancelled: impl Future<Output = ()>,
+) -> crate::Result<Option<StorageTree>> {
+    tokio::pin!(cancelled);
+    let _scan = tokio::select! {
+        biased;
+        _ = &mut cancelled => return Ok(None),
+        scan = SCAN_LOCK.lock() => scan,
+    };
+    let prepared = tokio::select! {
+        biased;
+        _ = &mut cancelled => return Ok(None),
+        scan = prepare => scan?,
+    };
+    if cancelled.as_mut().now_or_never().is_some() {
+        return Ok(None);
+    }
+    // Publish only a complete scan. Do not abandon the temporary cache file
+    // after starting an atomic replacement.
+    Ok(Some(prepared.publish().await))
+}
+
+enum PreparedStorageScan {
+    Cached(StorageTree),
+    Measured {
+        cache_path: PathBuf,
+        snapshot: StorageCacheFile,
+    },
+}
+
+async fn prepare_storage_scan(
+    mode: ScanMode,
+    progress: &(dyn Fn(StorageScanEvent) + Send + Sync),
+) -> crate::Result<PreparedStorageScan> {
     let directories = dirs()?;
     let settings =
-        crate::state::Settings::get(&crate::State::get().await?.pool).await?;
+        crate::state::Settings::get(&crate::State::get().await?.data).await?;
     let backup = settings
         .backup_repository_path
         .filter(|path| !path.trim().is_empty())
@@ -500,13 +716,13 @@ pub async fn scan_storage_with_progress(
         identity(&backup).display()
     );
     let cache_path = directories.caches_dir().join(STORAGE_CACHE_FILE);
-    if !force
+    if !matches!(mode, ScanMode::Force)
         && let Ok(bytes) = fs::read(&cache_path).await
         && let Some(tree) = decode_snapshot(&bytes, &roots)
     {
         progress(StorageScanEvent::Cached { tree: tree.clone() });
-        if snapshot_is_fresh(&tree) {
-            return Ok(tree);
+        if mode.reuse(&tree) {
+            return Ok(PreparedStorageScan::Cached(tree));
         }
     }
     let tree = scan_with_directories_progress(
@@ -516,28 +732,48 @@ pub async fn scan_storage_with_progress(
         progress,
     )
     .await?;
-    let cache = StorageCacheFile {
-        version: STORAGE_CACHE_VERSION,
-        roots,
-        tree: tree.clone(),
-    };
-    if let Ok(bytes) = serde_cbor::to_vec(&cache)
-        && let Err(error) = async {
-            fs::create_dir_all(directories.caches_dir()).await?;
-            let temp = cache_path
-                .with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-            fs::write(&temp, bytes).await?;
-            let result = fs::rename(&temp, &cache_path).await;
-            if result.is_err() {
-                let _ = fs::remove_file(&temp).await;
+    Ok(PreparedStorageScan::Measured {
+        cache_path,
+        snapshot: StorageCacheFile {
+            version: STORAGE_CACHE_VERSION,
+            roots,
+            tree,
+        },
+    })
+}
+
+impl PreparedStorageScan {
+    async fn publish(self) -> StorageTree {
+        let (cache_path, snapshot) = match self {
+            Self::Cached(tree) => return tree,
+            Self::Measured {
+                cache_path,
+                snapshot,
+            } => (cache_path, snapshot),
+        };
+        if let Ok(bytes) = serde_cbor::to_vec(&snapshot)
+            && let Err(error) = async {
+                if let Some(parent) = cache_path.parent() {
+                    fs::create_dir_all(parent).await?;
+                }
+                let temp = cache_path
+                    .with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+                let result = async {
+                    fs::write(&temp, bytes).await?;
+                    fs::rename(&temp, &cache_path).await
+                }
+                .await;
+                if result.is_err() {
+                    let _ = fs::remove_file(&temp).await;
+                }
+                result
             }
-            result
+            .await
+        {
+            tracing::warn!(%error, "Storage snapshot could not be cached");
         }
-        .await
-    {
-        tracing::warn!(%error, "Storage snapshot could not be cached");
+        snapshot.tree
     }
-    Ok(tree)
 }
 
 #[cfg(test)]
@@ -589,6 +825,12 @@ async fn scan_with_directories_progress(
             StorageNodeType::LauncherLogs,
             0,
         ),
+        (directories.databases_dir(), StorageNodeType::Database, 1),
+        (
+            directories.settings_dir.join("Backups/databases"),
+            StorageNodeType::DbBackup,
+            2,
+        ),
         (
             directories.settings_dir.join("release"),
             StorageNodeType::Database,
@@ -614,6 +856,8 @@ async fn scan_with_directories_progress(
             ("icons", StorageNodeType::Icons, 0),
             ("instance-shortcut-icons", StorageNodeType::Icons, 0),
             ("backgrounds", StorageNodeType::LauncherData, 1),
+            ("themes", StorageNodeType::LauncherData, 1),
+            ("theme-pack-data", StorageNodeType::LauncherData, 1),
             ("app-window-state.json", StorageNodeType::LauncherData, 0),
             ("instance_groups.json", StorageNodeType::LauncherData, 0),
             (
@@ -645,12 +889,16 @@ async fn scan_with_directories_progress(
     let mut categories: Vec<StorageNode> = Vec::new();
     let mut claimed = HashSet::new();
     let total_sections = targets.len() + 2;
+    let mut progress = ScanProgress {
+        emit: progress,
+        completed: 0,
+        total: total_sections,
+        category: StorageNodeType::Instances,
+        visited: 0,
+        last_update: None,
+    };
     for (index, (path, kind, depth)) in targets.iter().enumerate() {
-        progress(StorageScanEvent::Progress {
-            completed: index,
-            total: total_sections,
-            category: kind.clone(),
-        });
+        progress.start_section(index, kind.clone());
         if !claimed.insert(ownership_key(path)) {
             continue;
         }
@@ -663,7 +911,7 @@ async fn scan_with_directories_progress(
             .map(|(other, _, _)| other.clone())
             .collect();
         if let Some(mut node) =
-            scan(path, *depth, &excluded, &mut warnings).await
+            scan(path, *depth, &excluded, &mut warnings, &mut progress).await
         {
             node.node_type = kind.clone();
             if !matches!(
@@ -728,17 +976,14 @@ async fn scan_with_directories_progress(
     }
 
     let mut remainder = Vec::new();
-    progress(StorageScanEvent::Progress {
-        completed: targets.len(),
-        total: total_sections,
-        category: StorageNodeType::Other,
-    });
+    progress.start_section(targets.len(), StorageNodeType::Other);
     for root in minimal_roots(vec![
         directories.settings_dir.clone(),
         directories.config_dir.clone(),
         backup.to_path_buf(),
     ]) {
-        if let Some(node) = scan(&root, 2, &claimed, &mut warnings).await
+        if let Some(node) =
+            scan(&root, 2, &claimed, &mut warnings, &mut progress).await
             && node.size.total() > 0
         {
             remainder.extend(node.children.unwrap_or_default());
@@ -757,11 +1002,7 @@ async fn scan_with_directories_progress(
         Some(node)
     };
     let mut external = Vec::new();
-    progress(StorageScanEvent::Progress {
-        completed: targets.len() + 1,
-        total: total_sections,
-        category: StorageNodeType::Instance,
-    });
+    progress.start_section(targets.len() + 1, StorageNodeType::Instance);
     let owned = minimal_roots(vec![
         directories.settings_dir.clone(),
         directories.config_dir.clone(),
@@ -777,7 +1018,7 @@ async fn scan_with_directories_progress(
     }
     for path in minimal_roots(external_roots) {
         if let Some(mut node) =
-            scan(&path, 2, &HashSet::new(), &mut warnings).await
+            scan(&path, 2, &HashSet::new(), &mut warnings, &mut progress).await
         {
             let matching: Vec<_> = instances.iter().filter(|instance| {
                 crate::launcher::instance_runtime::InstanceRuntimeAdapter::for_instance(&instance.instance, directories).is_ok_and(|runtime| identity(&runtime.game_dir()).starts_with(&path))
@@ -804,11 +1045,7 @@ async fn scan_with_directories_progress(
         total += other.size;
     }
     warnings.truncate(100);
-    progress(StorageScanEvent::Progress {
-        completed: total_sections,
-        total: total_sections,
-        category: StorageNodeType::Other,
-    });
+    progress.start_section(total_sections, StorageNodeType::Other);
     Ok(StorageTree {
         version: STORAGE_CACHE_VERSION,
         scanned_at: Utc::now(),

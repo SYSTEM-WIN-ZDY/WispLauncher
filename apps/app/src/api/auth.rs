@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 use crate::api::Result;
 use crate::api::oauth_utils;
 use chrono::{Duration, Utc};
@@ -40,6 +44,7 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
 }
 
 /// Checks if the authentication servers are reachable.
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn check_reachable() -> Result<()> {
     minecraft_auth::check_reachable().await?;
@@ -47,6 +52,7 @@ pub async fn check_reachable() -> Result<()> {
 }
 
 /// Checks all Mojang services that the Fallen proxy mirrors.
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn check_mojang_services(
     use_mirror: Option<bool>,
@@ -57,6 +63,7 @@ pub async fn check_mojang_services(
     )
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn network_scope() -> Result<String> {
     Ok(State::get().await?.network_scope())
@@ -64,6 +71,7 @@ pub async fn network_scope() -> Result<String> {
 
 /// Stores whether the launcher should route Mojang service requests through
 /// the Fallen proxy.
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn set_mojang_auth_use_mirror(
     use_mirror: bool,
@@ -77,6 +85,7 @@ pub async fn set_mojang_auth_use_mirror(
 
 /// Whether the launcher currently routes Mojang service requests through the
 /// Fallen proxy.
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub fn mojang_auth_use_mirror() -> bool {
     minecraft_auth::mojang_auth_use_mirror()
@@ -102,6 +111,7 @@ async fn notify_anti_piracy_status<R: Runtime>(app: &tauri::AppHandle<R>) {
     }
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn login<R: Runtime>(
     app: tauri::AppHandle<R>,
@@ -128,10 +138,10 @@ pub async fn login<R: Runtime>(
         (() => {{
             const labels = {trouble_links};
             const addHelpBar = () => {{
-                if (document.getElementById('wisp-minecraft-login-help')) return;
+                if (document.getElementById('axolotl-minecraft-login-help')) return;
 
                 const bar = document.createElement('div');
-                bar.id = 'wisp-minecraft-login-help';
+                bar.id = 'axolotl-minecraft-login-help';
                 bar.style.cssText = 'box-sizing:border-box;position:sticky;top:0;z-index:2147483647;display:flex;align-items:center;gap:8px;width:100%;min-height:36px;padding:8px 16px;background:#fff;color:#1f1f1f;border-bottom:1px solid #d1d1d1;font:13px/20px system-ui,sans-serif;';
                 const trouble = document.createElement('span');
                 trouble.textContent = labels.trouble;
@@ -173,7 +183,7 @@ pub async fn login<R: Runtime>(
             },
         )?),
     )
-    .title("Sign into WispLauncher")
+    .title("Sign into Axolotl Launcher")
     .always_on_top(true)
     .center()
     .initialization_script(help_bar_script)
@@ -250,6 +260,7 @@ pub async fn login<R: Runtime>(
     Ok(None)
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn browser_login<R: Runtime>(
     app: tauri::AppHandle<R>,
@@ -312,12 +323,14 @@ pub async fn browser_login<R: Runtime>(
     Ok(Some(credentials))
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn begin_device_login()
 -> Result<minecraft_auth::MinecraftDeviceLoginFlow> {
     Ok(minecraft_auth::begin_device_login().await?)
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn poll_device_login<R: Runtime>(
     app: tauri::AppHandle<R>,
@@ -333,6 +346,7 @@ pub async fn poll_device_login<R: Runtime>(
     Ok(result)
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn begin_yggdrasil_login(
     api_root: String,
@@ -345,6 +359,7 @@ pub async fn begin_yggdrasil_login(
     )
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn finish_yggdrasil_login(
     flow_id: uuid::Uuid,
@@ -361,11 +376,13 @@ pub struct SavedYggdrasilLogin {
     pub login: String,
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub fn list_yggdrasil_saved_logins() -> Result<Vec<SavedYggdrasilLogin>> {
     read_yggdrasil_saved_logins()
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub fn get_yggdrasil_password(
     api_root: String,
@@ -379,6 +396,7 @@ pub fn get_yggdrasil_password(
     }
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub fn set_yggdrasil_password(
     api_root: String,
@@ -398,6 +416,7 @@ pub fn set_yggdrasil_password(
     write_yggdrasil_saved_logins(&saved_logins)
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub fn delete_yggdrasil_password(
     api_root: String,
@@ -551,6 +570,7 @@ fn parse_custom_uuid(uuid: Option<String>) -> Result<Option<uuid::Uuid>> {
     })?))
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn add_offline_user(
     username: String,
@@ -562,22 +582,26 @@ pub async fn add_offline_user(
     )
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn remove_user(user: String) -> Result<()> {
     Ok(minecraft_auth::remove_user(&user).await?)
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn get_default_user(offline_mode: bool) -> Result<Option<String>> {
     Ok(minecraft_auth::get_default_user(offline_mode).await?)
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn set_default_user(user: String) -> Result<()> {
     Ok(minecraft_auth::set_default_user(&user).await?)
 }
 
 /// Get a copy of the list of all user credentials
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn get_users(
     offline_mode: bool,
@@ -590,11 +614,13 @@ pub async fn get_users(
     .await?)
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn get_anti_piracy_status() -> theseus::anti_piracy::Status {
     theseus::anti_piracy::status().await
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 pub async fn clear_official_login_marker<R: Runtime>(
     app: tauri::AppHandle<R>,

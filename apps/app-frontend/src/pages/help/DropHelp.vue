@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <template>
     <div class="flex flex-col gap-3 p-6">
         <h1 class="text-lg font-bold text-[var(--color-text-primary)]">
@@ -37,7 +40,7 @@ const { formatMessage } = useVIntl()
 const messages = defineMessages({
     title: {
         id: 'drop.help.title',
-        defaultMessage: 'What can I drop into Wisp?',
+        defaultMessage: 'What can I drop into Axolotl?',
     },
     instancesTitle: {
         id: 'drop.help.instances-title',

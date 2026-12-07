@@ -1,5 +1,8 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 // 由 S4 集成
-import { invoke } from '@tauri-apps/api/core'
+import { invoke } from '@/helpers/invoke'
 
 import { createDatapackBlob, type PackFile } from './datapack.ts'
 
@@ -17,7 +20,7 @@ export async function exportDatapackToWorld(
     instanceId: string,
     worldPath: string,
     files: PackFile[],
-    fileName = 'wisp-recipes.zip',
+    fileName = 'axolotl-recipes.zip',
 ): Promise<string> {
     const blob = createDatapackBlob(files)
     const bytes = new Uint8Array(await blob.arrayBuffer())

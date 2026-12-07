@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup lang="ts">
 import { CheckIcon, EditIcon, SearchIcon } from '@modrinth/assets'
 import { Button, defineMessages, NewModal, StyledInput, useVIntl } from '@modrinth/ui'
@@ -156,6 +159,9 @@ defineExpose({ show })
                 <button
                     v-for="block in visibleBlocks"
                     :key="schematicBlockStateKey(block)"
+                    v-tooltip="
+                        `${displayName(block.name)}\n${block.name}${stateProperties(block) ? ` [${stateProperties(block)}]` : ''}`
+                    "
                     type="button"
                     class="block-picker-option"
                     :class="{
@@ -163,7 +169,6 @@ defineExpose({ show })
                             selectedStateKey === schematicBlockStateKey(block),
                     }"
                     :aria-selected="selectedStateKey === schematicBlockStateKey(block)"
-                    :title="`${displayName(block.name)}\n${block.name}${stateProperties(block) ? ` [${stateProperties(block)}]` : ''}`"
                     role="option"
                     @click="selectedStateKey = schematicBlockStateKey(block)"
                     @dblclick="confirm"

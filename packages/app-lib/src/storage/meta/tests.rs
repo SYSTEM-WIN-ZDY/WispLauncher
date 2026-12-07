@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 use super::*;
 use serde_json::json;
 
@@ -36,6 +39,26 @@ async fn fixture(root: &Path, id: &str, hash: &str) {
     )
     .await
     .unwrap();
+}
+
+fn test_progress() -> AnalysisProgress<impl Fn(u64)> {
+    AnalysisProgress {
+        cancel: tokio_util::sync::CancellationToken::new(),
+        emit: |_| {},
+        visited: 0,
+        next_update: std::time::Instant::now(),
+    }
+}
+
+#[tokio::test]
+async fn metadata_scan_cancellation_prevents_publishing_a_cleanup_plan() {
+    let result = analyze_meta_until_cancelled(
+        |_| panic!("cancelled scan reported progress"),
+        std::future::ready(()),
+    )
+    .await
+    .unwrap();
+    assert!(result.is_none());
 }
 
 #[tokio::test]
@@ -117,11 +140,13 @@ async fn cleanup_rechecks_references_and_file_changes() {
     let mut files = vec![];
     collect(
         &root,
+        &directories.metadata_dir(),
         "",
         &References::default(),
         &mut groups,
         &mut files,
         &mut vec![],
+        &mut test_progress(),
     )
     .unwrap();
     assert_eq!(files.len(), 3);
@@ -182,11 +207,13 @@ async fn unconfirmed_categories_and_processor_libraries_are_never_candidates() {
     let mut files = vec![];
     collect(
         &opened_root(&directories).unwrap(),
+        &directories.metadata_dir(),
         "",
         &refs,
         &mut groups,
         &mut files,
         &mut vec![],
+        &mut test_progress(),
     )
     .unwrap();
     assert!(files.is_empty());
@@ -205,11 +232,13 @@ async fn cleanup_cannot_follow_a_replaced_parent_directory() {
     let mut files = vec![];
     collect(
         &opened_root(&directories).unwrap(),
+        &directories.metadata_dir(),
         "",
         &References::default(),
         &mut BTreeMap::new(),
         &mut files,
         &mut vec![],
+        &mut test_progress(),
     )
     .unwrap();
     let original = temp.path().join("original");
@@ -267,7 +296,7 @@ async fn channel_references_union_versions_and_detect_pending_recovery() {
             .await
             .unwrap();
         if version == "second" {
-            sqlx::query("INSERT INTO install_jobs(id, kind, status, state, created, modified) VALUES ('job', 'install_instance', 'failed', '{\"rollback\":{}}', 0, 0)").execute(&pool).await.unwrap();
+            sqlx::query("INSERT INTO install_jobs(id, kind, status, state, created, modified) VALUES ('job', 'install_instance', 'failed', '{\"rollback\":{},\"rollback_error\":{\"code\":\"rollback_error\"}}', 0, 0)").execute(&pool).await.unwrap();
             let mut recovering = References::default();
             channel_references(&pool, &mut recovering, &directories)
                 .await
@@ -355,11 +384,13 @@ async fn missing_version_preserves_known_usage_and_limits_unknown_dependencies()
     let mut files = vec![];
     collect(
         &opened_root(&directories).unwrap(),
+        &directories.metadata_dir(),
         "",
         &refs,
         &mut groups,
         &mut files,
         &mut vec![],
+        &mut test_progress(),
     )
     .unwrap();
     assert!(groups.values().map(|group| group.used).sum::<u64>() >= 11);
@@ -419,11 +450,13 @@ async fn cleanup_removes_version_format_markers_and_empty_folders() {
     let mut candidates = vec![];
     collect(
         &opened_root(&directories).unwrap(),
+        &directories.metadata_dir(),
         "",
         &References::default(),
         &mut groups,
         &mut candidates,
         &mut vec![],
+        &mut test_progress(),
     )
     .unwrap();
     assert_eq!(groups["versions/old"].unused, 21);
@@ -457,11 +490,13 @@ async fn an_orphaned_format_marker_can_be_cleaned_without_touching_user_files()
     let mut candidates = vec![];
     collect(
         &opened_root(&directories).unwrap(),
+        &directories.metadata_dir(),
         "",
         &References::default(),
         &mut BTreeMap::new(),
         &mut candidates,
         &mut vec![],
+        &mut test_progress(),
     )
     .unwrap();
     let result = remove_candidates(
@@ -543,11 +578,13 @@ async fn missing_modern_profile_does_not_block_verified_unused_legacy_copies() {
     let mut groups = BTreeMap::new();
     collect(
         &opened_root(&directories).unwrap(),
+        &directories.metadata_dir(),
         "",
         &refs,
         &mut groups,
         &mut candidates,
         &mut vec![],
+        &mut test_progress(),
     )
     .unwrap();
     assert_eq!(groups["resources"].unused, bytes.len() as u64);
@@ -596,11 +633,13 @@ async fn legacy_cleanup_keeps_modified_files_even_when_the_length_matches() {
     let mut candidates = vec![];
     collect(
         &opened_root(&directories).unwrap(),
+        &directories.metadata_dir(),
         "",
         &refs,
         &mut groups,
         &mut candidates,
         &mut vec![],
+        &mut test_progress(),
     )
     .unwrap();
     assert!(candidates.is_empty());

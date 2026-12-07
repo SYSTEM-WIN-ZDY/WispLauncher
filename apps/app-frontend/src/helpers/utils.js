@@ -1,7 +1,11 @@
-import { invoke } from '@tauri-apps/api/core'
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import { save } from '@tauri-apps/plugin-dialog'
 
 import { get_full_path, get_mod_full_path } from '@/helpers/instance'
+import { invoke } from '@/helpers/invoke'
 
 export async function isDev() {
     return await invoke('is_dev')
@@ -62,7 +66,7 @@ export async function showLauncherLogsFolder() {
 
 export async function exportErrorLogs(
     errorMessage,
-    fileNamePrefix = 'WispLauncher error logs',
+    fileNamePrefix = 'Axolotl Launcher error logs',
 ) {
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-')
     const outputPath = await save({
@@ -87,7 +91,7 @@ export async function exportLauncherLogs({
     includeInstanceLogs = false,
     includeCrashAnalysis = false,
     includeNetworkConnections = false,
-    fileNamePrefix = 'WispLauncher logs',
+    fileNamePrefix = 'Axolotl Launcher logs',
 } = {}) {
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-')
     const outputPath = await save({
@@ -116,7 +120,7 @@ export async function exportLauncherLogs({
 
 export async function createInstanceShortcut(instanceName, instanceId, options = {}) {
     const outputPath = await save({
-        defaultPath: `Wisp - ${instanceName}`,
+        defaultPath: `Axolotl - ${instanceName}`,
     })
 
     if (!outputPath) return null

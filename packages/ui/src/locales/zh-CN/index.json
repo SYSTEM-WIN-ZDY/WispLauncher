@@ -1,4 +1,25 @@
 {
+  "console.log.export": {
+    "message": "保存完整日志"
+  },
+  "instance.files.studio.editor-loading": {
+    "message": "正在加载编辑器…"
+  },
+  "drop.instance-import.title": {
+    "defaultMessage": "导入实例"
+  },
+  "drop.confirm.minecraft-root.title": {
+    "defaultMessage": "添加 .minecraft 文件夹"
+  },
+  "drop.confirm.minecraft-root.prompt": {
+    "defaultMessage": "看起来这是一个 .minecraft 文件夹，是否直接将其添加至启动器？"
+  },
+  "drop.confirm.minecraft-root.add": {
+    "defaultMessage": "是，直接添加"
+  },
+  "drop.confirm.minecraft-root.import": {
+    "defaultMessage": "否，导入其中的实例"
+  },
   "content.page-layout.dependency-disable-failed": {
     "defaultMessage": "无法禁用依赖这些内容的项目。请重试以完成删除。"
   },
@@ -32,9 +53,6 @@
   "browse.clear-search": {
     "defaultMessage": "清除搜索"
   },
-  "browse.loading-results": {
-    "defaultMessage": "正在加载结果……"
-  },
   "browse.no-results": {
     "defaultMessage": "没有找到您的查询结果！"
   },
@@ -52,6 +70,12 @@
   },
   "browse.search.placeholder": {
     "defaultMessage": "搜索{projectType}……"
+  },
+  "browse.select-all-button.label": {
+    "defaultMessage": "全选（{count}）"
+  },
+  "browse.select-all-button.selecting": {
+    "defaultMessage": "正在选择 {completed}/{total}"
   },
   "browse.selected-projects-floating-bar.aria-label": {
     "defaultMessage": "选定的项目"
@@ -131,6 +155,9 @@
   "button.close": {
     "defaultMessage": "关闭"
   },
+  "button.collapse": {
+    "defaultMessage": "收起"
+  },
   "button.confirm": {
     "defaultMessage": "确认"
   },
@@ -161,6 +188,9 @@
   "button.disable": {
     "defaultMessage": "禁用"
   },
+  "button.dismiss-notification": {
+    "defaultMessage": "关闭通知"
+  },
   "button.download": {
     "defaultMessage": "下载"
   },
@@ -172,6 +202,9 @@
   },
   "button.enable": {
     "defaultMessage": "启用"
+  },
+  "button.expand": {
+    "defaultMessage": "展开"
   },
   "button.extract": {
     "defaultMessage": "解压"
@@ -239,9 +272,6 @@
   "button.reset": {
     "defaultMessage": "重置"
   },
-  "button.reset-server": {
-    "defaultMessage": "重置服务器"
-  },
   "button.retry": {
     "defaultMessage": "重试"
   },
@@ -292,6 +322,78 @@
   },
   "collections.label.private": {
     "defaultMessage": "私有"
+  },
+  "color-picker.dialog-label": {
+    "defaultMessage": "取色器"
+  },
+  "color-picker.dye-presets": {
+    "defaultMessage": "染料颜色"
+  },
+  "color-picker.dye.black": {
+    "defaultMessage": "黑色"
+  },
+  "color-picker.dye.blue": {
+    "defaultMessage": "蓝色"
+  },
+  "color-picker.dye.brown": {
+    "defaultMessage": "棕色"
+  },
+  "color-picker.dye.cyan": {
+    "defaultMessage": "青色"
+  },
+  "color-picker.dye.gray": {
+    "defaultMessage": "灰色"
+  },
+  "color-picker.dye.green": {
+    "defaultMessage": "绿色"
+  },
+  "color-picker.dye.light-blue": {
+    "defaultMessage": "淡蓝色"
+  },
+  "color-picker.dye.light-gray": {
+    "defaultMessage": "淡灰色"
+  },
+  "color-picker.dye.lime": {
+    "defaultMessage": "黄绿色"
+  },
+  "color-picker.dye.magenta": {
+    "defaultMessage": "品红色"
+  },
+  "color-picker.dye.orange": {
+    "defaultMessage": "橙色"
+  },
+  "color-picker.dye.pink": {
+    "defaultMessage": "粉红色"
+  },
+  "color-picker.dye.purple": {
+    "defaultMessage": "紫色"
+  },
+  "color-picker.dye.red": {
+    "defaultMessage": "红色"
+  },
+  "color-picker.dye.white": {
+    "defaultMessage": "白色"
+  },
+  "color-picker.dye.yellow": {
+    "defaultMessage": "黄色"
+  },
+  "color-picker.hex": {
+    "defaultMessage": "十六进制颜色"
+  },
+  "color-picker.hue": {
+    "defaultMessage": "色相"
+  },
+  "color-picker.open": {
+    "defaultMessage": "选择颜色"
+  },
+  "color-picker.recent-colors": {
+    "defaultMessage": "最近使用"
+  },
+  "color-picker.saturation-brightness": {
+    "defaultMessage": "饱和度与亮度"
+  },
+  "color-picker.saturation-brightness.value": {
+    "defaultMessage": "饱和度 {saturation}%，亮度 {brightness}%"
   },
   "console.action.collapse": {
     "defaultMessage": "收起"
@@ -702,7 +804,7 @@
     "defaultMessage": "点击右上角「开始游戏」即可接收实时日志"
   },
   "console.empty.server-title": {
-    "defaultMessage": "欢迎使用 Wisp 服务器！"
+    "defaultMessage": "欢迎使用 Axolotl 服务器！"
   },
   "console.empty.server-description": {
     "defaultMessage": "点击启动按钮即可启动服务器！"
@@ -1082,9 +1184,6 @@
   "creation-flow.button.import-instances": {
     "defaultMessage": "导入 {count} 个实例"
   },
-  "creation-flow.button.setup-server": {
-    "defaultMessage": "初始化服务器"
-  },
   "creation-flow.modal.custom-setup.adjunct.hint": {
     "defaultMessage": "下载前会自动选择兼容版本。"
   },
@@ -1128,7 +1227,7 @@
     "defaultMessage": "游戏目录"
   },
   "creation-flow.modal.custom-setup.game-dir.managed": {
-    "defaultMessage": "Wisp 目录"
+    "defaultMessage": "Axolotl 目录"
   },
   "creation-flow.modal.custom-setup.game-version.load-failed": {
     "defaultMessage": "游戏版本加载失败"
@@ -1255,12 +1354,6 @@
   },
   "creation-flow.title.import-instance": {
     "defaultMessage": "导入实例"
-  },
-  "creation-flow.title.reset-server": {
-    "defaultMessage": "重置服务器"
-  },
-  "creation-flow.title.set-up-server": {
-    "defaultMessage": "初始化服务器"
   },
   "external-project-license-status.no": {
     "defaultMessage": "否"
@@ -1502,9 +1595,6 @@
   "files.navbar.home": {
     "defaultMessage": "主目录"
   },
-  "files.navbar.install-curseforge-pack": {
-    "defaultMessage": "安装 CurseForge 整合包"
-  },
   "files.navbar.new-file": {
     "defaultMessage": "新建文件"
   },
@@ -1516,12 +1606,6 @@
   },
   "files.navbar.share-log": {
     "defaultMessage": "分享日志"
-  },
-  "files.navbar.upload-from-zip": {
-    "defaultMessage": "从 .zip 文件导入"
-  },
-  "files.navbar.upload-from-zip-url": {
-    "defaultMessage": "通过 .zip 链接导入"
   },
   "files.rename-modal.header": {
     "defaultMessage": "重命名 {name}"
@@ -1567,60 +1651,6 @@
   },
   "files.validation.name-required": {
     "defaultMessage": "名称为必填项。"
-  },
-  "files.zip-url-modal.cf-header": {
-    "defaultMessage": "安装一个 CurseForge 整合包"
-  },
-  "files.zip-url-modal.cf-not-found-text": {
-    "defaultMessage": "无法通过该链接找到 CurseForge 整合包。"
-  },
-  "files.zip-url-modal.cf-not-found-title": {
-    "defaultMessage": "未找到 CurseForge 整合包"
-  },
-  "files.zip-url-modal.enter-link": {
-    "defaultMessage": "输入链接"
-  },
-  "files.zip-url-modal.error-cf-url": {
-    "defaultMessage": "必须是 CurseForge 整合包的链接。"
-  },
-  "files.zip-url-modal.error-url-invalid": {
-    "defaultMessage": "链接必须是有效的。"
-  },
-  "files.zip-url-modal.error-url-required": {
-    "defaultMessage": "链接是必填项。"
-  },
-  "files.zip-url-modal.install-button": {
-    "defaultMessage": "安装"
-  },
-  "files.zip-url-modal.install-failed-title": {
-    "defaultMessage": "安装失败"
-  },
-  "files.zip-url-modal.step-copy-description": {
-    "defaultMessage": "复制版本页面的链接并粘贴到下方。"
-  },
-  "files.zip-url-modal.step-copy-title": {
-    "defaultMessage": "复制链接"
-  },
-  "files.zip-url-modal.step-find-description": {
-    "defaultMessage": "浏览 CurseForge 并找到你想要的整合包。"
-  },
-  "files.zip-url-modal.step-find-title": {
-    "defaultMessage": "找到整合包"
-  },
-  "files.zip-url-modal.step-select-description": {
-    "defaultMessage": "进入“文件”标签页并选择要安装的版本。"
-  },
-  "files.zip-url-modal.step-select-title": {
-    "defaultMessage": "选择一个版本"
-  },
-  "files.zip-url-modal.unknown-error": {
-    "defaultMessage": "发生未知错误"
-  },
-  "files.zip-url-modal.zip-description": {
-    "defaultMessage": "复制并粘贴 .zip 文件的直链下载链接。"
-  },
-  "files.zip-url-modal.zip-header": {
-    "defaultMessage": "正在用链接上传 .zip 内容"
   },
   "form.label.address-line": {
     "defaultMessage": "地址第 1 行"
@@ -1741,6 +1771,72 @@
   },
   "header.category.resolutions": {
     "defaultMessage": "分辨率"
+  },
+  "image-crop.animated-preview": {
+    "defaultMessage": "动画结果预览"
+  },
+  "image-crop.apply": {
+    "defaultMessage": "使用图片"
+  },
+  "image-crop.aspect-ratio": {
+    "defaultMessage": "宽高比"
+  },
+  "image-crop.auto-compress": {
+    "defaultMessage": "自动压缩"
+  },
+  "image-crop.decode-error": {
+    "defaultMessage": "无法打开这张图片，请选择其他图片。"
+  },
+  "image-crop.dimensions": {
+    "defaultMessage": "{width} × {height} 像素"
+  },
+  "image-crop.drag-hint": {
+    "defaultMessage": "拖动图片调整位置。"
+  },
+  "image-crop.export-error": {
+    "defaultMessage": "无法生成裁剪后的图片，请重试。"
+  },
+  "image-crop.help": {
+    "defaultMessage": "拖动图片调整位置。在工作区滚动或使用缩放控件进行缩放。"
+  },
+  "image-crop.keep-original": {
+    "defaultMessage": "保留原图"
+  },
+  "image-crop.loading": {
+    "defaultMessage": "正在加载图片…"
+  },
+  "image-crop.oversized-bytes": {
+    "defaultMessage": "源文件为 {size} MB，常规上限为 {limit} MB。继续可能会占用大量内存。"
+  },
+  "image-crop.oversized-pixels": {
+    "defaultMessage": "图片尺寸为 {width} × {height} 像素，常规上限为 {limit} 百万像素。继续可能会占用大量内存。"
+  },
+  "image-crop.oversized-title": {
+    "defaultMessage": "文件超过常规上限"
+  },
+  "image-crop.oversized-keep-original-hint": {
+    "defaultMessage": "保留原图会保留原始分辨率和帧率，动画可能占用更多内存和 CPU。"
+  },
+  "image-crop.preview": {
+    "defaultMessage": "结果预览"
+  },
+  "image-crop.preview-label": {
+    "defaultMessage": "裁剪结果预览：{width} × {height} 像素"
+  },
+  "image-crop.title": {
+    "defaultMessage": "裁剪图片"
+  },
+  "image-crop.too-large": {
+    "defaultMessage": "图片尺寸过大，无法裁剪。"
+  },
+  "image-crop.workspace": {
+    "defaultMessage": "裁剪工作区"
+  },
+  "image-crop.zoom": {
+    "defaultMessage": "缩放"
+  },
+  "image-crop.zoom-status": {
+    "defaultMessage": "缩放 {percent}%，{width} × {height} 像素"
   },
   "input.search-version.placeholder": {
     "defaultMessage": "查找版本……"
@@ -2017,6 +2113,9 @@
   },
   "instances.updater-modal.loading-changelog": {
     "defaultMessage": "正在加载更新日志..."
+  },
+  "instances.updater-modal.loading-more-versions": {
+    "message": "正在加载更多版本……"
   },
   "instances.updater-modal.loading-versions": {
     "defaultMessage": "版本加载中……"
@@ -2459,6 +2558,18 @@
   "multiselect.selection-actions.label": {
     "defaultMessage": "已选 {count, number} 项"
   },
+  "notification.error-announcement.repeated": {
+    "defaultMessage": "{title}。{text}（第 {count} 次）"
+  },
+  "notification.error-announcement.text-only": {
+    "defaultMessage": "{text}"
+  },
+  "notification.error-announcement.title-only": {
+    "defaultMessage": "{title}"
+  },
+  "notification.error-announcement.title-text": {
+    "defaultMessage": "{title}。{text}"
+  },
   "notification.error.title": {
     "defaultMessage": "发生错误"
   },
@@ -2531,11 +2642,20 @@
   "omorphia.component.loading-indicator.label": {
     "defaultMessage": "加载中"
   },
+  "pagination.first-page": {
+    "defaultMessage": "第一页"
+  },
   "pagination.go-to-page": {
     "defaultMessage": "跳转到页码"
   },
   "pagination.go-to-page.placeholder": {
     "defaultMessage": "页码"
+  },
+  "pagination.jump-limit": {
+    "defaultMessage": "一次最多可向后跳转 {count} 页。"
+  },
+  "pagination.last-page": {
+    "defaultMessage": "最后一页"
   },
   "pagination.loading-page": {
     "defaultMessage": "正在加载页面……"
@@ -3473,29 +3593,14 @@
   "settings.feature-flags.title": {
     "defaultMessage": "功能开关"
   },
-  "settings.language.categories.default": {
-    "defaultMessage": "标准语言"
-  },
-  "settings.language.categories.search-result": {
-    "defaultMessage": "搜索结果"
-  },
   "settings.language.description": {
     "defaultMessage": "选择你偏好的{platform}语言。翻译工作由志愿者在 <crowdin-link>Crowdin</crowdin-link> 上完成。"
   },
   "settings.language.languages.search-field.placeholder": {
     "defaultMessage": "搜索语言..."
   },
-  "settings.language.languages.search-results-announcement": {
-    "defaultMessage": "{matches, plural, =0 {没有符合搜索条件的语言} other {共有 # 个语言符合搜索条件}}。"
-  },
-  "settings.language.languages.search.no-results": {
-    "defaultMessage": "没有符合搜索条件的语言。"
-  },
   "settings.language.platform.app": {
     "defaultMessage": "应用"
-  },
-  "settings.language.platform.site": {
-    "defaultMessage": "网站"
   },
   "settings.language.title": {
     "defaultMessage": "语言"
@@ -4451,29 +4556,8 @@
   "drop.launcher_import.no_instances": {
     "message": "未找到实例"
   },
-  "drop.symlink_method.title": {
-    "message": "选择导入方式"
-  },
   "drop.symlink_method.subtitle": {
     "message": "正在导入 {n} 个实例"
-  },
-  "drop.symlink_method.copy_title": {
-    "message": "复制文件"
-  },
-  "drop.symlink_method.copy_desc": {
-    "message": "复制到 Wisp 目录"
-  },
-  "drop.symlink_method.symlink_title": {
-    "message": "符号链接"
-  },
-  "drop.symlink_method.symlink_desc": {
-    "message": "引用原始位置"
-  },
-  "drop.symlink_method.requires_admin": {
-    "message": "创建链接时将请求一次管理员授权（UAC）"
-  },
-  "drop.symlink_method.unsupported_warning": {
-    "message": "此系统不支持符号链接"
   },
   "drop.symlink_method.cancel": {
     "message": "取消"
@@ -4492,15 +4576,6 @@
   },
   "drop.symlink_method.detecting": {
     "message": "检测中..."
-  },
-  "drop.symlink_method.game-dir.isolated": {
-    "message": "版本隔离"
-  },
-  "drop.symlink_method.game-dir.label": {
-    "message": "游戏目录"
-  },
-  "drop.symlink_method.game-dir.not-isolated": {
-    "message": "版本共享（.minecraft/）"
   },
   "drop.symlink_method.game_version": {
     "message": "游戏版本"
@@ -4528,9 +4603,6 @@
   },
   "drop.symlink_method.latest": {
     "message": "最新"
-  },
-  "drop.symlink_method.method": {
-    "message": "导入方式"
   },
   "drop.symlink_method.missing": {
     "message": "缺失"
@@ -4581,7 +4653,7 @@
     "message": "缓存"
   },
   "drop.symlink_method.stats_cache_tooltip": {
-    "message": "Wisp 缓存"
+    "message": "Axolotl 缓存"
   },
   "drop.symlink_method.stats_local": {
     "message": "复用"

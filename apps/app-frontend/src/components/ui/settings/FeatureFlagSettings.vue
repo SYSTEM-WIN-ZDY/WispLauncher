@@ -1,9 +1,16 @@
+<!-- SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors -->
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup lang="ts">
 import { WrenchIcon } from '@modrinth/assets'
 import { Button, defineMessages, injectNotificationManager, Toggle, useVIntl } from '@modrinth/ui'
 import { inject, ref, watch } from 'vue'
 
+import { networkMessages } from '@/components/ui/network/messages'
 import { useAntiPiracyStatus } from '@/composables/useAntiPiracyStatus'
+import { useNetworkStatus } from '@/composables/useNetworkStatus'
+import McpDebugSettings from '@/features/mcp/McpDebugSettings.vue'
 import { get as getSettings, update as updateSettings } from '@/helpers/settings.ts'
 import { createSettingsPatchSaver } from '@/helpers/settings-patch'
 import { isDev } from '@/helpers/utils'
@@ -15,6 +22,7 @@ import SettingsRow from './SettingsRow.vue'
 import SettingsSection from './SettingsSection.vue'
 
 const themeStore = useTheming()
+const { simulatedOffline, setSimulatedOffline } = useNetworkStatus()
 const { formatMessage } = useVIntl()
 const { addNotification } = injectNotificationManager()
 const isDevEnvironment = await isDev()
@@ -159,8 +167,11 @@ const messages = defineMessages({
 
 const settings = ref(await getSettings())
 const saveDraft = createSettingsPatchSaver(settings.value, updateSettings)
-const options = ref<FeatureFlag[]>(Object.keys(DEFAULT_FEATURE_FLAGS))
-const featureFlagLabels: Record<FeatureFlag, keyof typeof messages> = {
+type DeveloperFeatureFlag = Exclude<FeatureFlag, 'advanced_download_info'>
+const options = (Object.keys(DEFAULT_FEATURE_FLAGS) as FeatureFlag[]).filter(
+    (option): option is DeveloperFeatureFlag => option !== 'advanced_download_info',
+)
+const featureFlagLabels: Record<DeveloperFeatureFlag, keyof typeof messages> = {
     project_background: 'projectBackground',
     page_path: 'pagePath',
     worlds_tab: 'worldsTab',
@@ -178,7 +189,7 @@ const featureFlagLabels: Record<FeatureFlag, keyof typeof messages> = {
     auto_install_dependencies: 'autoInstallDependencies',
 }
 
-function setFeatureFlag(key: string, value: boolean) {
+function setFeatureFlag(key: FeatureFlag, value: boolean) {
     themeStore.featureFlags[key] = value
     settings.value.feature_flags[key] = value
 }
@@ -220,6 +231,23 @@ watch(
 )
 </script>
 <template>
+    <SettingsSection v-if="themeStore.devMode" :title="formatMessage(messages.developerTools)">
+        <SettingsRow inline-control>
+            <template #label>
+                <label for="simulate-offline">{{ formatMessage(networkMessages.simulate) }}</label>
+            </template>
+            <template #description>{{
+                formatMessage(networkMessages.simulateDescription)
+            }}</template>
+            <template #control>
+                <Toggle
+                    id="simulate-offline"
+                    :model-value="simulatedOffline"
+                    @update:model-value="setSimulatedOffline"
+                />
+            </template>
+        </SettingsRow>
+    </SettingsSection>
     <SettingsSection
         :title="formatMessage(messages.featureFlagsSectionTitle)"
         title-id="settings-target-feature-flags"
@@ -259,6 +287,8 @@ watch(
             </Button>
         </div>
     </SettingsSection>
+
+    <McpDebugSettings />
 
     <SettingsSection v-if="(themeStore.devMode || isDevEnvironment) && previewRemoteAnnouncement">
         <template #header>

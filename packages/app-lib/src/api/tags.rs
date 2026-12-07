@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 //! Theseus tag management interface
 use crate::state::{CacheBehaviour, CachedEntry};
 pub use crate::{
@@ -6,49 +10,54 @@ pub use crate::{
 };
 
 /// Get category tags
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn get_category_tags() -> crate::Result<Vec<Category>> {
     let state = State::get().await?;
-    let categories =
-        CachedEntry::get_categories(None, &state.pool, &state.api_semaphore)
-            .await?
-            .ok_or_else(|| {
-                crate::ErrorKind::NoValueFor("category tags".to_string())
-            })?;
+    let categories = CachedEntry::get_categories(
+        None,
+        state.cache_pool(),
+        &state.api_semaphore,
+    )
+    .await?
+    .ok_or_else(|| crate::ErrorKind::NoValueFor("category tags".to_string()))?;
 
     Ok(categories)
 }
 
 /// Get report type tags
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn get_report_type_tags() -> crate::Result<Vec<String>> {
     let state = State::get().await?;
-    let report_types =
-        CachedEntry::get_report_types(None, &state.pool, &state.api_semaphore)
-            .await?
-            .ok_or_else(|| {
-                crate::ErrorKind::NoValueFor("report type tags".to_string())
-            })?;
+    let report_types = CachedEntry::get_report_types(
+        None,
+        state.cache_pool(),
+        &state.api_semaphore,
+    )
+    .await?
+    .ok_or_else(|| {
+        crate::ErrorKind::NoValueFor("report type tags".to_string())
+    })?;
 
     Ok(report_types)
 }
 
 /// Get loader tags
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn get_loader_tags() -> crate::Result<Vec<Loader>> {
     let state = State::get().await?;
-    let loaders =
-        CachedEntry::get_loaders(None, &state.pool, &state.api_semaphore)
-            .await?
-            .ok_or_else(|| {
-                crate::ErrorKind::NoValueFor("loader tags".to_string())
-            })?;
+    let loaders = CachedEntry::get_loaders(
+        None,
+        state.cache_pool(),
+        &state.api_semaphore,
+    )
+    .await?
+    .ok_or_else(|| crate::ErrorKind::NoValueFor("loader tags".to_string()))?;
 
     Ok(loaders)
 }
 
 /// Get game version tags
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn get_game_version_tags() -> crate::Result<Vec<GameVersion>> {
     match get_game_version_tags_with_cache(Some(CacheBehaviour::MustRevalidate))
         .await
@@ -79,7 +88,7 @@ async fn get_game_version_tags_with_cache(
     let state = State::get().await?;
     let game_versions = CachedEntry::get_game_versions(
         cache_behaviour,
-        &state.pool,
+        state.cache_pool(),
         &state.api_semaphore,
     )
     .await?
@@ -91,13 +100,13 @@ async fn get_game_version_tags_with_cache(
 }
 
 /// Get donation platform tags
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn get_donation_platform_tags() -> crate::Result<Vec<DonationPlatform>>
 {
     let state = State::get().await?;
     let donation_platforms = CachedEntry::get_donation_platforms(
         None,
-        &state.pool,
+        state.cache_pool(),
         &state.api_semaphore,
     )
     .await?

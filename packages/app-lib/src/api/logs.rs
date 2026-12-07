@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 use std::fmt::Write as _;
 use std::io::{BufRead, Read, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -23,7 +27,9 @@ pub use analysis_settings::{
     update_crash_analysis_ai_settings,
 };
 
+mod document;
 pub mod logagent;
+pub use document::{LogDocument, export_log_file, read_log_document};
 
 mod crash_analysis;
 pub use crash_analysis::{
@@ -114,7 +120,7 @@ const LOG_COMPACTION_THRESHOLD: usize = 20;
 const MAX_LOG_DISPLAY_BYTES: usize = 2 * 1024 * 1024;
 const MAX_LOG_DISPLAY_LINE_BYTES: usize = 64 * 1024;
 const LOG_DISPLAY_TRUNCATION_MARKER: &str =
-    "\n… [log display truncated by WispLauncher] …\n";
+    "\n… [log display truncated by Axolotl] …\n";
 
 #[derive(Serialize, Debug)]
 pub struct LatestLogCursor {
@@ -128,36 +134,44 @@ pub struct LatestLogCursor {
 pub struct CensoredString(String);
 impl CensoredString {
     pub fn censor(mut s: String, credentials_list: &[Credentials]) -> Self {
-        let username = whoami::username();
-        s = s
-            .replace(&format!("/{username}/"), "/{COMPUTER_USERNAME}/")
-            .replace(&format!("\\{username}\\"), "\\{COMPUTER_USERNAME}\\");
-        for credentials in credentials_list {
-            // Use the offline profile to guarantee that this function does not cause
-            // Mojang API request, and is never delayed by a network request. The offline
-            // profile is optimistically updated on upsert from time to time anyway
-            if credentials.access_token.len() >= 8 {
-                s = s.replace(
-                    &credentials.access_token,
-                    "{MINECRAFT_ACCESS_TOKEN}",
-                );
-            }
-            s = s
-                .replace(
-                    &credentials.offline_profile.name,
-                    "{MINECRAFT_USERNAME}",
-                )
-                .replace(
-                    &credentials.offline_profile.id.as_simple().to_string(),
-                    "{MINECRAFT_UUID}",
-                )
-                .replace(
-                    &credentials.offline_profile.id.as_hyphenated().to_string(),
-                    "{MINECRAFT_UUID}",
-                );
+        for (pattern, replacement) in Self::replacements(credentials_list) {
+            s = s.replace(&pattern, replacement);
         }
-
         Self(s)
+    }
+
+    fn replacements(
+        credentials_list: &[Credentials],
+    ) -> Vec<(String, &'static str)> {
+        let username = whoami::username();
+        let mut rules = vec![
+            (format!("/{username}/"), "/{COMPUTER_USERNAME}/"),
+            (format!("\\{username}\\"), "\\{COMPUTER_USERNAME}\\"),
+        ];
+        for credentials in credentials_list {
+            // The offline profile never makes a network request during censorship.
+            if credentials.access_token.len() >= 8 {
+                rules.push((
+                    credentials.access_token.clone(),
+                    "{MINECRAFT_ACCESS_TOKEN}",
+                ));
+            }
+            if !credentials.offline_profile.name.is_empty() {
+                rules.push((
+                    credentials.offline_profile.name.clone(),
+                    "{MINECRAFT_USERNAME}",
+                ));
+            }
+            rules.push((
+                credentials.offline_profile.id.as_simple().to_string(),
+                "{MINECRAFT_UUID}",
+            ));
+            rules.push((
+                credentials.offline_profile.id.as_hyphenated().to_string(),
+                "{MINECRAFT_UUID}",
+            ));
+        }
+        rules
     }
 
     pub fn as_str(&self) -> &str {
@@ -249,7 +263,8 @@ fn push_compacted_log_run(
 ) {
     if count >= LOG_COMPACTION_THRESHOLD {
         output.push_str(line);
-        let _ = write!(output, " (x{count} times - compacted by WispLauncher)");
+        let _ =
+            write!(output, " (x{count} times - compacted by Axolotl Launcher)");
         output.push_str(line_ending);
         stats.compacted_runs += 1;
         stats.compacted_lines += count;
@@ -438,7 +453,7 @@ async fn maybe_emit_log_compaction_warning(
     }
 
     let _ = crate::event::emit::emit_warning(&format!(
-        "WispLauncher has compacted {} repeated log lines in {} before displaying it for performance reasons.",
+        "Axolotl Launcher has compacted {} repeated log lines in {} before displaying it for performance reasons.",
         format_count(stats.compacted_lines),
         file_name,
     ))
@@ -454,7 +469,7 @@ async fn maybe_emit_log_display_truncation_warning(
     }
 
     let _ = crate::event::emit::emit_warning(&format!(
-        "WispLauncher truncated {file_name} before displaying it to keep the console responsive. The original log file remains unchanged.",
+        "Axolotl Launcher truncated {file_name} before displaying it to keep the console responsive. The original log file remains unchanged.",
     ))
     .await;
 }
@@ -489,7 +504,7 @@ impl Logs {
     }
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn get_logs_from_type(
     instance_id: &str,
     log_type: LogType,
@@ -545,7 +560,7 @@ pub async fn get_logs_from_type(
     Ok(())
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn get_logs(
     instance_id: &str,
     clear_contents: Option<bool>,
@@ -585,7 +600,7 @@ pub async fn get_logs(
     Ok(logs)
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn get_logs_by_filename(
     instance_id: &str,
     log_type: LogType,
@@ -630,7 +645,7 @@ async fn get_output_by_filename_from_path(
             ))
         })?;
 
-    let credentials = Credentials::get_all(&state.pool)
+    let credentials = Credentials::get_all(&state.data)
         .await?
         .into_iter()
         .collect::<Vec<_>>();
@@ -673,7 +688,7 @@ async fn get_output_by_filename_from_path(
     .into())
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn get_output_by_filename(
     instance_id: &str,
     log_type: LogType,
@@ -689,7 +704,7 @@ pub async fn get_output_by_filename(
         .await
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn delete_logs(instance_id: &str) -> crate::Result<()> {
     let state = State::get().await?;
     let (instance_path, game_dir_override) =
@@ -711,7 +726,7 @@ pub async fn delete_logs(instance_id: &str) -> crate::Result<()> {
     Ok(())
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn delete_logs_by_filename(
     instance_id: &str,
     log_type: LogType,
@@ -737,7 +752,7 @@ pub async fn delete_logs_by_filename(
     Ok(())
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn get_live_log_buffer(
     instance_id: &str,
 ) -> crate::Result<CensoredString> {
@@ -747,7 +762,7 @@ pub async fn get_live_log_buffer(
     let compacted =
         cap_log_for_display(compact_duplicate_lines(&joined), false);
 
-    let credentials = Credentials::get_all(&state.pool)
+    let credentials = Credentials::get_all(&state.data)
         .await?
         .into_iter()
         .collect::<Vec<_>>();
@@ -764,7 +779,7 @@ pub fn clear_live_log_buffer(instance_id: &str) {
     crate::state::remove_log_buffer(instance_id);
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn get_latest_log_cursor(
     instance_id: &str,
     cursor: u64, // 0 to start at beginning of file
@@ -772,7 +787,7 @@ pub async fn get_latest_log_cursor(
     get_generic_live_log_cursor(instance_id, "launcher_log.txt", cursor).await
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn get_generic_live_log_cursor(
     instance_id: &str,
     log_file_name: &str,
@@ -832,7 +847,7 @@ pub async fn get_generic_live_log_cursor(
         cap_log_for_display(compact_duplicate_lines(&output), source_truncated);
     let cursor = metadata.len(); // Consume skipped output as well as the display window.
 
-    let credentials = Credentials::get_all(&state.pool)
+    let credentials = Credentials::get_all(&state.data)
         .await?
         .into_iter()
         .collect::<Vec<_>>();
@@ -969,7 +984,7 @@ mod tests {
 
         assert!(compacted.display_truncated);
         assert!(compacted.output.len() <= MAX_LOG_DISPLAY_BYTES);
-        assert!(compacted.output.contains("truncated by WispLauncher"));
+        assert!(compacted.output.contains("truncated by Axolotl"));
         assert!(compacted.output.is_char_boundary(compacted.output.len()));
     }
 

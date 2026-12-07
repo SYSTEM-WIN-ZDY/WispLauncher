@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup lang="ts">
 import { defineMessages, injectNotificationManager, Toggle, useVIntl } from '@modrinth/ui'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/vue-query'
@@ -129,7 +132,7 @@ function enabled(option: SyncedOption) {
                     :disabled="section.disabled || mutation.isPending.value"
                     :aria-label="formatMessage(messages[item.label])"
                     @update:model-value="
-                        (value) => mutation.mutate({ option: item.key, enabled: value })
+                        (value) => mutation.mutate({ option: item.key, enabled: value ?? false })
                     "
                 />
             </div>

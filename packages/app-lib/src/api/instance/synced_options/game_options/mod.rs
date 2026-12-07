@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 //! Syncs selected values from Minecraft's `options.txt` between instances.
 //!
 //! When sync is first enabled, the user chooses an instance to supply the initial
@@ -62,7 +66,7 @@ pub(in crate::api::instance) use write_shared_settings::{
 pub(in crate::api::instance) async fn canonical_exists(
     state: &crate::state::State,
 ) -> crate::Result<bool> {
-    crate::state::shared_game_options_exist(&state.pool).await
+    crate::state::shared_game_options_exist(&state.data).await
 }
 
 const OPTIONS_FILE: &str = "options.txt";

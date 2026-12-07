@@ -1,5 +1,9 @@
-import { invoke } from '@tauri-apps/api/core'
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+
+import { invoke } from '@/helpers/invoke'
 
 export type InstanceBackupEligibility =
     | 'eligible'

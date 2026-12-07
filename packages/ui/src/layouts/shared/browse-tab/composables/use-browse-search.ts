@@ -1,9 +1,14 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import type { ComputedRef, Ref, ShallowRef } from 'vue'
 import { computed, nextTick, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { useDebugLogger } from '#ui/composables/debug-logger'
 import { defineMessages, useVIntl } from '#ui/composables/i18n'
+import { MAX_RESULTS_OPTIONS } from '#ui/utils/browse-max-results'
 import type {
     EnvironmentSearchOverride,
     FilterType,
@@ -18,6 +23,8 @@ import { useServerSearch } from '#ui/utils/server-search'
 import type { BrowseDisplayMode, BrowseSearchResponse } from '../types'
 
 export interface UseBrowseSearchOptions {
+    enabled?: Ref<boolean>
+    deferInitialization?: boolean
     formatError?: (error: unknown) => string
     projectType: Ref<string>
     tags: Ref<Tags>
@@ -33,6 +40,18 @@ export interface UseBrowseSearchOptions {
     displayMode?: Ref<BrowseDisplayMode> | ComputedRef<BrowseDisplayMode>
     initialSearchResponse?: BrowseSearchResponse
     sortOptions?: readonly SortType[]
+    automaticSort?: boolean
+    supportedSortNames?: ComputedRef<readonly string[] | undefined>
+}
+
+export interface BrowseCommittedSearch {
+    response: BrowseSearchResponse
+    projectType: string
+    sortType: SortType
+    page: number
+    maxResults: number
+    deprioritizedTags: string[]
+    excludeLoaders: boolean
 }
 
 export interface BrowseSearchState {
@@ -51,11 +70,14 @@ export interface BrowseSearchState {
     effectiveCurrentSortType: Ref<SortType>
 
     loading: Ref<boolean>
+    committed: ShallowRef<BrowseCommittedSearch | null>
     searchError: Ref<string | null>
     projectHits: ShallowRef<BrowseSearchResponse['projectHits']>
     serverHits: ShallowRef<BrowseSearchResponse['serverHits']>
     totalHits: Ref<number>
     pageCount: ComputedRef<number>
+    pageCountKnown: ComputedRef<boolean>
+    cursorPaged: ComputedRef<boolean>
 
     maxResults: Ref<number>
     currentPage: Ref<number>
@@ -65,10 +87,76 @@ export interface BrowseSearchState {
     deprioritizedTags: ComputedRef<string[]>
     excludeLoaders: ComputedRef<boolean>
 
+    initializeFilters: () => void
     refreshSearch: () => Promise<void>
     setPage: (page: number) => Promise<void>
     clearSearch: () => void
     onFilterChange: () => void
+}
+
+/** One page of results, as the page controls see it. */
+interface PageSource {
+    response: BrowseSearchResponse
+    maxResults: number
+    page: number
+}
+
+/** A total a source reported for the current query. */
+interface ReportedTotal {
+    hits: number
+    precision: 'exact' | 'estimate'
+}
+
+/** What the page controls need to know about one response. */
+interface PageInfo {
+    /** How many pages to offer. */
+    count: number
+    /** Whether `count` is the real end of the result set. */
+    known: boolean
+    /** Whether a page is read by walking every page before it. */
+    cursor: boolean
+}
+
+function reportedTotalOf(response: BrowseSearchResponse): ReportedTotal | null {
+    const precision = response.total_precision
+    if (precision !== 'exact' && precision !== 'estimate') return null
+    return { hits: response.total_hits, precision }
+}
+
+/**
+ * The page range to offer for one response.
+ *
+ * A source that answers with `has_more` is cursor-paged: it reads page N by
+ * walking every page before it, and it only reports a total for the first page
+ * of a query. Those are two different facts — a cursor source can name its last
+ * page and still be unable to jump there cheaply — so the count and the way
+ * pages are read are reported separately.
+ *
+ * An estimate is a floor, not an end: CurseForge reports `totalCount: 10000` for
+ * anything larger, so treating it as the end would hide every result past it.
+ */
+function pageInfoOf(source: PageSource, retained: ReportedTotal | null): PageInfo {
+    const { response, maxResults, page } = source
+    const pagesFrom = (total: number) => Math.max(1, Math.ceil(total / maxResults))
+
+    if (response.has_more === undefined) {
+        return { count: pagesFrom(response.total_hits), known: true, cursor: false }
+    }
+
+    // The cursor ran out, so the page the reader is on is the last one. Reaching
+    // it is the only proof a cursor source gives about where its results end.
+    if (response.has_more === false) {
+        return { count: Math.max(1, page), known: true, cursor: true }
+    }
+
+    const total = reportedTotalOf(response) ?? retained
+    if (total?.precision === 'exact') {
+        return { count: pagesFrom(total.hits), known: true, cursor: true }
+    }
+
+    if (total) return { count: pagesFrom(total.hits), known: false, cursor: true }
+
+    return { count: page + 1, known: false, cursor: true }
 }
 
 export function useBrowseSearch(options: UseBrowseSearchOptions): BrowseSearchState {
@@ -95,18 +183,23 @@ export function useBrowseSearch(options: UseBrowseSearchOptions): BrowseSearchSt
         currentFilters,
         toggledGroups,
         maxResults,
+        setMaxResultsProgrammatically,
         currentPage,
         overriddenProvidedFilterTypes,
         filters,
-        sortTypes,
+        availableSortTypes,
+        resetSort,
         requestParams,
         createPageParams,
+        initializeQueryParams,
     } = useSearch(
         projectTypes,
         options.tags,
         options.providedFilters ?? computed(() => []),
         options.environmentOverride ?? computed(() => undefined),
         options.sortOptions,
+        options.deferInitialization,
+        { automatic: options.automaticSort, supportedSortNames: options.supportedSortNames },
     )
 
     const {
@@ -117,8 +210,10 @@ export function useBrowseSearch(options: UseBrowseSearchOptions): BrowseSearchSt
         serverFilterTypes,
         serverRequestParams,
         createServerPageParams,
+        initializeQueryParams: initializeServerQueryParams,
     } = useServerSearch({
         tags: options.tags,
+        deferInitialization: options.deferInitialization,
         query,
         maxResults,
         currentPage,
@@ -129,7 +224,7 @@ export function useBrowseSearch(options: UseBrowseSearchOptions): BrowseSearchSt
         isServerType.value ? serverRequestParams.value : requestParams.value,
     )
     const effectiveSortTypes = computed(() =>
-        isServerType.value ? (serverSortTypes as readonly SortType[]) : sortTypes,
+        isServerType.value ? (serverSortTypes as readonly SortType[]) : availableSortTypes.value,
     )
     const effectiveCurrentSortType = computed({
         get: () => (isServerType.value ? serverCurrentSortType.value : currentSortType.value),
@@ -140,18 +235,31 @@ export function useBrowseSearch(options: UseBrowseSearchOptions): BrowseSearchSt
     })
 
     const effectiveMaxResultsOptions = computed(
-        () => options.maxResultsOptions?.value ?? [5, 10, 15, 20, 50, 100],
+        () => options.maxResultsOptions?.value ?? MAX_RESULTS_OPTIONS,
     )
 
-    watch(effectiveMaxResultsOptions, (opts) => {
-        if (!opts.includes(maxResults.value)) {
-            maxResults.value = opts.reduce((prev, curr) =>
+    watch(
+        effectiveMaxResultsOptions,
+        (opts) => {
+            // An empty list means the caller has not populated options yet.
+            // Reducing over it would throw and take the whole page down.
+            if (opts.length === 0) return
+            if (opts.includes(maxResults.value)) return
+
+            const nearest = opts.reduce((prev, curr) =>
                 Math.abs(curr - maxResults.value) <= Math.abs(prev - maxResults.value)
                     ? curr
                     : prev,
             )
-        }
-    })
+            // Mark the write as automatic so it does not overwrite the user's
+            // saved preference with this tab's smaller maximum.
+            setMaxResultsProgrammatically(nearest)
+        },
+        // `immediate` matters for the persisted value: a page size stored while
+        // a tab offered 100 must still snap to a valid option on a tab whose
+        // maximum is 50, before the first request goes out.
+        { immediate: true },
+    )
 
     const effectiveDisplayMode = computed(() => options.displayMode?.value ?? 'list')
     const effectiveLayout = computed<'list' | 'compact' | 'grid'>(() =>
@@ -194,22 +302,69 @@ export function useBrowseSearch(options: UseBrowseSearchOptions): BrowseSearchSt
 
     const initialSearchResponse = options.initialSearchResponse
     const loading = ref(!initialSearchResponse)
-    const projectHits = shallowRef<BrowseSearchResponse['projectHits']>(
-        initialSearchResponse?.projectHits ?? [],
+    const committed = shallowRef<BrowseCommittedSearch | null>(
+        initialSearchResponse
+            ? {
+                  response: initialSearchResponse,
+                  projectType: options.projectType.value,
+                  sortType: effectiveCurrentSortType.value,
+                  page: currentPage.value,
+                  maxResults: maxResults.value,
+                  deprioritizedTags: deprioritizedTags.value,
+                  excludeLoaders: excludeLoaders.value,
+              }
+            : null,
     )
-    const serverHits = shallowRef<BrowseSearchResponse['serverHits']>(
-        initialSearchResponse?.serverHits ?? [],
-    )
-    const totalHits = ref(initialSearchResponse?.total_hits ?? 0)
-    const searchError = ref<string | null>(null)
-    const cursorHasMore = ref<boolean | undefined>(initialSearchResponse?.has_more)
-
-    const pageCount = computed(() => {
-        if (cursorHasMore.value !== undefined)
-            return currentPage.value + (cursorHasMore.value ? 1 : 0)
-        if (totalHits.value === 0) return 1
-        return Math.ceil(totalHits.value / maxResults.value)
+    const projectHits = computed({
+        get: () => committed.value?.response.projectHits ?? [],
+        set: (hits: BrowseSearchResponse['projectHits']) => {
+            if (committed.value)
+                committed.value = {
+                    ...committed.value,
+                    response: { ...committed.value.response, projectHits: hits },
+                }
+        },
     })
+    const serverHits = computed({
+        get: () => committed.value?.response.serverHits ?? [],
+        set: (hits: BrowseSearchResponse['serverHits']) => {
+            if (committed.value)
+                committed.value = {
+                    ...committed.value,
+                    response: { ...committed.value.response, serverHits: hits },
+                }
+        },
+    })
+    const totalHits = computed(() => committed.value?.response.total_hits ?? 0)
+    const searchError = ref<string | null>(null)
+    /**
+     * The total the first page of the current query reported. A cursor source
+     * only reports one there, so later pages fall back to it instead of letting
+     * the bar shrink to "one page ahead" the moment the reader moves on.
+     */
+    const retainedTotal = shallowRef<ReportedTotal | null>(null)
+    const pageInfo = computed(() =>
+        committed.value ? pageInfoOf(committed.value, retainedTotal.value) : null,
+    )
+    const pageCount = computed(() => pageInfo.value?.count ?? 1)
+    /**
+     * A count derived from `has_more` or from an estimate is a lower bound, so
+     * the page controls must not treat it as the end of the result set.
+     */
+    const pageCountKnown = computed(() => pageInfo.value?.known ?? true)
+    /**
+     * Cursor-paged sources resolve a page by walking every page before it, which
+     * the page controls need to know even when the count itself is exact.
+     */
+    const cursorPaged = computed(() => pageInfo.value?.cursor ?? false)
+
+    function rememberTotal(response: BrowseSearchResponse) {
+        const reported = reportedTotalOf(response)
+        if (!reported) return
+        // An exact total replaces anything; an estimate only fills a gap.
+        if (reported.precision === 'estimate' && retainedTotal.value?.precision === 'exact') return
+        retainedTotal.value = reported
+    }
 
     let searchVersion = 0
     let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null
@@ -217,6 +372,7 @@ export function useBrowseSearch(options: UseBrowseSearchOptions): BrowseSearchSt
 
     const providedFiltersOrEmpty = computed(() => options.providedFilters?.value ?? [])
 
+    let restoringFilters = false
     watch(
         [
             query,
@@ -230,40 +386,77 @@ export function useBrowseSearch(options: UseBrowseSearchOptions): BrowseSearchSt
             providedFiltersOrEmpty,
         ],
         () => {
-            currentPage.value = 1
+            if (!restoringFilters) currentPage.value = 1
+            // The retained total belongs to the query that reported it, whether or
+            // not this change also resets the page.
+            retainedTotal.value = null
         },
-        { deep: true },
+        { deep: true, flush: 'sync' },
     )
 
-    watch(effectiveRequestParams, (newVal, oldVal) => {
-        debug('effectiveRequestParams changed', {
-            from: oldVal?.substring(0, 80),
-            to: newVal?.substring(0, 80),
-        })
+    function invalidatePendingSearch() {
         searchVersion++
         searchAbortController?.abort()
         searchAbortController = null
         if (searchDebounceTimer) clearTimeout(searchDebounceTimer)
-        searchDebounceTimer = setTimeout(() => {
-            searchDebounceTimer = null
-            refreshSearch(true)
-        }, 200)
-    })
+        searchDebounceTimer = null
+    }
+
+    watch(
+        effectiveRequestParams,
+        () => {
+            invalidatePendingSearch()
+            if (options.enabled?.value === false) return
+            loading.value = true
+            searchDebounceTimer = setTimeout(() => {
+                searchDebounceTimer = null
+                void refreshSearch(true)
+            }, 200)
+        },
+        { flush: 'sync' },
+    )
+
+    if (options.enabled)
+        watch(
+            options.enabled,
+            (enabled) => {
+                if (!enabled) invalidatePendingSearch()
+            },
+            { flush: 'sync' },
+        )
+
+    function initializeFilters() {
+        restoringFilters = true
+        try {
+            initializeQueryParams()
+            initializeServerQueryParams()
+        } finally {
+            restoringFilters = false
+        }
+    }
 
     async function refreshSearch(reuseCache = false) {
-        searchAbortController?.abort()
+        if (options.enabled?.value === false) return
+        invalidatePendingSearch()
         if (!reuseCache) options.invalidateSearch?.()
         const abortController = new AbortController()
         searchAbortController = abortController
         const version = ++searchVersion
+        const context = {
+            projectType: options.projectType.value,
+            sortType: effectiveCurrentSortType.value,
+            page: currentPage.value,
+            maxResults: maxResults.value,
+            deprioritizedTags: deprioritizedTags.value,
+            excludeLoaders: excludeLoaders.value,
+        }
         debug('refreshSearch start', {
             version,
             projectType: options.projectType.value,
             params: effectiveRequestParams.value.substring(0, 100),
         })
 
-        // Always surface the loading state so pagination/filter changes can mask
-        // or skeleton the results area instead of silently swapping content.
+        // Keep the previous committed response visible while its replacement loads.
         loading.value = true
         searchError.value = null
 
@@ -278,17 +471,17 @@ export function useBrowseSearch(options: UseBrowseSearchOptions): BrowseSearchSt
                 return
             }
 
-            if (isServerType.value) {
-                serverHits.value = response.serverHits
-            } else {
-                projectHits.value = response.projectHits
-            }
-            totalHits.value = response.total_hits
-            cursorHasMore.value = response.has_more
-            if (response.page !== undefined) currentPage.value = response.page
-            if (currentPage.value > pageCount.value) {
-                currentPage.value = pageCount.value
-            }
+            const resolvedPage = response.page ?? context.page
+            const info = pageInfoOf(
+                { response, maxResults: context.maxResults, page: resolvedPage },
+                retainedTotal.value,
+            )
+            // An unknown or estimated count is not a bound, so only a known one
+            // can pull the page the source resolved back.
+            const page = info.known ? Math.min(resolvedPage, info.count) : resolvedPage
+            committed.value = { ...context, response, page }
+            rememberTotal(response)
+            currentPage.value = page
             debug('refreshSearch complete', {
                 version,
                 hits: response.total_hits,
@@ -364,9 +557,13 @@ export function useBrowseSearch(options: UseBrowseSearchOptions): BrowseSearchSt
         () => options.projectType.value,
         (newType, oldType) => {
             debug('projectType changed', { from: oldType, to: newType })
-            effectiveCurrentSortType.value =
-                effectiveSortTypes.value.find((sortType) => sortType.name === 'relevance') ??
-                effectiveSortTypes.value[0]
+            if (isServerType.value) {
+                serverCurrentSortType.value =
+                    serverSortTypes.find((sortType) => sortType.name === 'relevance') ??
+                    serverSortTypes[0]
+            } else {
+                resetSort()
+            }
             query.value = ''
         },
     )
@@ -383,17 +580,21 @@ export function useBrowseSearch(options: UseBrowseSearchOptions): BrowseSearchSt
         effectiveSortTypes,
         effectiveCurrentSortType,
         loading,
+        committed,
         projectHits,
         serverHits,
         totalHits,
         searchError,
         pageCount,
+        pageCountKnown,
+        cursorPaged,
         maxResults,
         currentPage,
         isServerType,
         effectiveLayout,
         deprioritizedTags,
         excludeLoaders,
+        initializeFilters,
         refreshSearch,
         setPage,
         clearSearch,

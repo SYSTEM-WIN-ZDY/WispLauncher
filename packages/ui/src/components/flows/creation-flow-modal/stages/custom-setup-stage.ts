@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import { LeftArrowIcon, PlusIcon, RightArrowIcon } from '@modrinth/assets'
 import { markRaw } from 'vue'
 
@@ -41,10 +45,7 @@ export const stageConfig: StageConfigInput<CreationFlowContextValue> = {
     }),
     rightButtonConfig: (ctx) => {
         const isInstance = ctx.flowType === 'instance'
-        const goesToNextStage =
-            ctx.flowType === 'world' ||
-            ctx.flowType === 'server-onboarding' ||
-            ctx.flowType === 'reset-server'
+        const goesToNextStage = ctx.flowType === 'world'
         const disabled = isForwardBlocked(ctx)
 
         if (isInstance) {
@@ -53,7 +54,6 @@ export const stageConfig: StageConfigInput<CreationFlowContextValue> = {
                 icon: PlusIcon,
                 iconPosition: 'before' as const,
                 color: 'brand' as const,
-                onboardingId: 'creation-confirm',
                 disabled: disabled || ctx.finishDisabled.value,
                 loading: ctx.loading.value,
                 tooltip: ctx.finishDisabled.value ? ctx.finishDisabledTooltip.value : undefined,

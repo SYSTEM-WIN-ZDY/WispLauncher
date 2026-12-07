@@ -1,21 +1,29 @@
 {
-	"app": {
-		"windows": [
-			{
-				"titleBarStyle": "Overlay",
-				"hiddenTitle": true,
-				"fullscreen": false,
-				"height": 800,
-				"resizable": true,
-				"title": "WispLauncher",
-				"width": 1280,
-				"minHeight": 700,
-				"minWidth": 1100,
-				"visible": false,
-				"zoomHotkeysEnabled": false,
-				"decorations": true,
-				"transparent": true
-			}
-		]
-	}
+  "bundle": {
+    "macOS": {
+      "files": {
+        "Resources/mrpack.icns": "../../packages/assets/file-icons/mrpack.icns",
+        "Resources/schem.icns": "../../packages/assets/file-icons/schem.icns"
+      }
+    }
+  },
+  "app": {
+    "windows": [
+      {
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "fullscreen": false,
+        "height": 800,
+        "resizable": true,
+        "title": "Axolotl Launcher",
+        "width": 1280,
+        "minHeight": 700,
+        "minWidth": 1100,
+        "visible": false,
+        "zoomHotkeysEnabled": false,
+        "decorations": true,
+        "transparent": true
+      }
+    ]
+  }
 }

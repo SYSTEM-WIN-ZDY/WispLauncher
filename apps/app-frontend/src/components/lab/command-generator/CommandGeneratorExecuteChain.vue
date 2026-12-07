@@ -1,13 +1,16 @@
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup lang="ts">
 import { ChevronDownIcon, ChevronUpIcon, PlusIcon, XIcon } from '@modrinth/assets'
-import { Button, useVIntl } from '@modrinth/ui'
+import { Button, defineMessages, useVIntl } from '@modrinth/ui'
 import { computed, ref, watch } from 'vue'
 
+import { commandCatalogMessage } from '@/lab/command-generator/catalog-messages'
 import type {
     ExecuteChainCategory,
     ExecuteChainSubcommand,
 } from '@/lab/command-generator/commands/types.ts'
-import { commandGeneratorMessages as messages } from '@/lab/command-generator/i18n/messages.ts'
 
 import CommandGeneratorArgument from './CommandGeneratorArgument.vue'
 
@@ -37,22 +40,77 @@ const emit = defineEmits<{
 
 const { formatMessage } = useVIntl()
 
-/** 动态 key 查表；找不到就用 key 本身作为 fallback */
-function t(key: string, fallback?: string): string {
-    return formatMessage({ id: key, defaultMessage: fallback ?? key })
+const messages = defineMessages({
+    executeQuickExamples: {
+        id: 'app.lab.command-generator.execute.quick-examples',
+        defaultMessage: 'Quick examples',
+    },
+    executeChainTitle: {
+        id: 'app.lab.command-generator.execute.chain-title',
+        defaultMessage: 'Subcommand chain',
+    },
+    executeChainEmpty: {
+        id: 'app.lab.command-generator.execute.chain-empty',
+        defaultMessage: 'Click a subcommand below to add it to the chain.',
+    },
+    executeClear: { id: 'app.lab.command-generator.execute.clear', defaultMessage: 'Clear' },
+    executeFinalTitle: {
+        id: 'app.lab.command-generator.execute.final-title',
+        defaultMessage: 'Command to run',
+    },
+    executeFinalPlaceholder: {
+        id: 'app.lab.command-generator.execute.final-placeholder',
+        defaultMessage: 'say hello',
+    },
+    executeFinalHint: {
+        id: 'app.lab.command-generator.execute.final-hint',
+        defaultMessage: 'Type the actual command without the leading slash.',
+    },
+    executePickerTitle: {
+        id: 'app.lab.command-generator.execute.picker-title',
+        defaultMessage: 'Available subcommands',
+    },
+    moveUp: { id: 'app.lab.command-generator.execute.move-up', defaultMessage: 'Move up' },
+    moveDown: { id: 'app.lab.command-generator.execute.move-down', defaultMessage: 'Move down' },
+    removeStep: {
+        id: 'app.lab.command-generator.execute.remove-step',
+        defaultMessage: 'Remove subcommand',
+    },
+    quickPresetAllSayHello: {
+        id: 'app.lab.command-generator.execute.quick.all-say-hello',
+        defaultMessage: 'All players say hello',
+    },
+    quickPresetCheckZombies: {
+        id: 'app.lab.command-generator.execute.quick.check-zombies',
+        defaultMessage: 'Check for zombies',
+    },
+    quickPresetKillNearbyZombies: {
+        id: 'app.lab.command-generator.execute.quick.kill-nearby-zombies',
+        defaultMessage: 'Kill nearby zombies and count',
+    },
+    quickPresetGrassBelow: {
+        id: 'app.lab.command-generator.execute.quick.grass-below',
+        defaultMessage: 'Say when grass is below',
+    },
+    quickPresetMoveForward: {
+        id: 'app.lab.command-generator.execute.quick.move-forward',
+        defaultMessage: 'All entities move forward',
+    },
+})
+
+function formatDynamic(id: string, fallback = ''): string {
+    return formatMessage(commandCatalogMessage(id, fallback))
 }
 
-// 修复：nextId 放在 setup 作用域内，每个组件实例独立，避免 HMR 后 id 冲突
 let nextId = 1
 
 const chain = ref<ChainStep[]>([])
 const finalCommand = ref('')
 const finalInputRef = ref<HTMLInputElement | null>(null)
 
-/** 快速预设（整条链） */
 const QUICK_PRESETS = [
     {
-        labelKey: messages.quickPresetAllSayHello,
+        label: messages.quickPresetAllSayHello,
         build: () => {
             chain.value = [
                 { id: nextId++, subcommandId: 'as', values: { target: '@a' }, expanded: false },
@@ -62,7 +120,7 @@ const QUICK_PRESETS = [
         },
     },
     {
-        labelKey: messages.quickPresetCheckZombies,
+        label: messages.quickPresetCheckZombies,
         build: () => {
             chain.value = [
                 {
@@ -76,7 +134,7 @@ const QUICK_PRESETS = [
         },
     },
     {
-        labelKey: messages.quickPresetKillNearbyZombies,
+        label: messages.quickPresetKillNearbyZombies,
         build: () => {
             chain.value = [
                 {
@@ -90,7 +148,7 @@ const QUICK_PRESETS = [
         },
     },
     {
-        labelKey: messages.quickPresetGrassBelow,
+        label: messages.quickPresetGrassBelow,
         build: () => {
             chain.value = [
                 { id: nextId++, subcommandId: 'as', values: { target: '@s' }, expanded: false },
@@ -106,7 +164,7 @@ const QUICK_PRESETS = [
         },
     },
     {
-        labelKey: messages.quickPresetMoveForward,
+        label: messages.quickPresetMoveForward,
         build: () => {
             chain.value = [
                 { id: nextId++, subcommandId: 'as', values: { target: '@e' }, expanded: false },
@@ -117,25 +175,24 @@ const QUICK_PRESETS = [
     },
 ]
 
-/** 最终命令的快捷前缀（label 本身就是命令名，不需要 i18n） */
+/** 命令名本身不翻译，label 就是命令名。 */
 const QUICK_FINAL_COMMANDS = [
-    { label: 'say' },
-    { label: 'tellraw' },
-    { label: 'title' },
-    { label: 'tp' },
-    { label: 'kill' },
-    { label: 'give' },
-    { label: 'summon' },
-    { label: 'setblock' },
-    { label: 'fill' },
-    { label: 'effect' },
-    { label: 'playsound' },
-    { label: 'particle' },
-    { label: 'scoreboard' },
-    { label: 'tag' },
+    'say',
+    'tellraw',
+    'title',
+    'tp',
+    'kill',
+    'give',
+    'summon',
+    'setblock',
+    'fill',
+    'effect',
+    'playsound',
+    'particle',
+    'scoreboard',
+    'tag',
 ]
 
-/** 所有子命令的 id → 定义 */
 const subcommandMap = computed(() => {
     const map = new Map<string, ExecuteChainSubcommand>()
     for (const cat of props.categories) {
@@ -146,7 +203,6 @@ const subcommandMap = computed(() => {
     return map
 })
 
-/** 渲染单个 step */
 function renderStep(step: ChainStep): string {
     const sub = subcommandMap.value.get(step.subcommandId)
     if (!sub) return ''
@@ -155,13 +211,11 @@ function renderStep(step: ChainStep): string {
         const value = step.values[arg.name]
         const replacement =
             value !== undefined && value !== null && value !== '' ? String(value) : ''
-        // 修复：使用 split/join 替换所有同名占位符，避免 String.replace 只替换首个的问题
         text = text.split(`{${arg.name}}`).join(replacement)
     }
     return text.trim()
 }
 
-/** 组装完整输出 */
 const output = computed(() => {
     const parts = chain.value.map(renderStep).filter(Boolean)
     const final = finalCommand.value.trim()
@@ -216,15 +270,12 @@ function clearChain() {
     finalCommand.value = ''
 }
 
-/** 点击常用命令芯片 → 填入前缀，聚焦输入框 */
 function applyQuickFinalCommand(prefix: string) {
     finalCommand.value = prefix + ' '
     queueMicrotask(() => {
         finalInputRef.value?.focus()
     })
 }
-
-// ============ 对外暴露状态接口（供 preset 使用）============
 
 function getState(): ExecuteChainState {
     return {
@@ -258,11 +309,11 @@ defineExpose({ getState, setState })
             <div class="mt-3 flex flex-wrap gap-2">
                 <Button
                     v-for="preset in QUICK_PRESETS"
-                    :key="preset.labelKey.id"
+                    :key="preset.label.id"
                     type="outlined"
                     size="sm"
                     @click="applyQuickPreset(preset)"
-                    >{{ formatMessage(preset.labelKey) }}</Button
+                    >{{ formatMessage(preset.label) }}</Button
                 >
             </div>
         </details>
@@ -305,7 +356,10 @@ defineExpose({ getState, setState })
                         >
                             {{
                                 getSubcommand(step.subcommandId)
-                                    ? t(getSubcommand(step.subcommandId)!.labelKey)
+                                    ? formatDynamic(
+                                          getSubcommand(step.subcommandId)!.labelKey,
+                                          step.subcommandId,
+                                      )
                                     : step.subcommandId
                             }}
                         </button>
@@ -368,6 +422,7 @@ defineExpose({ getState, setState })
                 v-model="finalCommand"
                 class="w-full min-w-0 rounded-xl border-0 bg-surface-4 px-3 py-2 font-mono text-sm text-[var(--color-text-primary)] outline-none focus:ring-4 focus:ring-brand-shadow"
                 :placeholder="formatMessage(messages.executeFinalPlaceholder)"
+                autocomplete="off"
                 spellcheck="false"
             />
             <p class="m-0 text-xs leading-5 text-[var(--color-text-tertiary)]">
@@ -376,11 +431,11 @@ defineExpose({ getState, setState })
             <div class="flex flex-wrap gap-1">
                 <Button
                     v-for="qc in QUICK_FINAL_COMMANDS"
-                    :key="qc.label"
+                    :key="qc"
                     type="quiet"
                     size="2xs"
-                    @click="applyQuickFinalCommand(qc.label)"
-                    ><code>/{{ qc.label }}</code></Button
+                    @click="applyQuickFinalCommand(qc)"
+                    ><code>/{{ qc }}</code></Button
                 >
             </div>
         </section>
@@ -391,17 +446,19 @@ defineExpose({ getState, setState })
             <div class="mt-3 flex flex-col gap-4">
                 <div v-for="cat in categories" :key="cat.id">
                     <p class="m-0 mb-2 text-xs font-medium text-[var(--color-text-tertiary)]">
-                        {{ t(cat.labelKey) }}
+                        {{ formatDynamic(cat.labelKey, cat.id) }}
                     </p>
                     <div class="flex flex-wrap gap-2">
                         <Button
                             v-for="sub in cat.subcommands"
                             :key="sub.id"
-                            v-tooltip="t(sub.descriptionKey)"
+                            v-tooltip="formatDynamic(sub.descriptionKey, sub.id)"
                             type="outlined"
                             size="sm"
                             @click="addSubcommand(sub)"
-                            ><PlusIcon class="h-4 w-4" />{{ t(sub.labelKey) }}</Button
+                            ><PlusIcon class="h-4 w-4" />{{
+                                formatDynamic(sub.labelKey, sub.id)
+                            }}</Button
                         >
                     </div>
                 </div>

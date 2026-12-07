@@ -1,3 +1,7 @@
+<!-- SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors -->
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup lang="ts">
 import { CodeIcon } from '@modrinth/assets'
 import type { EditingFile, FileItem } from '@modrinth/ui'
@@ -61,7 +65,7 @@ const editingFile = ref<EditingFile | null>(null)
 const refreshRequests = createRequestGeneration()
 
 const serverRoot = computed(() => props.server.path)
-const isBusy = computed(() => props.server.running || props.server.starting)
+const isBusy = computed(() => Boolean(props.server.running || props.server.starting))
 
 async function resolvePath(relativePath: string): Promise<string> {
     const clean = relativePath.startsWith('/') ? relativePath.slice(1) : relativePath

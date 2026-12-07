@@ -176,9 +176,6 @@
   "button.reset": {
     "defaultMessage": "Atur Ulang"
   },
-  "button.reset-server": {
-    "defaultMessage": "Jalankan ulang server"
-  },
   "button.retry": {
     "defaultMessage": "Coba Lagi"
   },
@@ -428,9 +425,6 @@
   "creation-flow.button.import-instances": {
     "defaultMessage": "Impor {count, plural, other {# instans}}"
   },
-  "creation-flow.button.setup-server": {
-    "defaultMessage": "Buat server"
-  },
   "creation-flow.modal.custom-setup.content-loader.label": {
     "defaultMessage": "Pemuat konten"
   },
@@ -658,12 +652,6 @@
   },
   "files.navbar.search-files": {
     "defaultMessage": "Cari berkas"
-  },
-  "files.navbar.upload-from-zip": {
-    "defaultMessage": "Unggah dari berkas .zip"
-  },
-  "files.navbar.upload-from-zip-url": {
-    "defaultMessage": "Unggah dari URL .zip"
   },
   "files.rename-modal.header": {
     "defaultMessage": "Ganti nama {name}"
@@ -1931,29 +1919,14 @@
   "settings.display.theme.title": {
     "defaultMessage": "Tema warna"
   },
-  "settings.language.categories.default": {
-    "defaultMessage": "Bahasa standar"
-  },
-  "settings.language.categories.search-result": {
-    "defaultMessage": "Hasil pencarian"
-  },
   "settings.language.description": {
     "defaultMessage": "Pilih bahasa pilihan Anda untuk {platform} ini. Terjemahan disumbangkan oleh para sukarelawan <crowdin-link>di Crowdin</crowdin-link>."
   },
   "settings.language.languages.search-field.placeholder": {
     "defaultMessage": "Cari bahasa..."
   },
-  "settings.language.languages.search-results-announcement": {
-    "defaultMessage": "{matches, plural, =0 {Tidak ada bahasa yang cocok} other {# bahasa cocok}} dengan pencarian Anda."
-  },
-  "settings.language.languages.search.no-results": {
-    "defaultMessage": "Tidak ada bahasa yang cocok dengan pencarian Anda."
-  },
   "settings.language.platform.app": {
     "defaultMessage": "aplikasi"
-  },
-  "settings.language.platform.site": {
-    "defaultMessage": "situs"
   },
   "settings.language.title": {
     "defaultMessage": "Bahasa"

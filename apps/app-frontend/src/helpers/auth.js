@@ -1,11 +1,20 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 /**
  * All theseus API calls return serialized values (both return values and errors);
  * So, for example, addDefaultInstance creates a blank instance object, where the Rust struct is serialized,
  *  and deserialized into a usable JS object.
  */
-import { invoke } from '@tauri-apps/api/core'
+import { invoke } from '@/helpers/invoke'
 
 import { notifyAccountSelectionChanged } from './account-state.ts'
+
+/** Whether this login must be repeated when the launcher restarts. */
+export function isSessionOnlyAccount(account) {
+    return account?.credential_persistence === 'session_only'
+}
 
 // Example function:
 // User goes to auth_url to complete flow, and when completed, authenticate_await_completion() returns the credentials
@@ -90,7 +99,7 @@ export async function delete_yggdrasil_password(apiRoot, login) {
  * Creates and selects a local Minecraft account.
  * @param {string} username
  * @param {string} [uuid] Custom UUID as 32 hexadecimal characters, with or without hyphens
- * @returns {Promise<Credential>}
+ * @returns {Promise<import('./auth-types').MinecraftCredential>}
  */
 export async function add_offline_user(username, uuid) {
     const result = await invoke('plugin:auth|add_offline_user', {
@@ -113,6 +122,7 @@ export async function clear_official_login_marker() {
  * Retrieves the default user
  * @return {Promise<UUID | undefined>}
  */
+/** @returns {Promise<string | null>} */
 export async function get_default_user(offlineMode = false) {
     return await invoke('plugin:auth|get_default_user', { offlineMode })
 }
@@ -128,7 +138,7 @@ export async function set_default_user(user) {
 }
 
 /**
- * Remove a user account from the database
+ * Remove a saved user account
  * @param {UUID} user
  */
 export async function remove_user(user) {
@@ -139,7 +149,7 @@ export async function remove_user(user) {
 
 /**
  * Returns a list of users
- * @returns {Promise<Credential[]>}
+ * @returns {Promise<import('./auth-types').MinecraftCredential[]>}
  */
 export async function users(offlineMode = false, cachedOnly = false) {
     return await invoke('plugin:auth|get_users', { offlineMode, cachedOnly })

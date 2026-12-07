@@ -1,4 +1,9 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import IntlMessageFormat from 'intl-messageformat'
+import { LRUCache } from 'lru-cache'
 import type { Ref } from 'vue'
 import type { CompileError, MessageCompiler, MessageContext } from 'vue-i18n'
 
@@ -259,8 +264,8 @@ export function buildLocaleMessages(
     const messages: Record<string, Record<string, string>> = {}
     for (const modules of allModules) {
         for (const [path, module] of Object.entries(modules)) {
-            // Extract locale code from path like './locales/en-US/index.json', './src/locales/en-US/index.json' or './locales/en-US/meta.json'
-            const match = path.match(/\/([^/]+)\/(index|meta)\.json$/)
+            // Extract locale code from path like './locales/en-US/index.json'
+            const match = path.match(/\/([^/]+)\/index\.json$/)
             if (match) {
                 const locale = match[1]
                 // Only include locales that are in our LOCALES list
@@ -275,6 +280,29 @@ export function buildLocaleMessages(
         }
     }
     return messages
+}
+
+// IntlMessageFormat resolves the locale while it is constructed, which is a
+// visible cost on every translation. vue-i18n calls the message compiler again
+// for each `t()` invocation, so formatter instances are reused instead of being
+// rebuilt. Keys include the locale, so changing locales never reuses a
+// formatter built for another locale, and both caches are bounded so a long
+// session cannot grow them without limit.
+const fallbackFormatterCache = new LRUCache<string, IntlMessageFormat>({ max: 500 })
+const messageFormatterCache = new LRUCache<string, IntlMessageFormat>({ max: 1000 })
+
+function getCachedFormatter(
+    cache: LRUCache<string, IntlMessageFormat>,
+    locale: string,
+    message: string,
+): IntlMessageFormat {
+    const cacheKey = `${locale}:${message}`
+    let formatter = cache.get(cacheKey)
+    if (!formatter) {
+        formatter = new IntlMessageFormat(message, locale)
+        cache.set(cacheKey, formatter)
+    }
+    return formatter
 }
 
 /**
@@ -295,7 +323,7 @@ export function createMessageCompiler(): MessageCompiler {
         }
 
         try {
-            const formatter = new IntlMessageFormat(messageString, locale)
+            const formatter = getCachedFormatter(messageFormatterCache, locale, messageString)
             return (ctx: MessageContext) => {
                 try {
                     return formatter.format(ctx.values as Record<string, unknown>) as string
@@ -339,7 +367,11 @@ export function useVIntl(): VIntlFormatters & { locale: Ref<string> } {
             // Fallback to defaultMessage if key not found
             const defaultMsg = descriptor.defaultMessage ?? key
             try {
-                const formatter = new IntlMessageFormat(defaultMsg, locale.value)
+                const formatter = getCachedFormatter(
+                    fallbackFormatterCache,
+                    locale.value,
+                    defaultMsg,
+                )
                 result = formatter.format(values ?? {}) as string
             } catch {
                 result = defaultMsg

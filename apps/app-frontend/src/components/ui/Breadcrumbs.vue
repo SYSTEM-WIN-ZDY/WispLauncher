@@ -1,3 +1,7 @@
+<!-- SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors -->
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <template>
     <div
         ref="outerRef"
@@ -133,6 +137,7 @@ const messages = defineMessages({
         defaultMessage: 'Gradient text generator',
     },
     seedMap: { id: 'app.lab.seed-map.title', defaultMessage: 'Seed map' },
+    stronghold: { id: 'app.lab.stronghold.title', defaultMessage: 'Stronghold locator' },
     schematicWorkshop: {
         id: 'app.lab.schematic-preview.title',
         defaultMessage: 'Schematic workshop',
@@ -163,6 +168,7 @@ const staticLabels = {
     Lab: messages.lab,
     'Gradient text generator': messages.gradientText,
     'Seed map': messages.seedMap,
+    'Stronghold locator': messages.stronghold,
     'Schematic workshop': messages.schematicWorkshop,
     'Mod translation': messages.modTranslation,
     'Skin editor': messages.skinEditor,
@@ -187,6 +193,7 @@ const staticIcons: Record<string, Component> = {
     Lab: FlaskConicalIcon,
     'Gradient text generator': FlaskConicalIcon,
     'Seed map': MapIcon,
+    'Stronghold locator': CompassIcon,
     'Schematic workshop': CodeIcon,
     'Mod translation': CodeIcon,
     'Skin editor': PencilIcon,
@@ -211,12 +218,13 @@ const staticIcons: Record<string, Component> = {
 }
 
 const breadcrumbs = computed<Breadcrumb[]>(() => {
-    const additionalContext =
+    const additionalContext = (
         route.meta.useContext === true
             ? breadcrumbData.context
             : route.meta.useRootContext === true
               ? breadcrumbData.rootContext
               : null
+    ) as Breadcrumb | null
     const crumbs = (route.meta.breadcrumb ?? []) as Breadcrumb[]
     if (
         additionalContext?.name.startsWith('?') &&
@@ -263,14 +271,48 @@ const isOverflowing = ref(false)
 const isAnimating = ref(false)
 const overflowAmount = ref(0)
 
+const breadcrumbSignature = computed(() =>
+    breadcrumbs.value
+        .map((breadcrumb) =>
+            [
+                breadcrumb.name,
+                breadcrumb.link ?? '',
+                breadcrumb.query ? JSON.stringify(breadcrumb.query) : '',
+                breadcrumb.iconUrl ?? '',
+            ].join('\u0000'),
+        )
+        .join('\u0001'),
+)
+
 let hovered = false
 let stopping = false
+let lastMeasuredSignature: string | null = null
+let sizeChanged = false
+let overflowFrame: number | null = null
 
 function checkOverflow() {
     if (!outerRef.value || !innerRef.value) return
+    const signature = breadcrumbSignature.value
+    if (!sizeChanged && signature === lastMeasuredSignature) return
+
     const overflow = innerRef.value.scrollWidth - outerRef.value.clientWidth
-    isOverflowing.value = overflow > 0
-    overflowAmount.value = overflow + 12
+    const overflowing = overflow > 0
+    if (isOverflowing.value !== overflowing) isOverflowing.value = overflowing
+    if (overflowing) {
+        const amount = overflow + 12
+        if (overflowAmount.value !== amount) overflowAmount.value = amount
+    }
+
+    lastMeasuredSignature = signature
+    sizeChanged = false
+}
+
+function scheduleOverflowCheck() {
+    if (overflowFrame !== null) return
+    overflowFrame = requestAnimationFrame(() => {
+        overflowFrame = null
+        checkOverflow()
+    })
 }
 
 function onMouseEnter() {
@@ -299,23 +341,33 @@ let resizeObserver: ResizeObserver | null = null
 
 onMounted(() => {
     checkOverflow()
-    resizeObserver = new ResizeObserver(checkOverflow)
+    resizeObserver = new ResizeObserver(() => {
+        sizeChanged = true
+        scheduleOverflowCheck()
+    })
     if (outerRef.value) resizeObserver.observe(outerRef.value)
     if (innerRef.value) resizeObserver.observe(innerRef.value)
 })
 
 onBeforeUnmount(() => {
     resizeObserver?.disconnect()
+    if (overflowFrame !== null) {
+        cancelAnimationFrame(overflowFrame)
+        overflowFrame = null
+    }
 })
 
 watch(
     breadcrumbs,
-    () => {
-        breadcrumbData.resetToNames(breadcrumbs.value)
-        requestAnimationFrame(checkOverflow)
+    (value) => {
+        breadcrumbData.resetToNames(value)
     },
     { immediate: true },
 )
+
+watch(breadcrumbSignature, () => {
+    scheduleOverflowCheck()
+})
 </script>
 
 <style scoped>

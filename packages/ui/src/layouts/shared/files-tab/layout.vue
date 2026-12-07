@@ -1,14 +1,12 @@
+<!-- SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors -->
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <template>
     <slot name="modals" />
     <FileUnsavedChangesModal ref="unsavedChangesModal" />
     <FileCreateItemModal ref="createItemModal" :type="newItemType" @create="handleCreateNewItem" />
     <FileUploadConflictModal ref="uploadConflictModal" @proceed="handleExtractConfirm" />
-    <FileUploadZipUrlModal
-        v-if="ctx.showInstallFromUrl"
-        ref="uploadZipUrlModal"
-        :disabled="isBusy"
-        :disabled-tooltip="busyTooltip"
-    />
     <FileRenameItemModal ref="renameItemModal" :item="selectedItem" @rename="handleRenameItem" />
     <FileMoveItemModal
         ref="moveItemModal"
@@ -54,7 +52,6 @@
                     :is-editor-find-open="fileEditorRef?.isFindOpen"
                     :search-query="searchQuery"
                     :show-refresh-button="showRefreshButton"
-                    :show-install-from-url="ctx.showInstallFromUrl"
                     :base-id="baseId"
                     :disabled="isBusy"
                     :disabled-tooltip="busyTooltip"
@@ -63,7 +60,6 @@
                     @prefetch-home="handlePrefetchHome"
                     @update:search-query="searchQuery = $event"
                     @create="showCreateModal"
-                    @unzip-from-url="showUnzipFromUrlModal"
                     @refresh="ctx.refresh"
                     @share="() => fileEditorRef?.shareLog()"
                     @find="() => fileEditorRef?.toggleFind()"
@@ -153,7 +149,6 @@
                     v-else
                     ref="fileEditorRef"
                     :file="ctx.editingFile.value"
-                    :editor-component="editorComponent"
                     @close="handleEditorClose"
                 />
             </div>
@@ -171,7 +166,7 @@
                     v-tooltip="isBusy ? busyTooltip : undefined"
                     type="colored"
                     color="brand"
-                    :disabled="isBusy"
+                    :disabled="isBusy || fileEditorRef?.saving"
                     @click="fileEditorRef?.saveFileContent(false)"
                     ><SaveIcon /> {{ formatMessage(commonMessages.saveButton) }}
                 </Button>
@@ -218,8 +213,7 @@ import {
     SaveIcon,
     TrashIcon,
 } from '@modrinth/assets'
-import type { Component } from 'vue'
-import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 
 import Button from '#ui/components/base/buttons/Button.vue'
 import FloatingActionBar from '#ui/components/base/FloatingActionBar.vue'
@@ -242,7 +236,6 @@ import FileMoveItemModal from './components/modals/FileMoveItemModal.vue'
 import FileRenameItemModal from './components/modals/FileRenameItemModal.vue'
 import FileUnsavedChangesModal from './components/modals/FileUnsavedChangesModal.vue'
 import FileUploadConflictModal from './components/modals/FileUploadConflictModal.vue'
-import FileUploadZipUrlModal from './components/modals/FileUploadZipUrlModal.vue'
 import { useFileSearch } from './composables/file-search'
 import { useFileSelection } from './composables/file-selection'
 import { useFileSorting } from './composables/file-sorting'
@@ -298,16 +291,6 @@ defineProps<{
 
 const { addNotification } = injectNotificationManager()
 const ctx = injectFileManager()
-
-const editorComponent = shallowRef<Component | null>(null)
-import('vue3-ace-editor')
-    .then(async (mod) => {
-        await Promise.all([import('#ui/utils/ace-theme'), import('#ui/utils/ace-mode-log.ts')])
-        editorComponent.value = mod.VAceEditor
-    })
-    .catch((error) => {
-        console.error('Failed to load the code editor:', error)
-    })
 
 const baseId = `files-${Math.random().toString(36).slice(2, 9)}`
 
@@ -373,7 +356,6 @@ const renameItemModal = ref<InstanceType<typeof FileRenameItemModal>>()
 const moveItemModal = ref<InstanceType<typeof FileMoveItemModal>>()
 const deleteItemModal = ref<InstanceType<typeof FileDeleteItemModal>>()
 const uploadConflictModal = ref<InstanceType<typeof FileUploadConflictModal>>()
-const uploadZipUrlModal = ref<InstanceType<typeof FileUploadZipUrlModal>>()
 const contextMenuRef = ref<InstanceType<typeof FileContextMenu>>()
 
 const newItemType = ref<'file' | 'directory'>('file')
@@ -384,15 +366,18 @@ const unsavedChangesModal = ref<InstanceType<typeof FileUnsavedChangesModal>>()
 
 const hasUnsavedChanges = computed(() => fileEditorRef.value?.hasUnsavedChanges ?? false)
 
+/**
+ * Leaves only after the edits are discarded, or saved with nothing typed while
+ * the save ran. A failed save asks again and keeps the edits.
+ */
 async function confirmDiscardChanges(): Promise<boolean> {
-    if (!hasUnsavedChanges.value) return true
-    const result = await unsavedChangesModal.value?.prompt()
-    if (result === 'save') {
-        if (isBusy.value) return false
+    while (hasUnsavedChanges.value) {
+        const result = await unsavedChangesModal.value?.prompt()
+        if (result === 'discard') return true
+        if (result !== 'save' || isBusy.value) return false
         await fileEditorRef.value?.saveFileContent(false)
-        return true
     }
-    return result === 'discard'
+    return true
 }
 
 // Navigation
@@ -568,11 +553,6 @@ function showCreateModal(type: 'file' | 'directory') {
     if (isBusy.value) return
     newItemType.value = type
     createItemModal.value?.show()
-}
-
-function showUnzipFromUrlModal(cf: boolean) {
-    if (isBusy.value) return
-    uploadZipUrlModal.value?.show(cf)
 }
 
 function showRenameModal(item: FileItem) {

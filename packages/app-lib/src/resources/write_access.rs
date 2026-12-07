@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 use super::{plans::OperationDraft, *};
 use std::collections::HashSet;
 use std::path::Path;
@@ -50,6 +53,8 @@ pub(crate) fn review_at_root(
             entry_id: Some(action.entry_id.clone()),
             blocking: !skip,
             message: action.target_relative_path.clone(),
+            conflict: None,
+            context: None,
         });
         if skip {
             skipped.insert(action.entry_id.clone());

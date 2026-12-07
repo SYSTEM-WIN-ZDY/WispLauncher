@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 //! Versioned ore candidates computed exclusively by xpple/cubiomes.
 
 use super::{Dimension, Edition, parse_seed, resolve_java_version};
@@ -101,6 +104,20 @@ pub fn supports_ores(version_code: i32, dimension: Dimension) -> bool {
 
 pub fn scan_ores(request: OreScanRequest) -> io::Result<Vec<OreChunkResult>> {
     scan_ores_with_budget(request, 4096)
+}
+
+/// Like [`scan_ores`], but the native loop polls `canceled(request_id)` and
+/// stops at its next check with an `Interrupted` error.
+pub fn scan_ores_cancellable(
+    request: OreScanRequest,
+    request_id: u64,
+    canceled: extern "C" fn(u64) -> i32,
+) -> io::Result<Vec<OreChunkResult>> {
+    scan_ores_with_budget_cancellable(
+        request,
+        4096,
+        Some((request_id, canceled)),
+    )
 }
 
 pub(super) fn scan_ores_with_budget(

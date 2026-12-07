@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup lang="ts">
 import { CodeIcon, ExternalIcon, ImageIcon, InfoIcon } from '@modrinth/assets'
 import { Button, defineMessages, NewModal, useVIntl } from '@modrinth/ui'
@@ -45,7 +48,7 @@ const messages = defineMessages({
     disclaimerBody: {
         id: 'app.lab.recipe-generator.copyright.disclaimer-body',
         defaultMessage:
-            'Minecraft assets are Copyright Mojang Studios / Microsoft and are used only to identify compatible content. WispLauncher is not affiliated with or endorsed by Mojang Studios or Microsoft.',
+            'Minecraft assets are Copyright Mojang Studios / Microsoft and are used only to identify compatible content. Axolotl Launcher is not affiliated with or endorsed by Mojang Studios or Microsoft.',
     },
 })
 

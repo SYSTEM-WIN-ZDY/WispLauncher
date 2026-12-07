@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup lang="ts">
 import {
     ChevronDownIcon,
@@ -20,6 +23,7 @@ import {
 import { computed, nextTick, ref, useTemplateRef } from 'vue'
 
 import InstanceIcon from '@/components/ui/InstanceIcon.vue'
+import { errorText } from '@/helpers/error-text'
 import { list } from '@/helpers/instance'
 import type { GameInstance } from '@/helpers/types.d.ts'
 import {
@@ -78,7 +82,7 @@ const messages = defineMessages({
     },
     noSchematics: {
         id: 'app.lab.schematic-preview.instance-picker.empty',
-        defaultMessage: 'No .litematic or .schem files were found in this instance.',
+        defaultMessage: 'No schematic files were found in this instance.',
     },
     noMatchingSchematics: {
         id: 'app.lab.schematic-preview.instance-picker.no-matching-schematics',
@@ -169,7 +173,7 @@ async function loadFiles(instanceId = selectedInstanceId.value) {
     } catch (caught) {
         if (request !== fileRequest || instanceId !== selectedInstanceId.value) return
         files.value = []
-        error.value = caught instanceof Error ? caught.message : String(caught)
+        error.value = errorText(caught)
     } finally {
         if (request === fileRequest) loadingFiles.value = false
     }
@@ -206,7 +210,7 @@ async function show(preferredInstanceId?: string) {
     } catch (caught) {
         instances.value = []
         files.value = []
-        error.value = caught instanceof Error ? caught.message : String(caught)
+        error.value = errorText(caught)
     } finally {
         loadingInstances.value = false
         await nextTick()
@@ -336,12 +340,12 @@ defineExpose({ show })
             <template v-else>
                 <div class="flex min-w-0 items-center gap-3">
                     <Button
+                        v-tooltip="formatMessage(messages.back)"
                         type="quiet"
                         size="2xs"
                         circular
                         icon-only
                         :aria-label="formatMessage(messages.back)"
-                        :title="formatMessage(messages.back)"
                         @click="backToInstances"
                         ><ChevronLeftIcon />
                     </Button>
@@ -406,11 +410,11 @@ defineExpose({ show })
                             <template v-for="row in visibleItems" :key="rowKey(row)">
                                 <button
                                     v-if="row.kind === 'folder'"
+                                    v-tooltip="row.path"
                                     type="button"
                                     role="listitem"
                                     class="flex h-16 w-full cursor-pointer items-center gap-3 border-0 border-b border-solid border-surface-5 bg-transparent py-2 pr-3 text-left text-[var(--color-text-default)] transition-colors last:border-b-0 hover:bg-surface-4 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-brand-shadow"
                                     :style="rowPadding(row.depth)"
-                                    :title="row.path"
                                     :aria-expanded="row.expanded"
                                     :aria-label="
                                         formatMessage(
@@ -451,11 +455,11 @@ defineExpose({ show })
                                 </button>
                                 <button
                                     v-else
+                                    v-tooltip="row.file.relativePath"
                                     type="button"
                                     role="listitem"
                                     class="flex h-16 w-full cursor-pointer items-center gap-3 border-0 border-b border-solid border-surface-5 bg-transparent py-2 pr-3 text-left text-[var(--color-text-default)] transition-colors last:border-b-0 hover:bg-surface-4 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-brand-shadow"
                                     :style="rowPadding(row.depth)"
-                                    :title="row.file.relativePath"
                                     :aria-label="
                                         formatMessage(messages.openSchematic, {
                                             name: row.file.relativePath,

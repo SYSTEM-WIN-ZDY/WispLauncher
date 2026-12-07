@@ -1,4 +1,7 @@
-const NAV_SHORTCUT_STORAGE_PREFIX = 'wisp-shortcut-nav-'
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
+const NAV_SHORTCUT_STORAGE_PREFIX = 'axolotl-shortcut-nav-'
 
 /**
  * Whether a navigation shortcut is enabled. Shortcuts are off by default;

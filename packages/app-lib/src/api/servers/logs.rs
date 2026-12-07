@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 //! Console output buffering and streaming for servers.
 
 use base64::Engine;
@@ -14,7 +17,7 @@ use crate::state::{clear_log_buffer, push_log_line};
 const MAX_PTY_LINE_BYTES: usize = 256 * 1024;
 const MAX_SERVER_LOG_LINE_BYTES: usize = 64 * 1024;
 const SERVER_LOG_TRUNCATION_MARKER: &str =
-    " … [log output truncated by WispLauncher] … ";
+    " … [log output truncated by Axolotl] … ";
 
 async fn read_bounded_server_log_line<R>(
     reader: &mut R,
@@ -403,7 +406,7 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        assert!(first.contains("truncated by WispLauncher"));
+        assert!(first.contains("truncated by Axolotl"));
         assert!(first.len() <= MAX_SERVER_LOG_LINE_BYTES);
         assert_eq!(second, "next\n");
     }

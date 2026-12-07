@@ -1,4 +1,8 @@
-import { invoke } from '@tauri-apps/api/core'
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
+import { invoke } from '@/helpers/invoke'
 
 import { restoreCachedUrls } from './download-url'
 import {

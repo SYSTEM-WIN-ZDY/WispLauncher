@@ -1,3 +1,7 @@
+<!-- SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors -->
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <template>
     <SmartClickable ref="cardRef" class="w-full project-card-container">
         <template v-if="link" #clickable>
@@ -16,7 +20,14 @@
                 { 'project-card--compact-server': isServerProject },
             ]"
         >
-            <Avatar :src="iconUrl" size="48px" class="ease-brightness" no-shadow />
+            <Avatar
+                loading="lazy"
+                decoding="async"
+                :src="iconUrl"
+                size="48px"
+                class="ease-brightness"
+                no-shadow
+            />
             <div class="project-card--compact__identity flex min-w-0 flex-col justify-center gap-1">
                 <div class="flex min-w-0 items-center gap-2">
                     <ProjectCardTitle :title="title" dense />
@@ -76,7 +87,7 @@
             </div>
             <ProjectCardStats
                 v-if="downloads !== undefined"
-                class="project-card--compact__downloads gap-1 text-[13px] [&>svg]:size-4"
+                class="project-card--compact__downloads gap-1 whitespace-nowrap text-[13px] [&>svg]:size-4"
                 :downloads="downloads"
             />
             <ProjectCardDate
@@ -87,7 +98,7 @@
             />
             <div
                 v-if="!!$slots.actions"
-                class="flex justify-end gap-1 empty:hidden smart-clickable:allow-pointer-events"
+                class="project-card--compact__actions col-start-[-2] flex justify-end gap-1 empty:hidden smart-clickable:allow-pointer-events"
             >
                 <slot name="actions" />
             </div>
@@ -98,21 +109,21 @@
                 class="relative bg-project-gradient overflow-clip aspect-[2/1] w-full border-0 border-b-[1px] border-solid border-surface-4"
             >
                 <img
-                    v-if="banner"
+                    v-if="banner && !bannerFailed"
+                    :key="banner"
+                    loading="lazy"
+                    decoding="async"
                     :src="banner"
                     alt=""
                     class="absolute w-full h-full inset-0 object-cover object-center"
-                />
-                <img
-                    v-else
-                    src="https://cdn-raw.modrinth.com/landing-new/landing.webp"
-                    alt=""
-                    class="absolute w-full h-full inset-0 object-cover object-center opacity-70 scale-[200%]"
+                    @error="bannerFailed = true"
                 />
             </div>
             <div class="p-4 flex flex-col gap-3 grow">
                 <div class="flex gap-3">
                     <Avatar
+                        loading="lazy"
+                        decoding="async"
                         :src="iconUrl"
                         size="96px"
                         class="project-card__icon ease-brightness"
@@ -221,6 +232,8 @@
             ]"
         >
             <Avatar
+                loading="lazy"
+                decoding="async"
                 :src="iconUrl"
                 size="100px"
                 class="project-card__icon grid-project-card-list__icon ease-brightness"
@@ -321,7 +334,7 @@
 import type { ProjectStatus } from '@modrinth/utils'
 import { useElementSize } from '@vueuse/core'
 import dayjs from 'dayjs'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import type { RouteLocationRaw } from 'vue-router'
 
 import { AutoLink, Avatar } from '../../base'
@@ -391,11 +404,19 @@ const props = defineProps<{
     environment?: ProjectCardEnvironmentProps
     status?: ProjectStatus
     maxTags?: number
+    sourceLabel?: string
     providers?: ('modrinth' | 'curseforge' | 'mcarchive' | 'planet_minecraft')[]
     provider?: 'modrinth' | 'curseforge' | 'mcarchive' | 'planet_minecraft'
 }>()
 
+const bannerFailed = ref(false)
+watch(
+    () => props.banner,
+    () => (bannerFailed.value = false),
+)
+
 const providerLabels = computed(() => {
+    if (props.sourceLabel) return [props.sourceLabel]
     const names = {
         modrinth: 'Modrinth',
         curseforge: 'CurseForge',
@@ -413,7 +434,7 @@ const baseCardStyle =
     'w-full h-full border-[1px] border-solid border-surface-4 overflow-hidden bg-surface-3 rounded-2xl transition-all smart-clickable:outline-on-focus smart-clickable:highlight-on-hover'
 
 const compactCardStyle =
-    'w-full h-16 border-[1px] border-solid border-surface-4 overflow-hidden bg-surface-2 rounded-lg px-2 py-[7px] grid grid-cols-[48px_minmax(0,1fr)_5rem_10rem_4.5rem_4.5rem_5.5rem] items-center gap-3 transition-all smart-clickable:outline-on-focus smart-clickable:highlight-on-hover'
+    'w-full h-16 border-[1px] border-solid border-surface-4 overflow-hidden bg-surface-2 rounded-lg px-2 py-[7px] grid grid-cols-[48px_minmax(0,1fr)_5rem_10rem_5rem_4.5rem_auto] items-center gap-3 transition-all smart-clickable:outline-on-focus smart-clickable:highlight-on-hover'
 
 const updatedDate = computed(() =>
     props.dateUpdated ? dayjs(props.dateUpdated).toDate() : undefined,
@@ -530,12 +551,12 @@ const cssColor = computed(() => {
 }
 
 .project-card--compact-server {
-    grid-template-columns: 48px minmax(0, 1fr) minmax(0, auto) auto;
+    grid-template-columns: 48px minmax(0, 1fr) minmax(0, auto) auto auto;
 }
 
 @container (width < 720px) {
     .project-card--compact {
-        grid-template-columns: 48px minmax(0, 1fr) 5rem 4.5rem 4.5rem 5.5rem;
+        grid-template-columns: 48px minmax(0, 1fr) 5rem 5rem 4.5rem auto;
     }
 
     .project-card--compact__tags {
@@ -545,7 +566,7 @@ const cssColor = computed(() => {
 
 @container (width < 600px) {
     .project-card--compact {
-        grid-template-columns: 48px minmax(0, 1fr) 5rem 4.5rem 5.5rem;
+        grid-template-columns: 48px minmax(0, 1fr) 5rem 5rem auto;
     }
 
     .project-card--compact__date {
@@ -555,7 +576,7 @@ const cssColor = computed(() => {
 
 @container (width < 520px) {
     .project-card--compact {
-        grid-template-columns: 48px minmax(0, 1fr) 5rem 5.5rem;
+        grid-template-columns: 48px minmax(0, 1fr) 5rem auto;
     }
 
     .project-card--compact__downloads {
@@ -565,7 +586,7 @@ const cssColor = computed(() => {
 
 @container (width < 440px) {
     .project-card--compact {
-        grid-template-columns: 48px minmax(0, 1fr) 5.5rem;
+        grid-template-columns: 48px minmax(0, 1fr) auto;
     }
 
     .project-card--compact__provider {
@@ -575,7 +596,7 @@ const cssColor = computed(() => {
 
 @container (width < 720px) {
     .project-card--compact-server {
-        grid-template-columns: 48px minmax(0, 1fr) auto;
+        grid-template-columns: 48px minmax(0, 1fr) auto auto;
     }
 }
 
@@ -652,13 +673,15 @@ const cssColor = computed(() => {
 
 /*noinspection CssUnresolvedCustomProperty*/
 .bg-project-gradient {
-    --_gradient-start: var(--_project-color, #000);
-    --_gradient-end: var(--_project-color, #000);
-    @supports (background-color: oklch(from var(--_project-color, #000) l c h)) {
+    --_gradient-start: var(--_project-color, var(--surface-4));
+    --_gradient-end: var(--_project-color, var(--surface-4));
+    @supports (background-color: oklch(from var(--_project-color, var(--surface-4)) l c h)) {
         --_gradient-start: oklch(
-            from var(--_project-color, #000) calc(l * 0.8) calc(c * 0.8) calc(h + 15)
+            from var(--_project-color, var(--surface-4)) calc(l * 0.8) calc(c * 0.8) calc(h + 15)
         );
-        --_gradient-end: oklch(from var(--_project-color, #000) calc(l * 0.5) calc(c * 0.9) h);
+        --_gradient-end: oklch(
+            from var(--_project-color, var(--surface-4)) calc(l * 0.5) calc(c * 0.9) h
+        );
     }
     background-color: var(--_gradient-start);
     background-image: linear-gradient(

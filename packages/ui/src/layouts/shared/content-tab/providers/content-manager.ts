@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import type { ComputedRef, Ref } from 'vue'
 import type { RouteLocationRaw } from 'vue-router'
 
@@ -61,6 +65,7 @@ export interface ContentManagerContext {
     toggleEnabled: (item: ContentItem) => Promise<void>
     deleteItem: (item: ContentItem) => Promise<void>
     refresh: () => Promise<void>
+    refreshStatus?: Ref<string | null> | ComputedRef<string | null>
     browse: () => void
     uploadFiles: () => void
 

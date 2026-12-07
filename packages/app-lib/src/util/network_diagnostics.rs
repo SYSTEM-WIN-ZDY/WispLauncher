@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 //! Bounded, read-only probes for the launcher's public service endpoints.
 
 use crate::util::download_dns::DownloadDnsResolver;
@@ -135,7 +138,7 @@ async fn probe_connection(
         Some(proxy),
     )?);
     // A fresh client avoids reporting a warm pool's timings as a new connection.
-    let builder = reqwest::Client::builder()
+    let builder = crate::util::http::client_builder()
         .dns_resolver(Arc::clone(&resolver))
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(12))

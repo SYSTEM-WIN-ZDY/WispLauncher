@@ -1,3 +1,7 @@
+<!-- SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors -->
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup lang="ts">
 import {
     CopyIcon,
@@ -391,7 +395,7 @@ const messages = defineMessages({
     },
     gameDirManagedNote: {
         id: 'instance.settings.tabs.general.game-dir.managed-note',
-        defaultMessage: 'This instance uses the Wisp-managed folder.',
+        defaultMessage: 'This instance uses the Axolotl-managed folder.',
     },
     gameDirExternalNote: {
         id: 'instance.settings.tabs.general.game-dir.external-note',

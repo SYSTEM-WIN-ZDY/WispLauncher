@@ -1,9 +1,13 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 /**
  * All theseus API calls return serialized values (both return values and errors);
  * So, for example, addDefaultInstance creates a blank instance object, where the Rust struct is serialized,
  *  and deserialized into a usable JS object.
  */
-import { invoke } from '@tauri-apps/api/core'
+import { invoke } from '@/helpers/invoke'
 
 import {
     install_cancel_import_plan,
@@ -11,7 +15,7 @@ import {
     install_start_import_plan,
 } from './install'
 
-/** Create a Wisp record that directly manages an external version folder. */
+/** Create an Axolotl record that directly manages an external version folder. */
 export async function create_direct_link_instance(
     name,
     launcherType,

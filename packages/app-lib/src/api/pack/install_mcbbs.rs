@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 //! Installer for MCBBS modpacks.
 //!
 //! MCBBS packs are zips carrying either an `mcbbs.packmeta` file or a
@@ -271,18 +274,18 @@ pub(crate) async fn install_mcbbs_pack_with_reporter(
         lite_loader_as_adjunct
     {
         Some(
-			crate::launcher::get_loader_version_from_profile(
-				&game_version,
-				ModLoader::LiteLoader,
-				Some(&requested_version),
-			)
-			.await?
-			.ok_or_else(|| {
-				crate::ErrorKind::InputError(format!(
-					"No LiteLoader version {requested_version} supports Minecraft {game_version}"
-				))
-			})?,
-		)
+            crate::launcher::get_loader_version_from_profile(
+                &game_version,
+                ModLoader::LiteLoader,
+                Some(&requested_version),
+            )
+            .await?
+            .ok_or_else(|| {
+                crate::ErrorKind::InputError(format!(
+                    "No LiteLoader version {requested_version} supports Minecraft {game_version}"
+                ))
+            })?,
+        )
     } else {
         None
     };

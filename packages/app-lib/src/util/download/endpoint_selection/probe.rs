@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 use super::model::{
     EndpointCandidate, ProbeFailure, ProbeTarget, Protocol, ThroughputSample,
 };
@@ -87,7 +90,7 @@ impl ProbeSession {
         let builder = probe_client_builder(&candidate, &target);
         #[cfg(test)]
         let builder = if let Some((_, root)) = fixture {
-            builder.add_root_certificate(root)
+            builder.tls_certs_only([root])
         } else {
             builder
         };

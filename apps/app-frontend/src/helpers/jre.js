@@ -1,9 +1,13 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 /**
  * All theseus API calls return serialized values (both return values and errors);
  * So, for example, addDefaultInstance creates a blank instance object, where the Rust struct is serialized,
  *  and deserialized into a usable JS object.
  */
-import { invoke } from '@tauri-apps/api/core'
+import { invoke } from '@/helpers/invoke'
 
 /*
 
@@ -20,6 +24,14 @@ export async function get_java_versions() {
 
 export async function get_java_default_versions() {
     return await invoke('plugin:jre|get_java_default_versions')
+}
+
+export async function get_java_selection_info(path) {
+    return await invoke('plugin:jre|get_java_selection_info', { path })
+}
+
+export async function approve_java_selection(path, volumeId) {
+    return await invoke('plugin:jre|approve_java_selection', { path, volumeId })
 }
 
 export async function set_java_version(javaVersion) {
@@ -69,13 +81,6 @@ export async function test_jre(path, majorVersion) {
 // Automatically installs specified java version
 export async function auto_install_java(javaVersion) {
     return await invoke('plugin:jre|jre_auto_install_java', { javaVersion })
-}
-
-export async function respond_to_java_download_confirmation(requestId, approved) {
-    return await invoke('plugin:jre|jre_respond_to_download_confirmation', {
-        requestId,
-        approved,
-    })
 }
 
 export async function list_java_distribution_versions(distribution) {

@@ -1,8 +1,21 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import { computed, ref } from 'vue'
+
+import { recordEvent } from '@/helpers/observability'
 
 export const APP_UPDATE_POPUP_DELAY_MS = 24 * 60 * 60 * 1000
 
 const UPDATE_PROMPT_STORAGE_KEY = 'modrinth-app-update-prompt-state'
+
+/**
+ * How this install applies an update: the updater replaces the app, apt or rpm
+ * reinstalls its package, and a manual install (a copy the launcher cannot
+ * replace, such as a source build or a converted package) only reports it.
+ */
+export type AppUpdateInstallMethod = 'updater' | 'apt' | 'rpm' | 'manual'
 
 export interface AppUpdate {
     rid: number
@@ -10,6 +23,7 @@ export interface AppUpdate {
     currentVersion?: string
     publishedAt?: string
     forceUpdate?: boolean
+    installMethod?: AppUpdateInstallMethod
 }
 
 interface UpdatePromptState {
@@ -58,6 +72,7 @@ export const appUpdateState = {
     updatesPaused,
     downloadProgress: computed(() => progress.value),
     downloadPercent: computed(() => Math.trunc(progress.value * 100)),
+    manualInstall: computed(() => availableUpdate.value?.installMethod === 'manual'),
     isVisible: computed(
         () =>
             !!availableUpdate.value &&
@@ -175,11 +190,13 @@ export async function checkForAppUpdate(): Promise<AppUpdateCheckResult> {
 export async function downloadAvailableAppUpdate(): Promise<void> {
     recordAppUpdateUserAction(undefined, 'available')
     await actions.download?.()
+    recordEvent('app_update', { source: 'download' })
 }
 
 export async function installAvailableAppUpdate(): Promise<void> {
     recordAppUpdateUserAction(undefined, 'downloaded')
     await actions.install?.()
+    recordEvent('app_update', { source: 'install' })
 }
 
 export async function openAppUpdateChangelog(

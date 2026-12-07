@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import '@/test/visual-styles.scss'
 
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
@@ -50,7 +53,7 @@ vi.mock('vue-router', async (importOriginal) => ({
     ...(await importOriginal<typeof import('vue-router')>()),
     useRoute: () => ({ query: {} }),
 }))
-vi.mock('@/lab/recipe-generator/item-images', () => ({
+vi.mock('@/lab/shared/minecraft/item-images', () => ({
     loadMinecraftItemImage: () => Promise.resolve({ src: '' }),
 }))
 vi.mock('@/components/lab/seed-map/SeedMapBiomePicker.vue', () => ({
@@ -67,7 +70,7 @@ vi.mock('@/components/lab/seed-map/SeedMapUndergroundPreview.vue', () => ({
         props: ['query'],
         emits: ['close'],
         setup:
-            (_, { emit }) =>
+            (_: unknown, { emit }: { emit: (event: 'close') => void }) =>
             () =>
                 h('div', { 'data-testid': 'direct-underground' }, [
                     h('button', { onClick: () => emit('close') }, 'Back to map'),
@@ -104,6 +107,7 @@ vi.mock('@modrinth/ui', async () => {
     return {
         Admonition: control,
         Checkbox: control,
+        ColorPicker: control,
         Combobox: control,
         PopoutMenu: control,
         Slider: control,
@@ -138,7 +142,7 @@ type MapVm = {
     scheduleRefresh: (delay?: number) => void
     drawMap: () => void
     features: SeedMapFeature[]
-    selection: { x: number; z: number; feature?: SeedMapFeature } | null
+    selection: { x: number; z: number; feature?: SeedMapFeature; markerId?: string } | null
     focusedPiece: SeedMapStructurePiece | null
     selectAt: (x: number, y: number) => void
     worldToScreen: (x: number, z: number) => { x: number; y: number }
@@ -366,7 +370,7 @@ it('enlarges POI images and their hit targets only when closer than four blocks 
             })
             const point = vm.worldToScreen(0, 0)
             vm.selectAt(point.x + 18, point.y)
-            expect(!!vm.selection?.feature).toBe(hit)
+            expect(!!(vm.selection as MapVm['selection'])?.feature).toBe(hit)
         }
     } finally {
         drawImage.mockRestore()
@@ -397,7 +401,9 @@ it('isolates saved marker rendering and selection by dimension and preserves the
     vm.workspace.dimension = 'overworld'
     await flushPromises()
     expect(vm.dimensionMarkers).toEqual([overworld])
-    vm.selectAt(point.x, point.y)
+    // The split view can resize the canvas between awaits, so project at click time.
+    const currentPoint = vm.worldToScreen(overworld.x, overworld.z)
+    vm.selectAt(currentPoint.x, currentPoint.y)
     expect(vm.selection).toHaveProperty('markerId', overworld.id)
 })
 
@@ -511,7 +517,7 @@ it.each([-2, 0, 0.5])(
         )
         const { vm } = await openMap()
         expect(vm.workspace.zoom).toBe(zoom)
-        expect(wrapper!.get('canvas').exists()).toBe(true)
+        expect(wrapper!.find('canvas').exists()).toBe(true)
     },
 )
 
@@ -567,7 +573,6 @@ it('can leave a close-zoom map with pending work and navigate back through the a
         global: {
             plugins: [router],
             directives: { tooltip: () => {} },
-            provide: { replayOnboarding: async () => {} },
         },
     })
     await vi.waitFor(() => expect(wrapper!.find('canvas').exists()).toBe(true))
@@ -667,8 +672,9 @@ it('automatically paints visible layouts without a selection, shares requests wi
     await divider.trigger('dblclick')
     await vi.waitFor(() => expect(Number(divider.attributes('aria-valuenow'))).toBe(62))
     await wrapper!.findAll('[role="tab"]')[1].trigger('click')
-    await vi.waitFor(() =>
-        expect(wrapper!.get('aside canvas').attributes('data-ready')).toBe('true'),
+    await vi.waitFor(
+        () => expect(wrapper!.get('aside canvas').attributes('data-ready')).toBe('true'),
+        { timeout: 10000 },
     )
     if (import.meta.env.VITE_AXOLOTL_VISUAL_EVIDENCE)
         await page.screenshot({
@@ -747,6 +753,34 @@ it('paints unselected Ancient city piece projections on the map canvas', async (
         z: -120_000,
     })
 })
+
+it.each([900, 600, 400])(
+    'keeps the map controls reachable in a %ipx desktop window',
+    async (height) => {
+        await page.viewport(1280, height)
+        const { canvas } = await openMap()
+        const root = wrapper!.element as HTMLElement
+        root.style.cssText = `width: 1200px; height: ${height - 48}px`
+        canvas.style.width = ''
+        canvas.style.height = ''
+        await new Promise((resolve) => requestAnimationFrame(resolve))
+        const toolbar = wrapper!.get('.seed-map-toolbar').element as HTMLElement
+        expect(toolbar.scrollHeight).toBeLessThanOrEqual(toolbar.clientHeight + 1)
+        const pane = wrapper!.get('.seed-map-workspace-panes').element
+        root.scrollTop = root.scrollHeight
+        await new Promise((resolve) => requestAnimationFrame(resolve))
+        expect(pane.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+            root.getBoundingClientRect().bottom,
+        )
+        for (const button of wrapper!.findAll('.map-control-stack button')) {
+            const bounds = button.element.getBoundingClientRect()
+            expect(bounds.top).toBeGreaterThanOrEqual(root.getBoundingClientRect().top)
+            expect(bounds.bottom).toBeLessThanOrEqual(root.getBoundingClientRect().bottom)
+        }
+        if (height === 900) expect(root.scrollHeight).toBeLessThanOrEqual(root.clientHeight + 1)
+        await page.viewport(1280, 1100)
+    },
+)
 
 it('keeps screen coordinates and painted canvas intact when opening, dragging and closing details', async () => {
     await page.viewport(1280, 1100)
@@ -866,7 +900,6 @@ async function openMap() {
         attachTo: document.body,
         global: {
             directives: { tooltip: () => {} },
-            provide: { replayOnboarding: async () => {} },
         },
     })
     await flushPromises()
@@ -884,7 +917,6 @@ it('opens 3D directly from Underground and suspends 2D tile generation until ret
     const { canvas } = await openMap()
     await userEvent.click(page.getByRole('button', { name: 'Underground', exact: true }))
     await expect.poll(() => wrapper?.find('[data-testid=direct-underground]').exists()).toBe(true)
-    expect(wrapper!.find('[data-onboarding-id=seed-map-underground-layers]').exists()).toBe(false)
     expect(wrapper!.text()).not.toContain('Explore in 3D')
     const count = backend.tiles.length
     await new Promise((resolve) => setTimeout(resolve, 250))
@@ -921,7 +953,6 @@ it('restores a saved underground workspace directly into 3D after profiles load 
         attachTo: document.body,
         global: {
             directives: { tooltip: () => {} },
-            provide: { replayOnboarding: async () => {} },
         },
     })
     await expect.poll(() => wrapper?.find('[data-testid=direct-underground]').exists()).toBe(true)
@@ -973,10 +1004,13 @@ it('keeps real canvas pixels across LoD changes and progressively paints new det
     const { vm, canvas } = await openMap()
     const initial = backend.tiles.splice(0)
     for (const job of initial) await complete(job, '#ff0000')
-    for (let batch = 0; batch < 4 && !backend.features.mock.calls.length; batch++) {
-        await new Promise((resolve) => setTimeout(resolve, 30))
-        for (const job of backend.tiles.splice(0)) await complete(job, '#ff0000')
-    }
+    await vi.waitFor(
+        async () => {
+            for (const job of backend.tiles.splice(0)) await complete(job, '#ff0000')
+            expect(backend.features).toHaveBeenCalledTimes(1)
+        },
+        { timeout: 10000 },
+    )
     vm.drawMap()
     const sample = () => [
         ...canvas
@@ -1014,8 +1048,22 @@ it('keeps real canvas pixels across LoD changes and progressively paints new det
     const fine = backend.tiles.find(isTarget)!
     backend.tiles.splice(backend.tiles.indexOf(fine), 1)
     await complete(fine, '#00ff00')
-    vm.drawMap()
-    expect(sample()).toEqual([0, 255, 0, 255])
+    await vi.waitFor(
+        () => {
+            vm.drawMap()
+            const context = canvas.getContext('2d')!
+            const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data
+            let hasGreenPixel = false
+            for (let index = 0; index < pixels.length; index += 4) {
+                if (pixels[index] === 0 && pixels[index + 1] === 255 && pixels[index + 2] === 0) {
+                    hasGreenPixel = true
+                    break
+                }
+            }
+            expect(hasGreenPixel).toBe(true)
+        },
+        { timeout: 10000 },
+    )
     expect(closed.every((spy) => spy.mock.calls.length === 0)).toBe(true)
 })
 

@@ -1,4 +1,9 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import { ref } from 'vue'
+
+import { errorText } from '@/helpers/error-text'
 
 import { scanSeedMapOres, SEED_MAP_ENGINE_REVISION, type SeedMapEdition } from './backend.ts'
 import type { SeedMapDimension } from './biomes.ts'
@@ -152,7 +157,7 @@ export function useSeedMapOreLayer(options: {
             }
         } catch (error) {
             if (generation === refreshGeneration) {
-                options.onError(error instanceof Error ? error.message : String(error))
+                options.onError(errorText(error))
             }
         } finally {
             if (generation === refreshGeneration) {

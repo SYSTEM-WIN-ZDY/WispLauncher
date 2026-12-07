@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup lang="ts">
 import { DownloadIcon, FolderOpenIcon, XIcon } from '@modrinth/assets'
 import {
@@ -78,7 +81,7 @@ const messages = defineMessages({
     networkConnectionsHint: {
         id: 'app.settings.logs.export.modal.network-connections-hint',
         defaultMessage:
-            'Run fresh tests for all services using launcher network settings when exporting, including a short download sample.',
+            'Run fresh service tests using launcher network settings, including a short download sample. Also include captured file timings, request speeds and remote addresses when advanced download information is enabled.',
     },
     exporting: {
         id: 'app.settings.logs.export.modal.exporting',

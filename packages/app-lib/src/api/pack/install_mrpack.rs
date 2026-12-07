@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 use crate::State;
 use crate::api::content_search::{
     chinese_file_title_for_modrinth_slug, localized_content_relative_path,
@@ -16,18 +20,21 @@ use crate::pack::install_from::{
     EnvType, PackFile, PackFileHash, set_instance_information,
 };
 use crate::state::instances::ContentSourceKind;
-use crate::state::instances::adapters::sqlite::content_rows;
 use crate::state::{
     CachedEntry, ContentProviderRef, ModrinthHashMatch, ModrinthProjectId,
     ModrinthVersionId, Settings, SideType,
 };
 use crate::util::download::constants::AGGREGATE_FAILURE_PATH_CHAR_LIMIT;
 use crate::util::download::constants::AGGREGATE_FAILURE_PATH_LIMIT;
+use crate::util::download::constants::AUTO_RETRY_BACKOFF_DELAYS;
 use crate::util::download::constants::AUTO_RETRY_PASSES;
 use crate::util::download::constants::CONTENT_DATABASE_BATCH_SIZE;
 use crate::util::download::constants::CONTENT_DATABASE_FLUSH_INTERVAL;
+use crate::util::download::constants::FETCH_RETRY_JITTER_MAX;
+use crate::util::download::constants::FETCH_RETRY_JITTER_MIN;
 use crate::util::download::constants::FINALIZE_WAIT_TIMEOUT;
 use crate::util::download::constants::ITEM_FAILURE_REASON_CHAR_LIMIT;
+use crate::util::download::constants::LIVE_PROGRESS_MAX_WAIT;
 use crate::util::download::constants::NATIVE_CONTENT_FINALIZE_CONCURRENCY;
 use crate::util::download::constants::OVERRIDE_EXTRACTION_CONCURRENCY;
 use crate::util::fetch::{
@@ -40,6 +47,7 @@ use async_zip::base::read::{WithEntry, ZipEntryReader};
 use async_zip::tokio::read::fs::ZipFileReader as FsZipFileReader;
 use futures::StreamExt;
 use path_util::SafeRelativeUtf8UnixPathBuf;
+use rand::Rng;
 use std::collections::{HashMap, HashSet, VecDeque};
 #[cfg(test)]
 use std::fmt;
@@ -51,6 +59,7 @@ use std::sync::{
 };
 #[cfg(test)]
 use std::time::Duration;
+use std::time::Instant;
 
 use super::install_from::{CreatePack, CreatePackFile, PackFormat};
 use super::parallel_minecraft_install::ParallelMinecraftInstall;
@@ -60,9 +69,44 @@ use std::path::{Path, PathBuf};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{Mutex, Semaphore, mpsc};
 
+use crate::state::instances::adapters::sqlite::files;
+
 type ExtractProgressFn<'a> = dyn FnMut(u64) -> Pin<Box<dyn Future<Output = crate::Result<()>> + Send + 'a>>
     + Send
     + 'a;
+
+#[derive(Default)]
+struct OverrideProgressThrottle {
+    last_reported_bytes: u64,
+    last_report_elapsed_ms: u64,
+}
+
+impl OverrideProgressThrottle {
+    fn should_report(
+        &mut self,
+        current: u64,
+        total: u64,
+        byte_delta: u64,
+        elapsed_ms: u64,
+    ) -> bool {
+        if current <= self.last_reported_bytes {
+            return false;
+        }
+        let crossed_bucket =
+            current / byte_delta > self.last_reported_bytes / byte_delta;
+        let maximum_wait_ms = LIVE_PROGRESS_MAX_WAIT.as_millis() as u64;
+        if current < total
+            && !crossed_bucket
+            && elapsed_ms.saturating_sub(self.last_report_elapsed_ms)
+                < maximum_wait_ms
+        {
+            return false;
+        }
+        self.last_reported_bytes = current;
+        self.last_report_elapsed_ms = elapsed_ms;
+        true
+    }
+}
 
 struct MrpackVerificationTask {
     project: PackFile,
@@ -185,7 +229,7 @@ pub(crate) enum MrpackInstallOutcome {
     WaitingForUser(InstallPauseReason),
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct OverrideExtractionSpec {
     index: usize,
     entry_name: String,
@@ -201,20 +245,39 @@ struct ExtractedOverride {
     hash: String,
 }
 
-fn override_extraction_groups(
+fn resolve_override_targets(
     specs: Vec<OverrideExtractionSpec>,
-) -> Vec<Vec<OverrideExtractionSpec>> {
-    let mut groups: Vec<Vec<OverrideExtractionSpec>> = Vec::new();
-    let mut positions = HashMap::<PathBuf, usize>::new();
+    client_prefix: &str,
+    fold_case: bool,
+) -> crate::Result<Vec<OverrideExtractionSpec>> {
+    let mut targets: Vec<OverrideExtractionSpec> = Vec::new();
+    let mut positions = HashMap::new();
     for spec in specs {
-        if let Some(&index) = positions.get(&spec.target_path) {
-            groups[index].push(spec);
+        let key = if fold_case {
+            spec.relative_path.to_uppercase()
         } else {
-            positions.insert(spec.target_path.clone(), groups.len());
-            groups.push(vec![spec]);
+            spec.relative_path.clone()
+        };
+        if let Some(&index) = positions.get(&key) {
+            let previous: &OverrideExtractionSpec = &targets[index];
+            if previous.relative_path != spec.relative_path {
+                return Err(crate::ErrorKind::InputError(format!(
+                    "Conflicting MRPack override paths: {} and {}",
+                    previous.entry_name, spec.entry_name,
+                ))
+                .into());
+            }
+            if !previous.entry_name.starts_with(client_prefix)
+                || spec.entry_name.starts_with(client_prefix)
+            {
+                targets[index] = spec;
+            }
+        } else {
+            positions.insert(key, targets.len());
+            targets.push(spec);
         }
     }
-    groups
+    Ok(targets)
 }
 
 fn mrpack_override_staging_path(target_path: &Path) -> PathBuf {
@@ -262,11 +325,11 @@ async fn persist_modpack_record_batch(
         }
         permit = state.acquire_install_db_permit() => permit?,
     };
-    crate::state::instances::commands::record_project_files_atomic_with_permit(
+    crate::state::instances::commands::record_mrpack_files(
         instance_id,
         &records,
-        &[],
-        Some(database_permit),
+        database_permit,
+        crate::state::instances::commands::MrpackFileSource::Download,
         &state,
     )
     .await
@@ -360,6 +423,19 @@ fn bounded_text(value: &str, max_chars: usize) -> String {
 
 fn estimated_file_max_attempts(file: &PackFile) -> usize {
     file.downloads.len().saturating_mul(2).max(1)
+}
+
+/// Delay before an automatic retry pass. Retried files re-enter the same
+/// native download pool, so a bounded, jittered wait keeps a saturated pool
+/// from being queued behind itself.
+fn retry_pass_delay(pass: usize) -> std::time::Duration {
+    let base = AUTO_RETRY_BACKOFF_DELAYS
+        .get(pass)
+        .copied()
+        .unwrap_or(*AUTO_RETRY_BACKOFF_DELAYS.last().unwrap());
+    let jitter = rand::thread_rng()
+        .gen_range(FETCH_RETRY_JITTER_MIN..=FETCH_RETRY_JITTER_MAX);
+    std::time::Duration::from_secs_f64(base.as_secs_f64() * jitter)
 }
 
 async fn collect_required_file_failures_concurrently<T, F, Fut>(
@@ -491,7 +567,7 @@ async fn resolve_chinese_titles_by_sha1(
     let projects = match CachedEntry::get_project_many(
         &project_ids,
         None,
-        &state.pool,
+        state.cache_pool(),
         &state.api_semaphore,
     )
     .await
@@ -830,24 +906,20 @@ where
 {
     let _permit = semaphore.0.acquire().await?;
 
-    if let Some(parent) = path.parent() {
-        io::create_dir_all(parent).await?;
-    }
-
     let parent = path.parent().ok_or_else(|| {
         io::IOError::from(std::io::Error::other(
             "could not get parent directory for temporary file",
         ))
     })?;
-    let temp_path = tempfile::NamedTempFile::new_in(parent)
+    io::create_dir_all(parent).await?;
+    let (file, temp_path) = tempfile::Builder::new()
+        .make_in(parent, |path| std::fs::File::create_new(path))
         .map_err(|e| io::IOError::with_path(e, parent))?
-        .into_temp_path();
+        .into_parts();
 
     // Only replace the profile file after the ZIP entry has passed its CRC check.
     let expected_crc32 = reader.entry().crc32();
-    let mut file = tokio::fs::File::create(&temp_path)
-        .await
-        .map_err(|e| io::IOError::with_path(e, &temp_path))?;
+    let mut file = tokio::fs::File::from_std(file);
     let mut hasher = sha1_smol::Sha1::new();
     let mut size = 0;
     let mut buffer = vec![0; 262144];
@@ -881,16 +953,18 @@ where
     {
         progress(pending_progress).await?;
     }
+    file.flush()
+        .await
+        .map_err(|e| io::IOError::with_path(e, &temp_path))?;
     drop(file);
 
     if reader.compute_hash() != expected_crc32 {
         return Err(async_zip::error::ZipError::CRC32CheckError.into());
     }
 
-    temp_path.persist(path).map_err(|e| {
-        let tempfile::PathPersistError { error, .. } = e;
-        io::IOError::with_path(error, path)
-    })?;
+    tokio::fs::rename(&temp_path, path)
+        .await
+        .map_err(|error| io::IOError::with_path(error, path))?;
 
     Ok((size, hasher.digest().to_string()))
 }
@@ -902,6 +976,7 @@ pub(crate) async fn install_zipped_mrpack_files_with_reporter(
     reporter: InstallProgressReporter,
 ) -> crate::Result<MrpackInstallOutcome> {
     let state = &State::get().await?;
+    let cache_generation = state.resource_cache().generation().await;
 
     let file = create_pack.file;
     let description = create_pack.description.clone();
@@ -970,6 +1045,37 @@ pub(crate) async fn install_zipped_mrpack_files_with_reporter(
         )
         .into());
     }
+    let override_specs = resolve_override_targets(
+        zip_reader
+            .file()
+            .entries()
+            .iter()
+            .enumerate()
+            .filter_map(|(index, file)| {
+                let filename = file.filename().as_str().unwrap_or_default();
+                ((filename.starts_with(&overrides_prefix)
+                    || filename.starts_with(&client_overrides_prefix))
+                    && !filename.ends_with('/'))
+                .then(|| {
+                    let relative_path =
+                        override_relative_path(filename, &archive_base)?;
+                    Ok(OverrideExtractionSpec {
+                        index,
+                        entry_name: filename.to_string(),
+                        crc32: file.crc32(),
+                        uncompressed_size: file.uncompressed_size(),
+                        target_path: io::safe_relative_join(
+                            &instance_full_path,
+                            &relative_path,
+                        )?,
+                        relative_path,
+                    })
+                })
+            })
+            .collect::<crate::Result<Vec<_>>>()?,
+        &client_overrides_prefix,
+        cfg!(any(target_os = "windows", target_os = "macos")),
+    )?;
 
     reporter
         .update(InstallPhaseId::ResolvingPack, None, modpack_details.clone())
@@ -1064,7 +1170,7 @@ pub(crate) async fn install_zipped_mrpack_files_with_reporter(
         Arc::new(Mutex::new(None::<HashMap<String, ModrinthHashMatch>>));
     let file_infos_loading = Arc::new(Mutex::new(()));
     let chinese_naming_enabled =
-        Settings::get(&state.pool).await?.locale == "zh-CN";
+        Settings::get(&state.data).await?.locale == "zh-CN";
     let chinese_titles_by_sha1 = Arc::new(if chinese_naming_enabled {
         // Chinese titles shape the on-disk file names, so they must be known
         // before any download starts. All other installs resolve them lazily
@@ -1073,7 +1179,7 @@ pub(crate) async fn install_zipped_mrpack_files_with_reporter(
             &file_infos_by_hash,
             &file_infos_loading,
             &file_info_hashes,
-            &state.pool,
+            state.cache_pool(),
             &state.api_semaphore,
         )
         .await;
@@ -1089,12 +1195,12 @@ pub(crate) async fn install_zipped_mrpack_files_with_reporter(
         &file_infos_by_hash,
         &file_infos_loading,
         &file_info_hashes,
-        &state.pool,
+        state.cache_pool(),
         &state.api_semaphore,
     )
     .await;
     let existing_paths_by_original = Arc::new(
-        content_rows::get_instance_files(&instance_id, &state.pool)
+        files::get_instance_files(&instance_id, &state.pool)
             .await?
             .into_iter()
             .map(|file| {
@@ -1123,12 +1229,40 @@ pub(crate) async fn install_zipped_mrpack_files_with_reporter(
         num_files,
         content_total_bytes,
     };
+    let mut manifest_destinations = HashMap::new();
+    let mut resolved_destinations = HashMap::new();
+    let path_key = crate::state::instances::commands::materialization_path_key;
     for file in &pack.files {
+        let destination = content_context.resolve_install_path(file);
         io::join_within_root(
             &content_context.instance_full_path,
-            &content_context.resolve_install_path(file),
+            &destination,
         )?;
+        manifest_destinations
+            .insert(path_key(file.path.as_str()), destination.clone());
+        resolved_destinations.insert(path_key(&destination), destination);
     }
+    let override_specs = resolve_override_targets(
+        override_specs
+            .into_iter()
+            .map(|mut spec| {
+                let key = path_key(&spec.relative_path);
+                if let Some(destination) = resolved_destinations
+                    .get(&key)
+                    .or_else(|| manifest_destinations.get(&key))
+                {
+                    spec.target_path = io::safe_relative_join(
+                        &instance_full_path,
+                        destination,
+                    )?;
+                    spec.relative_path.clone_from(destination);
+                }
+                Ok(spec)
+            })
+            .collect::<crate::Result<Vec<_>>>()?,
+        &client_overrides_prefix,
+        cfg!(any(target_os = "windows", target_os = "macos")),
+    )?;
     let skipped_missing_content_paths = Arc::new(
         reporter
             .current_state()
@@ -1675,8 +1809,7 @@ pub(crate) async fn install_zipped_mrpack_files_with_reporter(
                         .with_download_meta(
                             content_context.download_meta.clone(),
                         )
-                        .with_segmented_download(true)
-                        .with_http1_segmented_download(false)
+                        .with_batch_download_policy()
                         .with_install_tracking(
                             content_context.reporter.clone(),
                             project_path.clone(),
@@ -1684,7 +1817,6 @@ pub(crate) async fn install_zipped_mrpack_files_with_reporter(
                         ),
                     &download_path,
                     &state.download_semaphore,
-                    &state.pool,
                     None,
                 )
                 .await
@@ -1821,6 +1953,19 @@ pub(crate) async fn install_zipped_mrpack_files_with_reporter(
             .iter()
             .map(|failure| failure.manifest_index)
             .collect();
+        // Retried files re-enter the same native download pool. Waiting before
+        // the next pass gives a saturated pool time to drain instead of
+        // queueing the retries behind the backlog again. The last pass has no
+        // successor, so it reports its failures without waiting.
+        if pass < AUTO_RETRY_PASSES {
+            let delay = retry_pass_delay(pass);
+            tracing::debug!(
+                files = retry_indices.len(),
+                delay_ms = delay.as_millis(),
+                "Waiting before the next modpack retry pass"
+            );
+            tokio::time::sleep(delay).await;
+        }
     }
     content_context.finish_download_metrics().await?;
     if let Some(reason) =
@@ -1830,33 +1975,6 @@ pub(crate) async fn install_zipped_mrpack_files_with_reporter(
         return Ok(MrpackInstallOutcome::WaitingForUser(reason));
     }
 
-    let override_specs = zip_reader
-        .file()
-        .entries()
-        .iter()
-        .enumerate()
-        .filter_map(|(index, file)| {
-            let filename = file.filename().as_str().unwrap_or_default();
-            ((filename.starts_with(&overrides_prefix)
-                || filename.starts_with(&client_overrides_prefix))
-                && !filename.ends_with('/'))
-            .then(|| {
-                let relative_path =
-                    override_relative_path(filename, &archive_base)?;
-                Ok(OverrideExtractionSpec {
-                    index,
-                    entry_name: filename.to_string(),
-                    crc32: file.crc32(),
-                    uncompressed_size: file.uncompressed_size(),
-                    target_path: io::safe_relative_join(
-                        &instance_full_path,
-                        &relative_path,
-                    )?,
-                    relative_path,
-                })
-            })
-        })
-        .collect::<crate::Result<Vec<_>>>()?;
     let override_total_bytes = override_specs
         .iter()
         .map(|spec| zip_reader.file().entries()[spec.index].uncompressed_size())
@@ -1883,7 +2001,9 @@ pub(crate) async fn install_zipped_mrpack_files_with_reporter(
         .await?;
 
     let extracted_override_bytes = Arc::new(AtomicU64::new(0));
-    let reported_override_bucket = Arc::new(AtomicU64::new(0));
+    let override_progress_throttle =
+        Arc::new(Mutex::new(OverrideProgressThrottle::default()));
+    let override_progress_started_at = Instant::now();
     let override_progress_delta = (override_total_bytes / 200).max(256 * 1024);
     let mut override_parents = override_specs
         .iter()
@@ -1892,15 +2012,12 @@ pub(crate) async fn install_zipped_mrpack_files_with_reporter(
     for parent in override_parents.drain() {
         io::create_dir_all(&parent).await?;
     }
-    let mut seen_override_targets = HashSet::new();
     let override_targets = override_specs
         .iter()
-        .filter(|&spec| seen_override_targets.insert(spec.target_path.clone()))
         .map(|spec| spec.target_path.clone())
         .collect::<Vec<_>>();
-    let override_groups = Arc::new(Mutex::new(VecDeque::from(
-        override_extraction_groups(override_specs),
-    )));
+    let pending_overrides =
+        Arc::new(Mutex::new(VecDeque::from(override_specs)));
     let extraction_result =
         futures::stream::iter(0..OVERRIDE_EXTRACTION_CONCURRENCY)
             .map(|_| {
@@ -1912,96 +2029,93 @@ pub(crate) async fn install_zipped_mrpack_files_with_reporter(
                 let modpack_details = modpack_details.clone();
                 let extracted_override_bytes =
                     Arc::clone(&extracted_override_bytes);
-                let reported_override_bucket =
-                    Arc::clone(&reported_override_bucket);
-                let override_groups = Arc::clone(&override_groups);
+                let override_progress_throttle =
+                    Arc::clone(&override_progress_throttle);
+                let pending_overrides = Arc::clone(&pending_overrides);
                 async move {
                     let mut extracted = Vec::new();
                     let mut reader = MrpackZipReader::new(&file).await?;
                     loop {
-                        let Some(group) =
-                            override_groups.lock().await.pop_front()
+                        let Some(spec) =
+                            pending_overrides.lock().await.pop_front()
                         else {
                             break;
                         };
-                        for spec in group {
-                            let override_context = InstallErrorContext::new(
-                                "extract modpack override",
-                            )
-                            .maybe_project_id(project_id.clone())
-                            .maybe_version_id(version_id.clone())
-                            .source_path(source_path.clone())
-                            .entry_path(spec.entry_name.clone())
-                            .target_path(spec.target_path.display().to_string())
-                            .build();
-                            reporter
-                                .set_transient_context(override_context.clone())
-                                .await?;
-                            let mut report_progress =
-                                |bytes_read: u64| -> Pin<
-                                    Box<
-                                        dyn Future<Output = crate::Result<()>>
-                                            + Send,
-                                    >,
-                                > {
-                                    let current =
-                                        extracted_override_bytes.fetch_add(
-                                            bytes_read,
-                                            Ordering::Relaxed,
-                                        ) + bytes_read;
-                                    let bucket =
-                                        current / override_progress_delta;
-                                    let previous = reported_override_bucket
-                                        .fetch_max(bucket, Ordering::Relaxed);
-                                    if current < override_total_bytes
-                                        && bucket <= previous
-                                    {
-                                        return Box::pin(async { Ok(()) });
-                                    }
-                                    let reporter = reporter.clone();
-                                    let details = modpack_details.clone();
-                                    Box::pin(async move {
-                                        reporter
+                        let override_context = InstallErrorContext::new(
+                            "extract modpack override",
+                        )
+                        .maybe_project_id(project_id.clone())
+                        .maybe_version_id(version_id.clone())
+                        .source_path(source_path.clone())
+                        .entry_path(spec.entry_name.clone())
+                        .target_path(spec.target_path.display().to_string())
+                        .build();
+                        reporter
+                            .set_transient_context(override_context.clone())
+                            .await?;
+                        let mut report_progress = |bytes_read: u64| -> Pin<
+                            Box<dyn Future<Output = crate::Result<()>> + Send>,
+                        > {
+                            extracted_override_bytes
+                                .fetch_add(bytes_read, Ordering::Relaxed);
+                            let extracted_override_bytes =
+                                Arc::clone(&extracted_override_bytes);
+                            let override_progress_throttle =
+                                Arc::clone(&override_progress_throttle);
+                            let reporter = reporter.clone();
+                            let details = modpack_details.clone();
+                            Box::pin(async move {
+                                // Keep admission and emission in the
+                                // same order across extraction workers.
+                                let mut throttle =
+                                    override_progress_throttle.lock().await;
+                                let current = extracted_override_bytes
+                                    .load(Ordering::Relaxed)
+                                    .min(override_total_bytes);
+                                if !throttle.should_report(
+                                    current,
+                                    override_total_bytes,
+                                    override_progress_delta,
+                                    override_progress_started_at
+                                        .elapsed()
+                                        .as_millis()
+                                        as u64,
+                                ) {
+                                    return Ok(());
+                                }
+                                reporter
                                     .update(
                                         InstallPhaseId::ExtractingOverrides,
                                         Some(InstallProgress {
-                                            current: current
-                                                .min(override_total_bytes),
+                                            current,
                                             total: override_total_bytes,
                                             secondary: None,
                                         }),
                                         details,
                                     )
                                     .await
-                                    })
-                                };
-                            let progress = (override_total_bytes > 0)
-                                .then_some(
-                                    &mut report_progress
-                                        as &mut ExtractProgressFn<'_>,
-                                );
-                            let staging_path =
-                                mrpack_override_staging_path(&spec.target_path);
-                            let extract_result = reader
-                                .extract_override_entry(
-                                    &spec,
-                                    &staging_path,
-                                    &state.io_semaphore,
-                                    progress,
-                                )
-                                .await;
-                            let (size, hash) = reporter
-                                .preserve_failure_context(
-                                    override_context,
-                                    extract_result,
-                                )
-                                .await?;
-                            extracted.push(ExtractedOverride {
-                                spec,
-                                size,
-                                hash,
-                            });
-                        }
+                            })
+                        };
+                        let progress = (override_total_bytes > 0).then_some(
+                            &mut report_progress as &mut ExtractProgressFn<'_>,
+                        );
+                        let staging_path =
+                            mrpack_override_staging_path(&spec.target_path);
+                        let extract_result = reader
+                            .extract_override_entry(
+                                &spec,
+                                &staging_path,
+                                &state.io_semaphore,
+                                progress,
+                            )
+                            .await;
+                        let (size, hash) = reporter
+                            .preserve_failure_context(
+                                override_context,
+                                extract_result,
+                            )
+                            .await?;
+                        extracted.push(ExtractedOverride { spec, size, hash });
                     }
                     Ok::<_, crate::Error>(extracted)
                 }
@@ -2030,8 +2144,15 @@ pub(crate) async fn install_zipped_mrpack_files_with_reporter(
             return Err(error);
         }
     };
-    let materialization_result =
-		crate::api::pack::archive_util::run_cancellable_blocking_instance_write(
+    let materialization_result = async {
+        reporter
+            .update(
+                InstallPhaseId::ApplyingContent,
+                None,
+                modpack_details.clone(),
+            )
+            .await?;
+        crate::api::pack::archive_util::run_cancellable_blocking_instance_write(
         instance_id.clone(),
         reporter.cancellation_token(),
         {
@@ -2044,7 +2165,9 @@ pub(crate) async fn install_zipped_mrpack_files_with_reporter(
             }
         },
     )
-	.await;
+        .await
+    }
+    .await;
     let override_replacements = match materialization_result {
         Ok(replacements) => replacements,
         Err(error) => {
@@ -2117,11 +2240,11 @@ pub(crate) async fn install_zipped_mrpack_files_with_reporter(
             permit = state.acquire_install_db_permit() => permit?,
         };
         let record_result =
-            crate::state::instances::commands::record_project_files_atomic_with_permit(
+            crate::state::instances::commands::record_mrpack_files(
                 &instance_id,
                 &override_records,
-                &[],
-                Some(database_permit),
+                database_permit,
+                crate::state::instances::commands::MrpackFileSource::Override,
                 state,
             )
             .await;
@@ -2158,6 +2281,9 @@ pub(crate) async fn install_zipped_mrpack_files_with_reporter(
         }
     };
     replacement_result?;
+    reporter
+        .update(InstallPhaseId::Finalizing, None, modpack_details.clone())
+        .await?;
 
     if let Some(ref version_id) = version_id {
         let server_override_entries = zip_reader
@@ -2176,10 +2302,11 @@ pub(crate) async fn install_zipped_mrpack_files_with_reporter(
             cached_pack_hashes.push(zip_reader.hash_entry(index).await?.1);
         }
         CachedEntry::cache_modpack_files_best_effort(
+            state.resource_cache(),
+            cache_generation,
             version_id,
             cached_pack_hashes,
             cached_pack_project_ids,
-            &state.pool,
         )
         .await;
     } else {
@@ -2218,21 +2345,15 @@ fn pack_source_path(file: &CreatePackFile) -> String {
 fn locate_mrpack_manifest(
     zip_file: &async_zip::ZipFile,
 ) -> Option<(usize, String)> {
-    let entries = zip_file.entries();
-    entries
-        .iter()
-        .position(|f| {
-            matches!(f.filename().as_str(), Ok("modrinth.index.json"))
-        })
-        .map(|index| (index, String::new()))
-        .or_else(|| {
-            entries.iter().enumerate().find_map(|(index, f)| {
-                let name = f.filename().as_str().ok()?;
-                let (base, rest) = name.split_once('/')?;
-                (rest == "modrinth.index.json")
-                    .then(|| (index, format!("{base}/")))
-            })
-        })
+    super::detect::select_mrpack_manifest(
+        zip_file
+            .entries()
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entry)| {
+                entry.filename().as_str().ok().map(|name| (index, name))
+            }),
+    )
 }
 
 fn override_relative_path(
@@ -2324,6 +2445,8 @@ mod tests {
     use async_zip::{Compression, ZipEntryBuilder};
     use std::sync::Mutex as StdMutex;
 
+    use crate::state::instances::adapters::sqlite::files;
+
     #[test]
     fn override_paths_reject_portable_traversal_and_windows_aliases() {
         for prefix in ["overrides/", "client-overrides/"] {
@@ -2365,23 +2488,72 @@ mod tests {
     }
 
     #[test]
-    fn override_batches_bound_concurrency_and_order_duplicate_targets() {
-        let groups = override_extraction_groups(vec![
-            override_spec(0, "config/a.toml"),
-            override_spec(1, "config/b.toml"),
-            override_spec(2, "config/c.toml"),
-            override_spec(3, "config/d.toml"),
-            override_spec(4, "config/a.toml"),
-        ]);
+    fn override_targets_reject_case_aliases_only_when_folding_case() {
+        let specs = || {
+            vec![
+                override_spec(0, "config/Foo.toml"),
+                override_spec(1, "Config/foo.toml"),
+            ]
+        };
+        let error =
+            resolve_override_targets(specs(), "client-overrides/", true)
+                .unwrap_err()
+                .to_string();
+        assert!(error.contains("overrides/config/Foo.toml"));
+        assert!(error.contains("overrides/Config/foo.toml"));
+        assert_eq!(
+            resolve_override_targets(specs(), "client-overrides/", false)
+                .unwrap()
+                .len(),
+            2
+        );
+    }
 
-        assert!(groups.iter().all(|group| {
-            group
-                .windows(2)
-                .all(|pair| pair[0].target_path == pair[1].target_path)
-        }));
-        assert_eq!(groups.len(), 4);
-        assert_eq!(groups[0][0].index, 0);
-        assert_eq!(groups[0][1].index, 4);
+    #[test]
+    fn override_targets_select_client_override_before_extraction() {
+        let mut client = override_spec(0, "config/a.toml");
+        client.entry_name = "client-overrides/config/a.toml".into();
+        let targets = resolve_override_targets(
+            vec![
+                client,
+                override_spec(1, "config/a.toml"),
+                override_spec(2, "config/b.toml"),
+                override_spec(3, "config/b.toml"),
+            ],
+            "client-overrides/",
+            true,
+        )
+        .unwrap();
+        assert_eq!(targets.len(), 2);
+        assert_eq!(targets[0].index, 0);
+        assert_eq!(targets[1].index, 3);
+    }
+
+    #[test]
+    fn override_progress_throttle_reports_bytes_time_and_completion() {
+        let mut throttle = OverrideProgressThrottle::default();
+        assert!(throttle.should_report(256, 700, 256, 0));
+        assert!(throttle.should_report(512, 700, 256, 500));
+        assert!(!throttle.should_report(512, 700, 256, 1_000));
+        assert!(!throttle.should_report(600, 700, 256, 1_499));
+        assert!(throttle.should_report(640, 700, 256, 1_500));
+        assert!(throttle.should_report(700, 700, 256, 1_500));
+        assert!(!throttle.should_report(700, 700, 256, 2_000));
+    }
+
+    #[test]
+    fn override_progress_throttle_ignores_duplicate_and_stale_samples() {
+        let mut throttle = OverrideProgressThrottle::default();
+        let reports =
+            [(256, 0), (768, 100), (512, 200), (1024, 300), (1024, 400)]
+                .into_iter()
+                .filter_map(|(current, elapsed)| {
+                    throttle
+                        .should_report(current, 2048, 256, elapsed)
+                        .then_some(current)
+                })
+                .collect::<Vec<_>>();
+        assert_eq!(reports, [256, 768, 1024]);
     }
 
     #[tokio::test]
@@ -2628,6 +2800,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn mrpack_preview_and_install_use_the_same_wrapped_manifest() {
+        use std::io::Write;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("multiple-wrappers.zip");
+        let manifest = |version: &str| {
+            serde_json::json!({
+                "game": "minecraft", "formatVersion": 1,
+                "versionId": "test", "name": "test", "files": [],
+                "dependencies": {"minecraft": version}
+            })
+            .to_string()
+        };
+        let mut archive =
+            zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        for (name, contents) in [
+            ("b/icon.png", "unrelated file".to_string()),
+            ("a/modrinth.index.json", manifest("1.21.1")),
+            ("b/modrinth.index.json", manifest("1.19.4")),
+        ] {
+            archive
+                .start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            archive.write_all(contents.as_bytes()).unwrap();
+        }
+        archive.finish().unwrap();
+        let preview = crate::api::pack::install_from::get_instance_from_pack(
+            crate::api::pack::install_from::CreatePackLocation::FromFile {
+                path: path.clone(),
+            },
+        )
+        .await
+        .unwrap();
+        let mut reader = MrpackZipReader::new(&CreatePackFile::Path(path))
+            .await
+            .unwrap();
+        let (index, base) = locate_mrpack_manifest(reader.file()).unwrap();
+        assert_eq!(base, "a/");
+        let installed: PackFormat = serde_json::from_str(
+            &reader.read_entry_to_string(index).await.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(preview.game_version, "1.21.1");
+        assert_eq!(
+            preview.game_version,
+            installed.dependencies
+                [&crate::api::pack::install_from::PackDependency::Minecraft]
+        );
+    }
+
+    #[tokio::test]
     async fn local_mrpack_uses_the_file_backed_reader() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("local.mrpack");
@@ -2664,11 +2886,128 @@ mod tests {
         );
     }
 
+    #[test]
+    fn override_extraction_waits_for_the_final_write_before_publishing() {
+        use crate::util::download::constants::PROGRESS_GRANULARITY;
+        use std::sync::atomic::AtomicBool;
+        use std::task::Poll;
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let target = directory.path().join("override.bin");
+            let contents = (0..PROGRESS_GRANULARITY as usize + 262144)
+                .map(|index| (index % 251) as u8)
+                .collect::<Vec<_>>();
+            let mut writer = async_zip::base::write::ZipFileWriter::new(
+                futures_lite::io::Cursor::new(Vec::new()),
+            );
+            writer
+                .write_entry_whole(
+                    ZipEntryBuilder::new(
+                        "overrides/override.bin".to_string().into(),
+                        Compression::Stored,
+                    ),
+                    &contents,
+                )
+                .await
+                .unwrap();
+            let source = CreatePackFile::Bytes(
+                writer.close().await.unwrap().into_inner().into(),
+            );
+            let mut reader = MrpackZipReader::new(&source).await.unwrap();
+            let semaphore =
+                crate::util::fetch::IoSemaphore(tokio::sync::Semaphore::new(1));
+            let final_progress_seen = AtomicBool::new(false);
+            let (release_sender, release_receiver) =
+                std::sync::mpsc::channel::<()>();
+            let mut release_receiver = Some(release_receiver);
+            let mut blocker = None;
+            let mut progress_deltas = Vec::new();
+            let (was_pending, published_before_write, result) = {
+                let mut progress = |delta| -> Pin<
+                    Box<dyn Future<Output = crate::Result<()>> + Send>,
+                > {
+                    progress_deltas.push(delta);
+                    if let Some(release_receiver) = release_receiver.take() {
+                        let (started_sender, started_receiver) =
+                            tokio::sync::oneshot::channel();
+                        // The sole blocking thread finishes the preceding
+                        // write before starting this queued blocker.
+                        blocker =
+                            Some(tokio::task::spawn_blocking(move || {
+                                let _ = started_sender.send(());
+                                // Dropping the sender also releases this task
+                                // if the test unwinds before normal cleanup.
+                                let _ = release_receiver.recv();
+                            }));
+                        Box::pin(async move {
+                            started_receiver.await.unwrap();
+                            Ok(())
+                        })
+                    } else {
+                        final_progress_seen.store(true, Ordering::Relaxed);
+                        Box::pin(async { Ok(()) })
+                    }
+                };
+                let mut extraction = Box::pin(reader.extract_entry(
+                    0,
+                    &target,
+                    &semaphore,
+                    Some(&mut progress),
+                ));
+                let first_poll = std::future::poll_fn(|cx| {
+                    match extraction.as_mut().poll(cx) {
+                        Poll::Ready(result) => Poll::Ready(Poll::Ready(result)),
+                        Poll::Pending
+                            if final_progress_seen.load(Ordering::Relaxed) =>
+                        {
+                            Poll::Ready(Poll::Pending)
+                        }
+                        Poll::Pending => Poll::Pending,
+                    }
+                })
+                .await;
+                let published_before_write = target.exists();
+                let was_pending = first_poll.is_pending();
+                drop(release_sender);
+                let result = match first_poll {
+                    Poll::Ready(result) => result,
+                    Poll::Pending => extraction.as_mut().await,
+                };
+                (was_pending, published_before_write, result)
+            };
+            blocker.unwrap().await.unwrap();
+            let actual_contents = tokio::fs::read(&target).await;
+            let (size, hash) = result.unwrap();
+
+            assert!(was_pending, "extraction completed before its final write");
+            assert!(!published_before_write);
+            assert_eq!(progress_deltas, [PROGRESS_GRANULARITY, 262144]);
+            assert_eq!(size, contents.len() as u64);
+            assert_eq!(
+                hash,
+                sha1_smol::Sha1::from(&contents).digest().to_string()
+            );
+            assert_eq!(actual_contents.unwrap(), contents);
+        });
+    }
+
     #[tokio::test]
     async fn parallel_override_readers_extract_the_original_entry_contents()
     -> crate::Result<()> {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("overrides.mrpack");
+        let long_name = format!(
+            "overrides/config/{}/{}/{}.toml",
+            "a".repeat(90),
+            "b".repeat(90),
+            "c".repeat(90),
+        );
         let entries = [
             ("overrides/config/first.toml", b"first = true".as_slice()),
             ("overrides/config/second.toml", b"second = true".as_slice()),
@@ -2676,6 +3015,7 @@ mod tests {
                 "client-overrides/options.txt",
                 b"fancyGraphics:true".as_slice(),
             ),
+            (long_name.as_str(), b"long_path = true".as_slice()),
         ];
         let mut archive = tokio::fs::File::create(&path).await.unwrap();
         let mut writer = ZipFileWriter::with_tokio(&mut archive);
@@ -2773,6 +3113,17 @@ mod tests {
         .await??;
 
         for spec in specs {
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                assert_eq!(
+                    tokio::fs::metadata(&spec.target_path)
+                        .await?
+                        .file_attributes()
+                        & 0x100,
+                    0,
+                );
+            }
             let expected = entries
                 .iter()
                 .find(|(name, _)| *name == spec.entry_name)

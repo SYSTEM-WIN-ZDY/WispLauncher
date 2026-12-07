@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup lang="ts">
 import {
     ArrowLeftRightIcon,
@@ -30,6 +33,7 @@ import {
     SaveIcon,
     ScanEyeIcon,
     SearchIcon,
+    SettingsIcon,
     SpinnerIcon,
     TrashIcon,
     TriangleAlertIcon,
@@ -70,11 +74,16 @@ import {
 } from 'vue'
 import { useRoute } from 'vue-router'
 
+import { schematicMessages, schematicSourceMessages } from '@/components/browse/schematics/messages'
 import SchematicBlockPickerModal from '@/components/lab/schematic-preview/SchematicBlockPickerModal.vue'
 import SchematicInfoModal from '@/components/lab/schematic-preview/SchematicInfoModal.vue'
 import SchematicInstancePickerModal from '@/components/lab/schematic-preview/SchematicInstancePickerModal.vue'
 import SchematicMaterialSwatch from '@/components/lab/schematic-preview/SchematicMaterialSwatch.vue'
+import SchematicStateCard from '@/components/lab/schematic-preview/SchematicStateCard.vue'
+import { errorText } from '@/helpers/error-text'
 import { list } from '@/helpers/instance'
+import { onSchematicOpenRequest } from '@/helpers/schematic-open-request'
+import { isSchematicFileName, isSchematicSource } from '@/helpers/schematics'
 import type { GameInstance } from '@/helpers/types.d.ts'
 import {
     applySchematicEdits,
@@ -91,6 +100,7 @@ import {
     type SchematicTransform,
     transformSchematic,
 } from '@/lab/schematic-preview/backend'
+import { schematicStateProperties } from '@/lab/schematic-preview/block-state'
 import {
     filterSchematicAirGeometry,
     isSchematicAir,
@@ -110,6 +120,7 @@ import {
     selectSchematicMaterial,
 } from '@/lab/schematic-preview/editing'
 import type {
+    SchematicMeshData,
     SchematicMeshWorkerRequest,
     SchematicMeshWorkerResponse,
 } from '@/lab/schematic-preview/mesh-worker'
@@ -222,6 +233,12 @@ const loadingProgress = ref(0)
 const error = ref('')
 const missingBlocks = reactive(new Set<string>())
 const transientWarnings = ref<string[]>([])
+
+/** Warnings arrive per chunk, so the same one is kept once instead of once per chunk. */
+function addWarnings(messages: string[]) {
+    if (!messages.length) return
+    transientWarnings.value = [...new Set([...transientWarnings.value, ...messages])]
+}
 
 let scene: SchematicPreviewScene | undefined
 let workers: WorkerSlot[] = []
@@ -349,6 +366,10 @@ const messages = defineMessages({
     selectedCount: {
         id: 'app.lab.schematic-preview.selection.count',
         defaultMessage: '{count} selected',
+    },
+    blockState: {
+        id: 'app.lab.schematic-preview.block-state',
+        defaultMessage: 'Block state',
     },
     singleSelect: {
         id: 'app.lab.schematic-preview.selection.single',
@@ -551,6 +572,14 @@ const warnings = computed(() => {
     }
     return [...new Set(items)]
 })
+const selectedStateProperties = computed(() => {
+    const state = selectedBlock.value
+    if (!state) return []
+    return schematicStateProperties(
+        state,
+        resources.value?.workerResources.blockDefinitions[state.name],
+    )
+})
 const selectedStateText = computed(() => {
     if (!selectedBlock.value) return ''
     const properties = Object.entries(selectedBlock.value.properties)
@@ -585,7 +614,12 @@ async function loadInstances() {
 async function chooseLocalFile() {
     const path = await open({
         multiple: false,
-        filters: [{ name: 'Minecraft schematics', extensions: ['litematic', 'schem'] }],
+        filters: [
+            {
+                name: 'Minecraft schematics',
+                extensions: ['litematic', 'schem', 'schematic', 'nbt'],
+            },
+        ],
     })
     if (!disposed && typeof path === 'string') await openSource({ kind: 'external', path })
 }
@@ -648,7 +682,7 @@ async function openSource(source: SchematicPreviewSource) {
     } catch (caught) {
         if (activeOpenRequestId === requestId) activeOpenRequestId = undefined
         if (epoch !== requestEpoch) return
-        error.value = caught instanceof Error ? caught.message : String(caught)
+        error.value = errorText(caught)
         loadingStage.value = undefined
         const record = recent.value.find(
             (item) => JSON.stringify(item.source) === JSON.stringify(source),
@@ -674,7 +708,13 @@ async function applyResources(epoch = requestEpoch) {
     loadingStage.value = 'resources'
     loadingProgress.value = 0
     const builtInVersion = minecraftVersionFromDataVersion(opened.dataVersion) ?? 'latest'
-    const loaded = await createSchematicResources(builtInVersion, opened.palette, controller.signal)
+    let loaded: LoadedSchematicResources
+    try {
+        loaded = await createSchematicResources(builtInVersion, opened.palette, controller.signal)
+    } catch (caught) {
+        if (resourceRequest === resourceEpoch) loadingStage.value = undefined
+        throw caught
+    }
     if (!isCurrentSession(session) || resourceRequest !== resourceEpoch) {
         loaded.texture.dispose()
         return
@@ -682,7 +722,8 @@ async function applyResources(epoch = requestEpoch) {
     resources.value?.texture.dispose()
     resources.value = loaded
     materialTextureCache.clear()
-    scene?.setTexture(loaded.texture)
+    scene?.setTextures({ atlas: loaded.texture })
+    addWarnings(loaded.warnings)
     startMeshWorkers(opened, loaded, resourceRequest)
 }
 
@@ -727,7 +768,7 @@ function startMeshWorkers(
             handleWorkerMessage(slot, event.data)
         worker.onerror = (event) => {
             if (meshEpoch !== resourceEpoch) return
-            transientWarnings.value = [...transientWarnings.value, event.message]
+            addWarnings([event.message])
             slot.busy = false
             completeMeshJob()
             pumpMeshQueue()
@@ -747,30 +788,26 @@ function handleWorkerMessage(slot: WorkerSlot, message: SchematicMeshWorkerRespo
     if (message.epoch !== resourceEpoch) return
     if (message.type === 'ready') {
         slot.ready = true
-        if (message.warnings.length) {
-            transientWarnings.value = [
-                ...new Set([...transientWarnings.value, ...message.warnings]),
-            ]
-        }
+        addWarnings(message.warnings)
         pumpMeshQueue()
         return
     }
     if (message.type === 'mesh') {
         const chunk = chunkCache.get(schematicChunkKey(message.regionId, message.chunkPosition))
         const palette = manifest.value?.palette
-        scene?.setChunk(
-            message.regionId,
-            message.chunkPosition,
-            chunk && palette
-                ? filterSchematicAirGeometry(message.opaque, chunk, palette)
-                : message.opaque,
-            chunk && palette
-                ? filterSchematicAirGeometry(message.translucent, chunk, palette)
-                : message.translucent,
-        )
+        const visible = (mesh: SchematicMeshData) =>
+            chunk && palette ? filterSchematicAirGeometry(mesh, chunk, palette) : mesh
+        scene?.setChunk(message.regionId, message.chunkPosition, {
+            opaque: visible(message.opaque),
+            translucent: visible(message.translucent),
+            bubble: visible(message.bubble),
+            water: visible(message.water),
+            lava: visible(message.lava),
+        })
         for (const name of message.missing) missingBlocks.add(name)
+        addWarnings(message.warnings)
     } else {
-        transientWarnings.value = [...transientWarnings.value, message.message]
+        addWarnings([message.message])
     }
     slot.busy = false
     completeMeshJob()
@@ -819,10 +856,7 @@ function pumpMeshQueue() {
             })
             .catch((caught) => {
                 if (job.epoch !== resourceEpoch) return
-                transientWarnings.value = [
-                    ...transientWarnings.value,
-                    caught instanceof Error ? caught.message : String(caught),
-                ]
+                addWarnings([errorText(caught)])
                 slot.busy = false
                 completeMeshJob()
                 pumpMeshQueue()
@@ -950,7 +984,7 @@ function ensureScene() {
                 : {}),
         })
     } catch (caught) {
-        error.value = caught instanceof Error ? caught.message : String(caught)
+        error.value = errorText(caught)
     }
 }
 
@@ -1059,11 +1093,28 @@ function showAllBlocks() {
     rebuildMeshes()
 }
 
-async function commitSelectionEdit(
-    paletteIndex: number,
-    label: string,
-    targetState?: SchematicBlockState,
-) {
+type BlockEditRequest = {
+    locations: SchematicBlockLocation[]
+    label: string
+    targetState?: SchematicBlockState
+    paletteIndex?: number
+    overrideSourceProperties?: boolean
+}
+
+function inspectorShowsEditedBlock(locations: SchematicBlockLocation[]) {
+    const current = selected.value
+    if (!current) return false
+    const key = schematicBlockKey(current)
+    return locations.some((location) => schematicBlockKey(location) === key)
+}
+
+async function commitBlockEdits({
+    locations,
+    label,
+    targetState,
+    paletteIndex = -1,
+    overrideSourceProperties = false,
+}: BlockEditRequest) {
     if (!manifest.value || !canEditSelection.value || (!targetState && paletteIndex < 0)) return
     const session = captureSession(manifest.value)
     const targetKey = targetState ? schematicBlockStateKey(targetState) : undefined
@@ -1072,7 +1123,7 @@ async function commitSelectionEdit(
         : paletteIndex
     const requestedPaletteIndex =
         existingTargetIndex >= 0 ? existingTargetIndex : Math.max(0, paletteIndex)
-    const changes = selectedBlocks.value
+    const changes = locations
         .map((location) => ({
             ...location,
             paletteIndex: requestedPaletteIndex,
@@ -1089,7 +1140,12 @@ async function commitSelectionEdit(
         const needsResourceReload = Boolean(
             targetState && !resources.value?.workerResources.blockDefinitions[targetState.name],
         )
-        const result = await applySchematicEdits(session.sessionId, changes, targetState)
+        const result = await applySchematicEdits(
+            session.sessionId,
+            changes,
+            targetState,
+            overrideSourceProperties,
+        )
         if (!isCurrentSession(session)) return
         manifest.value = result.manifest
         const appliedChanges = changes.map((change, index) => ({
@@ -1102,15 +1158,50 @@ async function commitSelectionEdit(
         ]
         redoHistory.value = []
         const firstAppliedPaletteIndex = appliedChanges[0]?.paletteIndex ?? 0
-        if (firstAppliedPaletteIndex === 0) clearBlockSelection()
-        else selectedBlock.value = result.manifest.palette[firstAppliedPaletteIndex]
-        if (needsResourceReload) await applyResources(session.epoch)
-        else rebuildMeshes()
+        if (inspectorShowsEditedBlock(locations)) {
+            if (firstAppliedPaletteIndex === 0) clearBlockSelection()
+            else selectedBlock.value = result.manifest.palette[firstAppliedPaletteIndex]
+        }
+        if (needsResourceReload) {
+            try {
+                await applyResources(session.epoch)
+            } catch (caught) {
+                // The edit is already committed, so keep the workshop usable with the
+                // resources that are loaded instead of leaving it in its loading state.
+                if (isCurrentSession(session)) rebuildMeshes()
+                throw caught
+            }
+        } else {
+            rebuildMeshes()
+        }
     } catch (caught) {
         if (isCurrentSession(session)) handleError(caught)
     } finally {
         if (isCurrentSession(session)) applyingEdit.value = false
     }
+}
+
+function commitSelectionEdit(
+    paletteIndex: number,
+    label: string,
+    targetState?: SchematicBlockState,
+) {
+    return commitBlockEdits({ locations: selectedBlocks.value, paletteIndex, label, targetState })
+}
+
+function commitStateProperty(key: string, value: string) {
+    const state = selectedBlock.value
+    const location = selected.value
+    if (!state || !location || state.properties[key] === value) return
+    return commitBlockEdits({
+        locations: [location],
+        label: formatMessage(messages.blockState),
+        targetState: {
+            name: state.name,
+            properties: { ...state.properties, [key]: value },
+        },
+        overrideSourceProperties: true,
+    })
 }
 
 async function applyHistory(entry: EditHistoryEntry, undo: boolean) {
@@ -1285,7 +1376,7 @@ async function exportMaterials() {
     const session = captureSession(opened)
     try {
         const path = await save({
-            defaultPath: `${opened.fileName.replace(/\.(litematic|schem)$/i, '')}-materials.csv`,
+            defaultPath: `${opened.fileName.replace(/\.(litematic|schem|schematic|nbt)$/i, '')}-materials.csv`,
             filters: [{ name: 'CSV', extensions: ['csv'] }],
         })
         if (!path || !isCurrentSession(session)) return
@@ -1310,7 +1401,7 @@ async function exportMaterialsJson() {
     const session = captureSession(opened)
     try {
         const path = await save({
-            defaultPath: `${opened.fileName.replace(/\.(litematic|schem)$/i, '')}-materials.json`,
+            defaultPath: `${opened.fileName.replace(/\.(litematic|schem|schematic|nbt)$/i, '')}-materials.json`,
             filters: [{ name: 'JSON', extensions: ['json'] }],
         })
         if (!path || !isCurrentSession(session)) return
@@ -1329,7 +1420,7 @@ async function exportSchematic(format: 'schem' | 'litematic') {
     try {
         const extension = format === 'schem' ? 'schem' : 'litematic'
         const path = await save({
-            defaultPath: `${opened.fileName.replace(/\.(litematic|schem)$/i, '')}-edited.${extension}`,
+            defaultPath: `${opened.fileName.replace(/\.(litematic|schem|schematic|nbt)$/i, '')}-edited.${extension}`,
             filters: [
                 format === 'schem'
                     ? { name: 'Sponge schematic', extensions: ['schem'] }
@@ -1356,7 +1447,7 @@ async function exportPng() {
     const session = captureSession(opened)
     try {
         const path = await save({
-            defaultPath: `${opened.fileName.replace(/\.(litematic|schem)$/i, '')}-preview.png`,
+            defaultPath: `${opened.fileName.replace(/\.(litematic|schem|schematic|nbt)$/i, '')}-preview.png`,
             filters: [{ name: 'PNG', extensions: ['png'] }],
         })
         if (!path || !isCurrentSession(session)) return
@@ -1405,9 +1496,15 @@ function openRecent(record: RecentSchematic) {
 }
 
 function formatSource(record: RecentSchematic) {
-    if (record.source.kind === 'external') return record.source.path
-    const instance = instances.value.find((item) => item.id === record.source.instanceId)
-    return `${instance?.name ?? record.source.instanceId} · schematics/${record.source.relativePath}`
+    const source = record.source
+    if (source.kind === 'remote')
+        return `${formatMessage(schematicSourceMessages[source.source])} · ${source.fileName}`
+    if (source.kind === 'shimu')
+        return formatMessage(schematicMessages.previewSource, { fileName: source.fileName })
+    if (source.kind === 'external') return source.path
+    const instanceId = source.instanceId
+    const instance = instances.value.find((item) => item.id === instanceId)
+    return `${instance?.name ?? instanceId} · schematics/${source.relativePath}`
 }
 
 function formatNumber(value: number | bigint) {
@@ -1441,7 +1538,8 @@ async function setupNativeDrop() {
                 dragging.value = false
                 return
             }
-            const path = payload.paths?.find((item) => /\.(litematic|schem)$/i.test(item))
+            const paths = 'paths' in payload ? payload.paths : []
+            const path = paths.find((item) => isSchematicFileName(item))
             const inside = pointInWorkspace(payload.position)
             if (payload.type === 'enter' || payload.type === 'over')
                 dragging.value = Boolean(path && inside)
@@ -1511,7 +1609,41 @@ watch(showBounds, (value) => scene?.setBoundsVisible(value))
 watch(showTranslucent, (value) => scene?.setTranslucentVisible(value))
 watch(seamlessGlass, rebuildMeshes)
 
+/** Absolute path handed over by the shell when a schematic is opened from the OS. */
+function externalFilePath() {
+    const path = route.query.external
+    return typeof path === 'string' && isSchematicFileName(path) ? path : ''
+}
+
+// Reaching the workshop through the route only covers the first hand-off: a
+// second launch of the same file produces an identical location, so the page
+// also listens for hand-offs delivered directly while it is mounted.
+let stopSchematicOpenRequests: (() => void) | undefined
+
+// The route value read at mount time is a snapshot of the first hand-off. A
+// request that arrives before mounting finishes is newer, so it retires that
+// snapshot: without this the mount path would open the older file after the
+// newer one and cancel the request the user just made.
+let routeSnapshotSuperseded = false
+
+// A navigation that names a different file still has to load it, which mounting
+// cannot observe.
+watch(
+    () => route.query.external,
+    () => {
+        const path = externalFilePath()
+        const current = currentSource.value
+        if (!path || (current?.kind === 'external' && current.path === path)) return
+        routeSnapshotSuperseded = true
+        void openSource({ kind: 'external', path })
+    },
+)
+
 onMounted(async () => {
+    stopSchematicOpenRequests = onSchematicOpenRequest((path) => {
+        routeSnapshotSuperseded = true
+        void openSource({ kind: 'external', path })
+    })
     await loadInstances()
     if (disposed) return
     window.addEventListener('keydown', handleKeydown)
@@ -1519,12 +1651,43 @@ onMounted(async () => {
     await setupNativeDrop().catch(() => undefined)
     if (disposed) return
 
+    const externalPath = externalFilePath()
+    if (externalPath) {
+        // A request that arrived while this function was awaiting is the file
+        // the user wants; the route still names the one the page was opened
+        // with, and loading it now would cancel the newer request.
+        if (!routeSnapshotSuperseded) {
+            await openSource({ kind: 'external', path: externalPath })
+        }
+        return
+    }
+
+    if (
+        isSchematicSource(route.query.source) &&
+        typeof route.query.project === 'string' &&
+        typeof route.query.file === 'string' &&
+        isSchematicFileName(route.query.file)
+    ) {
+        await openSource({
+            kind: 'remote',
+            source: route.query.source,
+            projectId: route.query.project,
+            fileName: route.query.file,
+        })
+        return
+    }
+    const postId = Number(route.query.shimu)
+    const fileName = typeof route.query.file === 'string' ? route.query.file : ''
+    if (Number.isSafeInteger(postId) && postId > 0 && isSchematicFileName(fileName)) {
+        await openSource({ kind: 'shimu', postId, fileName })
+        return
+    }
     const instanceId = typeof route.query.instance === 'string' ? route.query.instance : ''
     const relativePath = typeof route.query.path === 'string' ? route.query.path : ''
     if (
         instanceId &&
         relativePath &&
-        /\.(litematic|schem)$/i.test(relativePath) &&
+        isSchematicFileName(relativePath) &&
         instances.value.some((instance) => instance.id === instanceId)
     ) {
         await openSource({ kind: 'instance_file', instanceId, relativePath })
@@ -1533,6 +1696,7 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
     disposed = true
+    stopSchematicOpenRequests?.()
     resourceController?.abort()
     requestEpoch += 1
     resourceEpoch++
@@ -1548,7 +1712,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-    <main ref="workspace" class="schematic-page" data-onboarding-id="schematic-preview-workspace">
+    <main ref="workspace" class="schematic-page">
         <div
             v-if="loadingStage"
             class="absolute inset-x-0 top-0 z-40 h-1 overflow-hidden bg-surface-5"
@@ -1627,12 +1791,12 @@ onBeforeUnmount(() => {
                             </span>
                         </button>
                         <Button
+                            v-tooltip="formatMessage(messages.removeRecent)"
                             type="quiet"
                             size="2xs"
                             circular
                             icon-only
                             :aria-label="formatMessage(messages.removeRecent)"
-                            :title="formatMessage(messages.removeRecent)"
                             @click="recent = removeRecentSchematic(record.id)"
                             ><XIcon />
                         </Button>
@@ -1660,6 +1824,7 @@ onBeforeUnmount(() => {
                 <div class="schematic-toolbar-actions flex shrink-0 items-center gap-2">
                     <div class="schematic-command-group">
                         <Button
+                            v-tooltip="`${formatMessage(messages.undo)} (Ctrl+Z)`"
                             type="quiet"
                             circular
                             icon-only
@@ -1667,11 +1832,11 @@ onBeforeUnmount(() => {
                                 editHistory.length === 0 || Boolean(loadingStage) || applyingEdit
                             "
                             :aria-label="formatMessage(messages.undo)"
-                            :title="`${formatMessage(messages.undo)} (Ctrl+Z)`"
                             @click="undoEdit"
                             ><UndoIcon />
                         </Button>
                         <Button
+                            v-tooltip="`${formatMessage(messages.redo)} (Ctrl+Y)`"
                             type="quiet"
                             circular
                             icon-only
@@ -1679,7 +1844,6 @@ onBeforeUnmount(() => {
                                 redoHistory.length === 0 || Boolean(loadingStage) || applyingEdit
                             "
                             :aria-label="formatMessage(messages.redo)"
-                            :title="`${formatMessage(messages.redo)} (Ctrl+Y)`"
                             @click="redoEdit"
                             ><RedoIcon />
                         </Button>
@@ -1862,12 +2026,12 @@ onBeforeUnmount(() => {
                             </div>
                         </div>
                         <Button
+                            v-tooltip="formatMessage(messages.clearMeasurement)"
                             type="quiet"
                             size="2xs"
                             circular
                             icon-only
                             :aria-label="formatMessage(messages.clearMeasurement)"
-                            :title="formatMessage(messages.clearMeasurement)"
                             @click="clearMeasurement"
                             ><XIcon />
                         </Button>
@@ -1906,25 +2070,27 @@ onBeforeUnmount(() => {
                             {{ visibleLayerCount }}/{{ totalLayerCount }}
                         </span>
                         <Button
+                            v-tooltip="formatMessage(messages.allLayers)"
                             type="quiet"
                             size="2xs"
                             circular
                             icon-only
                             :disabled="showingAllLayers"
                             :aria-label="formatMessage(messages.allLayers)"
-                            :title="formatMessage(messages.allLayers)"
                             @click="showAllLayers"
                             ><RefreshCwIcon />
                         </Button>
                     </div>
                     <div class="schematic-walk-control">
                         <Button
+                            v-tooltip="
+                                `${formatMessage(viewMode === 'walk' ? messages.orbitView : messages.walkView)} (V)`
+                            "
                             size="2xs"
                             :color="viewMode === 'walk' ? 'brand' : undefined"
                             :type="viewMode === 'walk' ? 'chip-text' : 'quiet'"
                             native-type="button"
                             :aria-pressed="viewMode === 'walk'"
-                            :title="`${formatMessage(viewMode === 'walk' ? messages.orbitView : messages.walkView)} (V)`"
                             @click="toggleViewMode"
                         >
                             <MoveIcon />
@@ -2116,6 +2282,18 @@ onBeforeUnmount(() => {
                             </section>
 
                             <section
+                                v-if="selected && selectedBlock"
+                                class="inspector-section flex flex-col gap-2 border-t border-surface-5 pt-3"
+                            >
+                                <h2><SettingsIcon />{{ formatMessage(messages.blockState) }}</h2>
+                                <SchematicStateCard
+                                    :properties="selectedStateProperties"
+                                    :disabled="!canEditSelection"
+                                    @change="commitStateProperty"
+                                />
+                            </section>
+
+                            <section
                                 class="inspector-section flex flex-col gap-2 border-t border-surface-5 pt-3"
                             >
                                 <h2><EyeIcon />{{ formatMessage(messages.visibility) }}</h2>
@@ -2246,12 +2424,12 @@ onBeforeUnmount(() => {
                                     clearable
                                 />
                                 <Button
+                                    v-tooltip="formatMessage(messages.materialsJson)"
                                     type="outlined"
                                     size="2xs"
                                     circular
                                     icon-only
                                     :aria-label="formatMessage(messages.materialsJson)"
-                                    :title="formatMessage(messages.materialsJson)"
                                     @click="exportMaterialsJson"
                                     ><DownloadIcon />
                                 </Button>

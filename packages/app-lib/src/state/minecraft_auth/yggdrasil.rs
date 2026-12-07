@@ -1,15 +1,18 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 use super::{
     Credentials, MinecraftAccountType, MinecraftCharacterExpressionState,
     MinecraftProfile, MinecraftSkin, MinecraftSkinVariant,
 };
 use crate::ErrorKind;
+use crate::state::store::Handle;
 use crate::util::fetch::authentication_client;
 use base64::Engine;
 use base64::prelude::{BASE64_STANDARD, BASE64_STANDARD_NO_PAD};
 use chrono::{Duration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sqlx::Sqlite;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration as StdDuration, Instant};
@@ -167,7 +170,7 @@ pub async fn begin_yggdrasil_login(
     api_root: &str,
     login: &str,
     password: &str,
-    exec: impl sqlx::Executor<'_, Database = Sqlite> + Copy,
+    handle: &Handle,
 ) -> crate::Result<YggdrasilLoginResult> {
     let login = login.trim();
     if login.is_empty() {
@@ -199,14 +202,15 @@ pub async fn begin_yggdrasil_login(
     .await?;
 
     if let Some(profile) = response.selected_profile {
-        let credentials = create_credentials(
+        let mut credentials = create_credentials(
             profile,
             response.access_token,
             response.client_token,
             metadata,
             login,
         );
-        credentials.upsert(exec).await?;
+        credentials.credential_persistence =
+            Some(credentials.upsert(handle).await?);
         return Ok(YggdrasilLoginResult::Complete { credentials });
     }
 
@@ -234,14 +238,15 @@ pub async fn begin_yggdrasil_login(
             )
             .as_error()
         })?;
-        let credentials = create_credentials(
+        let mut credentials = create_credentials(
             selected_profile,
             refreshed.access_token,
             refreshed.client_token,
             metadata,
             login,
         );
-        credentials.upsert(exec).await?;
+        credentials.credential_persistence =
+            Some(credentials.upsert(handle).await?);
         return Ok(YggdrasilLoginResult::Complete { credentials });
     }
 
@@ -268,7 +273,7 @@ pub async fn begin_yggdrasil_login(
 pub async fn finish_yggdrasil_login(
     flow_id: Uuid,
     profile_id: Uuid,
-    exec: impl sqlx::Executor<'_, Database = Sqlite> + Copy,
+    handle: &Handle,
 ) -> crate::Result<Credentials> {
     let login =
         PENDING_LOGINS
@@ -313,7 +318,7 @@ pub async fn finish_yggdrasil_login(
         )
         .as_error()
     })?;
-    let credentials = create_credentials(
+    let mut credentials = create_credentials(
         selected_profile,
         refreshed.access_token,
         refreshed.client_token,
@@ -324,13 +329,14 @@ pub async fn finish_yggdrasil_login(
         },
         &login.login,
     );
-    credentials.upsert(exec).await?;
+    credentials.credential_persistence =
+        Some(credentials.upsert(handle).await?);
     Ok(credentials)
 }
 
 pub async fn refresh_yggdrasil_credentials(
     credentials: &mut Credentials,
-    exec: impl sqlx::Executor<'_, Database = Sqlite> + Copy,
+    handle: &Handle,
 ) -> crate::Result<()> {
     if credentials.expires > Utc::now() {
         return Ok(());
@@ -355,7 +361,8 @@ pub async fn refresh_yggdrasil_credentials(
 
     if response.status().is_success() {
         credentials.expires = Utc::now() + Duration::minutes(5);
-        credentials.upsert(exec).await?;
+        credentials.credential_persistence =
+            Some(credentials.upsert_existing(handle).await?);
         return Ok(());
     }
     if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
@@ -364,7 +371,8 @@ pub async fn refresh_yggdrasil_credentials(
             account.server_name
         );
         credentials.expires = Utc::now() + Duration::minutes(1);
-        credentials.upsert(exec).await?;
+        credentials.credential_persistence =
+            Some(credentials.upsert_existing(handle).await?);
         return Ok(());
     }
     if response.status().as_u16() != 403 && response.status().as_u16() != 401 {
@@ -395,7 +403,8 @@ pub async fn refresh_yggdrasil_credentials(
         account.client_token = refreshed.client_token;
     }
     credentials.expires = Utc::now() + Duration::minutes(5);
-    credentials.upsert(exec).await?;
+    credentials.credential_persistence =
+        Some(credentials.upsert_existing(handle).await?);
     Ok(())
 }
 
@@ -620,6 +629,7 @@ fn create_credentials(
         profile.id.as_hyphenated()
     );
     Credentials {
+        credential_persistence: None,
         account_id: Some(account_id),
         offline_profile: MinecraftProfile {
             id: profile.id,
@@ -713,8 +723,9 @@ mod tests {
             .await
             .unwrap();
         sqlx::migrate!().run(&pool).await.unwrap();
+        let handle = Handle::new(pool);
         let profile_id = Uuid::new_v4();
-        let credentials = create_credentials(
+        let mut credentials = create_credentials(
             YggdrasilProfile {
                 id: profile_id,
                 name: "Player".to_string(),
@@ -728,9 +739,9 @@ mod tests {
             },
             "player@example.com",
         );
-        credentials.upsert(&pool).await.unwrap();
+        credentials.upsert(&handle).await.unwrap();
 
-        let stored = Credentials::get_active_without_refresh(&pool)
+        let stored = Credentials::get_active_without_refresh(&handle)
             .await
             .unwrap()
             .unwrap();

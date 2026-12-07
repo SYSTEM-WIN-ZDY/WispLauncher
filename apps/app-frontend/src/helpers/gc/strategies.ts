@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import type { GcContext, GcStrategyDefinition, GcStrategyId, ResolvedGcStrategyId } from './types'
 
 // Official Minecraft launcher G1GC tuning. `-XX:SurvivorRatio=8` (the flag in
@@ -144,7 +147,7 @@ export function buildGcCandidateChain(
     preferred: ResolvedGcStrategyId,
 ): { ids: string[]; args: string[][] } {
     const preferredDemand = SAFE_TO_DEMANDING.indexOf(preferred)
-    const ids: string[] = [preferred]
+    const ids: Array<ResolvedGcStrategyId | 'minimal-g1'> = [preferred]
     if (preferredDemand > 0) {
         for (let demand = preferredDemand - 1; demand >= 0; demand -= 1) {
             ids.push(SAFE_TO_DEMANDING[demand])

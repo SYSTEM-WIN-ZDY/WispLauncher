@@ -1,3 +1,7 @@
+<!-- SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors -->
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup lang="ts">
 import {
     CheckIcon,
@@ -13,12 +17,14 @@ import {
     ButtonLink,
     Collapsible,
     defineMessages,
+    IntlFormatted,
     NewModal,
     useVIntl,
 } from '@modrinth/ui'
+import { useClipboard } from '@vueuse/core'
 import { computed, ref } from 'vue'
 
-import { WispBrandConfig } from '@/config'
+import { AxolotlBrandConfig } from '@/config'
 import { login as login_flow, set_default_user } from '@/helpers/auth.js'
 import i18n from '@/i18n.config'
 import { handleSevereError } from '@/store/error.js'
@@ -30,9 +36,12 @@ const modal = ref<InstanceType<typeof NewModal>>()
 const rawError = ref<string>('')
 const matchedError = ref<MinecraftAuthError | null>(null)
 const debugCollapsed = ref(true)
-const copied = ref(false)
+const { copy: copyToClipboard, copied } = useClipboard({ copiedDuring: 3000 })
 const loadingSignIn = ref(false)
 const { formatMessage } = useVIntl()
+const missingJavaProfile = computed(() =>
+    rawError.value.includes('The Microsoft account does not own Minecraft: Java Edition'),
+)
 
 const messages = defineMessages({
     title: { id: 'app.minecraft-auth.title', defaultMessage: 'Sign in failed' },
@@ -40,6 +49,21 @@ const messages = defineMessages({
         id: 'app.minecraft-auth.warning',
         defaultMessage:
             "We couldn't sign you in to your Microsoft account. This may be due to account restrictions or regional limitations.",
+    },
+    missingJavaProfile: {
+        id: 'app.minecraft-auth.missing-java-profile',
+        defaultMessage:
+            "We couldn't find a Minecraft: Java Edition profile for this Microsoft account.",
+    },
+    purchaseMinecraft: {
+        id: 'app.minecraft-auth.purchase-minecraft',
+        defaultMessage:
+            'If you need to buy Minecraft, you can purchase it <store-link>here</store-link>.',
+    },
+    activateJavaProfile: {
+        id: 'app.minecraft-auth.activate-java-profile',
+        defaultMessage:
+            'If you already own Minecraft, sign in on the <minecraft-link>official Minecraft website</minecraft-link>, then try signing in to the launcher again.',
     },
     whatHappened: {
         id: 'app.minecraft-auth.what-happened',
@@ -142,24 +166,52 @@ async function signInAgain() {
 }
 
 const debugInfo = computed(() => rawError.value || formatMessage(messages.noErrorMessage))
-
-async function copyToClipboard(text: string) {
-    await navigator.clipboard.writeText(text)
-    copied.value = true
-    setTimeout(() => {
-        copied.value = false
-    }, 3000)
-}
 </script>
 
 <template>
     <NewModal ref="modal" :header="formatMessage(messages.title)" :max-width="'548px'">
         <div class="flex flex-col gap-6">
-            <Admonition type="warning" :body="formatMessage(messages.warning)"> </Admonition>
+            <Admonition
+                type="warning"
+                :body="
+                    formatMessage(
+                        missingJavaProfile ? messages.missingJavaProfile : messages.warning,
+                    )
+                "
+            />
 
             <!-- Matched error details -->
             <div class="bg-surface-2 rounded-2xl p-4 px-5 flex flex-col gap-3">
-                <template v-if="localizedMatchedError">
+                <ul
+                    v-if="missingJavaProfile"
+                    class="list-disc flex flex-col gap-2 m-0 pl-5 text-sm"
+                >
+                    <li>
+                        <IntlFormatted :message-id="messages.purchaseMinecraft">
+                            <template #store-link="{ children }">
+                                <a
+                                    class="text-info font-medium underline hover:underline"
+                                    href="https://www.xbox.com/zh-CN/games/store/minecraft-java-bedrock-edition-for-pc/9nxp44l49shj"
+                                >
+                                    <component :is="() => children" />
+                                </a>
+                            </template>
+                        </IntlFormatted>
+                    </li>
+                    <li>
+                        <IntlFormatted :message-id="messages.activateJavaProfile">
+                            <template #minecraft-link="{ children }">
+                                <a
+                                    class="text-info font-medium underline hover:underline"
+                                    href="https://minecraft.net"
+                                >
+                                    <component :is="() => children" />
+                                </a>
+                            </template>
+                        </IntlFormatted>
+                    </li>
+                </ul>
+                <template v-else-if="localizedMatchedError">
                     <div class="flex flex-col gap-1.5">
                         <h3 class="text-base font-bold m-0">
                             {{ formatMessage(messages.whatHappened) }}
@@ -260,7 +312,7 @@ async function copyToClipboard(text: string) {
         </div>
         <template #actions>
             <div class="flex flex-wrap items-center justify-end gap-2">
-                <ButtonLink :href="WispBrandConfig.supportUrl" @click="modal?.hide()">
+                <ButtonLink :href="AxolotlBrandConfig.supportUrl" @click="modal?.hide()">
                     <MessagesSquareIcon /> {{ formatMessage(messages.contactSupport) }}
                 </ButtonLink>
                 <Button type="colored" color="brand" :disabled="loadingSignIn" @click="signInAgain">

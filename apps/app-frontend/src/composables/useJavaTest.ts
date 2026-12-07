@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import { ref } from 'vue'
 
 import { trackEvent } from '@/helpers/analytics'
@@ -30,7 +34,7 @@ export default function useJavaTest() {
         testingJava.value = false
 
         if (track) {
-            trackEvent('JavaTest', { path, success: javaTestResult.value })
+            trackEvent('JavaTest', { path, success: javaTestResult.value ?? false })
         }
     }
 

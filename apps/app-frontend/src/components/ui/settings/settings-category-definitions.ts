@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import { defineMessage, type MessageDescriptor } from '@modrinth/ui'
 
 export type SettingsCategoryId =
@@ -6,6 +9,7 @@ export type SettingsCategoryId =
     | 'language-translation'
     | 'shortcut-settings'
     | 'ai'
+    | 'mcp'
     | 'launch-defaults'
     | 'instance-sync'
     | 'java-performance'
@@ -14,9 +18,11 @@ export type SettingsCategoryId =
     | 'network-connection'
     | 'storage-backups'
     | 'privacy-data'
+    | 'third-party-accounts'
     | 'updates'
     | 'about'
     | 'logs'
+    | 'observability-mcp'
     | 'feature-flags'
 
 export type SettingsGroupId = 'launcher' | 'game' | 'data-privacy' | 'support' | 'developer'
@@ -27,7 +33,6 @@ export interface SettingsCategoryDefinition {
     group: SettingsGroupId
     flushContent?: boolean
     developerOnly?: boolean
-    onboardingId?: string
 }
 
 /**
@@ -46,7 +51,6 @@ export const settingsCategoryDefinitions: SettingsCategoryDefinition[] = [
             defaultMessage: 'Appearance',
         }),
         group: 'launcher',
-        onboardingId: 'settings-tab-interface',
     },
     {
         id: 'home-navigation',
@@ -55,7 +59,6 @@ export const settingsCategoryDefinitions: SettingsCategoryDefinition[] = [
             defaultMessage: 'Home & navigation',
         }),
         group: 'launcher',
-        onboardingId: 'settings-tab-home-navigation',
     },
     {
         id: 'shortcut-settings',
@@ -64,7 +67,6 @@ export const settingsCategoryDefinitions: SettingsCategoryDefinition[] = [
             defaultMessage: 'Keyboard shortcuts',
         }),
         group: 'launcher',
-        onboardingId: 'settings-tab-shortcut-settings',
     },
     {
         id: 'language-translation',
@@ -73,7 +75,6 @@ export const settingsCategoryDefinitions: SettingsCategoryDefinition[] = [
             defaultMessage: 'Language & translation',
         }),
         group: 'launcher',
-        onboardingId: 'settings-tab-language-translation',
     },
     {
         id: 'ai',
@@ -83,7 +84,14 @@ export const settingsCategoryDefinitions: SettingsCategoryDefinition[] = [
         }),
         group: 'launcher',
         flushContent: true,
-        onboardingId: 'settings-tab-ai',
+    },
+    {
+        id: 'mcp',
+        name: defineMessage({
+            id: 'app.settings.tabs.mcp',
+            defaultMessage: 'MCP',
+        }),
+        group: 'launcher',
     },
     {
         id: 'launch-defaults',
@@ -92,7 +100,6 @@ export const settingsCategoryDefinitions: SettingsCategoryDefinition[] = [
             defaultMessage: 'Launch defaults',
         }),
         group: 'game',
-        onboardingId: 'settings-tab-launch-defaults',
     },
     {
         id: 'instance-sync',
@@ -101,7 +108,6 @@ export const settingsCategoryDefinitions: SettingsCategoryDefinition[] = [
             defaultMessage: 'Instance synchronization',
         }),
         group: 'game',
-        onboardingId: 'settings-tab-instance-sync',
     },
     {
         id: 'java-performance',
@@ -110,7 +116,6 @@ export const settingsCategoryDefinitions: SettingsCategoryDefinition[] = [
             defaultMessage: 'Java & performance',
         }),
         group: 'game',
-        onboardingId: 'settings-tab-java-performance',
     },
     {
         id: 'content-downloads',
@@ -119,7 +124,6 @@ export const settingsCategoryDefinitions: SettingsCategoryDefinition[] = [
             defaultMessage: 'Content & downloads',
         }),
         group: 'game',
-        onboardingId: 'settings-tab-content-downloads',
     },
     {
         id: 'network-multiplayer',
@@ -128,7 +132,6 @@ export const settingsCategoryDefinitions: SettingsCategoryDefinition[] = [
             defaultMessage: 'Network & multiplayer',
         }),
         group: 'game',
-        onboardingId: 'settings-tab-network-multiplayer',
     },
     {
         id: 'storage-backups',
@@ -137,7 +140,14 @@ export const settingsCategoryDefinitions: SettingsCategoryDefinition[] = [
             defaultMessage: 'Storage & backups',
         }),
         group: 'data-privacy',
-        onboardingId: 'settings-tab-storage-backups',
+    },
+    {
+        id: 'third-party-accounts',
+        name: defineMessage({
+            id: 'app.settings.tabs.third-party-accounts',
+            defaultMessage: 'Third-party accounts',
+        }),
+        group: 'data-privacy',
     },
     {
         id: 'privacy-data',
@@ -146,7 +156,6 @@ export const settingsCategoryDefinitions: SettingsCategoryDefinition[] = [
             defaultMessage: 'Privacy & data sharing',
         }),
         group: 'data-privacy',
-        onboardingId: 'settings-tab-privacy-data',
     },
     {
         id: 'updates',
@@ -155,7 +164,6 @@ export const settingsCategoryDefinitions: SettingsCategoryDefinition[] = [
             defaultMessage: 'Updates',
         }),
         group: 'support',
-        onboardingId: 'settings-tab-updates',
     },
     {
         id: 'about',
@@ -164,7 +172,6 @@ export const settingsCategoryDefinitions: SettingsCategoryDefinition[] = [
             defaultMessage: 'About',
         }),
         group: 'support',
-        onboardingId: 'settings-tab-about',
     },
     {
         id: 'network-connection',
@@ -181,7 +188,15 @@ export const settingsCategoryDefinitions: SettingsCategoryDefinition[] = [
             defaultMessage: 'Logs & diagnostics',
         }),
         group: 'support',
-        onboardingId: 'settings-tab-logs',
+    },
+    {
+        id: 'observability-mcp',
+        name: defineMessage({
+            id: 'app.observability-mcp.title',
+            defaultMessage: 'Observability MCP',
+        }),
+        group: 'developer',
+        developerOnly: true,
     },
     {
         id: 'feature-flags',

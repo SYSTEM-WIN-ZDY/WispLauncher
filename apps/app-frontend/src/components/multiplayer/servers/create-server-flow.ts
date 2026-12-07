@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import { RefreshCwIcon } from '@modrinth/assets'
 import {
     isServerTypeSupported,
@@ -70,9 +73,6 @@ export interface CreateServerFlowContext<TCtx extends CreateServerFlowContext<TC
     eulaText: Ref<string>
     createdServer: Ref<ServerManifestData | null>
     showEulaModal: Ref<boolean>
-
-    /** Registered by the configure stage to persist server.properties before finishing. */
-    saveServerProperties: Ref<(() => Promise<boolean>) | null>
 
     needsLoaderVersion: Ref<boolean>
     typeSupported: Ref<boolean>
@@ -150,7 +150,6 @@ export function createCreateServerFlowContext(
     const eulaText = ref('')
     const createdServer = ref<ServerManifestData | null>(null)
     const showEulaModal = ref(false)
-    const saveServerProperties = ref<(() => Promise<boolean>) | null>(null)
     let loaderRequest = 0
 
     const needsLoaderVersion = computed(
@@ -379,7 +378,6 @@ export function createCreateServerFlowContext(
         eulaText.value = ''
         createdServer.value = null
         showEulaModal.value = false
-        saveServerProperties.value = null
         void loadVersions()
         void loadMaxMemory()
     }
@@ -475,7 +473,6 @@ export function createCreateServerFlowContext(
         eulaText,
         createdServer,
         showEulaModal,
-        saveServerProperties,
         needsLoaderVersion,
         typeSupported,
         canContinueFromType,

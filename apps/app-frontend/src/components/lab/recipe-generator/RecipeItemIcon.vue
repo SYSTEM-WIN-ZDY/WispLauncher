@@ -1,9 +1,12 @@
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 
 import { countFontSize, countInset, countShadow } from '@/lab/recipe-generator/count-display'
 import type { SlotDisplay } from '@/lab/recipe-generator/display'
-import type { TextureAtlas } from '@/lab/recipe-generator/resources'
+import type { TextureAtlas } from '@/lab/shared/minecraft/resources'
 
 const props = withDefaults(
     defineProps<{
@@ -108,7 +111,6 @@ watch(
     <div
         class="relative inline-block flex-none overflow-hidden border border-surface-5 box-border"
         :style="{ width: `${size}px`, height: `${size}px` }"
-        :title="display?.label"
     >
         <canvas
             v-if="display?.texture"

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 export interface CommandGuideEntry {
     commandId: string
     summaryKey: string
@@ -30,7 +33,7 @@ export const COMMAND_GUIDES: CommandGuideEntry[] = [
         summaryKey: 'app.lab.command-generator.guide.summon.summary',
         examples: [
             {
-                command: '/summon minecraft:wisp ~ ~ ~',
+                command: '/summon minecraft:axolotl ~ ~ ~',
                 explanationKey: 'app.lab.command-generator.guide.summon.ex1',
             },
             {

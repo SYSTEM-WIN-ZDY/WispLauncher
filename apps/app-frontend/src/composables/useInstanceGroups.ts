@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import { injectNotificationManager } from '@modrinth/ui'
 import { computed, onScopeDispose, type Ref, ref, watch } from 'vue'
 
@@ -33,11 +36,13 @@ export function useInstanceGroups(instances: Ref<{ id: string; groups: string[] 
     const libraryGroups = ref<InstanceGroupDefinition[]>([])
     const libraryGroupsLoaded = ref(false)
     let disposed = false
+    let fetchGeneration = 0
     let stopListening: (() => void) | undefined
 
     async function fetchGroups() {
+        const generation = ++fetchGeneration
         const groups = await list_groups()
-        if (disposed) return
+        if (disposed || generation !== fetchGeneration) return
         libraryGroups.value = groups
         libraryGroupsLoaded.value = true
     }

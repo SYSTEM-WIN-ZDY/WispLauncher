@@ -1,7 +1,13 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import {
     BlocksIcon,
     BoxIcon,
+    CompassIcon,
+    FlaskConicalIcon,
     LanguagesIcon,
+    PaintbrushIcon,
     PaletteIcon,
     PencilIcon,
     WorldIcon,
@@ -18,6 +24,14 @@ export type LabToolDefinition = {
 }
 
 export const labTools: readonly LabToolDefinition[] = [
+    {
+        id: 'stronghold',
+        category: 'world',
+        route: '/lab/stronghold',
+        icon: CompassIcon,
+        title: 'Stronghold locator',
+        description: 'Locate a Java Edition stronghold using Eye of Ender measurements.',
+    },
     {
         id: 'skin-editor',
         category: 'creation',
@@ -70,12 +84,16 @@ export const labTools: readonly LabToolDefinition[] = [
         id: 'command-generator',
         category: 'creation',
         route: '/lab/command-generator',
-        icon: BoxIcon,
+        icon: FlaskConicalIcon,
         title: 'Command generator',
         description: 'Generate Minecraft Java Edition commands with visual NBT editing.',
     },
+    {
+        id: 'banner-designer',
+        category: 'creation',
+        route: '/lab/banner-designer',
+        icon: PaintbrushIcon,
+        title: 'Banner designer',
+        description: 'Design Minecraft banners with every Java Edition pattern and dye.',
+    },
 ]
-
-export function getLabTool(id: string): LabToolDefinition | undefined {
-    return labTools.find((tool) => tool.id === id)
-}

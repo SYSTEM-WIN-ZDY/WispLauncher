@@ -1,3 +1,7 @@
+<!-- SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors -->
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup lang="ts">
 import { GameIcon, LeftArrowIcon } from '@modrinth/assets'
 import { ButtonLink, defineMessages, FormattedTag, useVIntl } from '@modrinth/ui'
@@ -7,6 +11,7 @@ import { RouterLink } from 'vue-router'
 import InstanceIcon from '@/components/ui/InstanceIcon.vue'
 
 type Instance = {
+    id: string
     game_version: string
     loader: string
     path: string

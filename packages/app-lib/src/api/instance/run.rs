@@ -1,23 +1,48 @@
-use super::content::get_projects;
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 use crate::server_address::ServerAddress;
 use crate::state::{
-    Credentials, InstanceInstallStage, InstanceLink, ProcessMetadata, Settings,
-    State,
+    Credentials, InstanceInstallStage, ProcessMetadata, Settings, State,
 };
-use crate::util::fetch;
 use crate::util::io::IOError;
-use crate::util::mojang::mojang_service_url;
-use serde_json::json;
-use std::collections::HashMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::process::Command;
-use tracing::{info, warn};
 
 pub use crate::launcher::jvm_args::{GcLaunchIntent, GcLaunchReport};
 
 const DEFAULT_LAUNCH_PREPARATION_TIMEOUT: u64 = 60;
 const MIN_LAUNCH_PREPARATION_TIMEOUT: u64 = 30;
 const MAX_LAUNCH_PREPARATION_TIMEOUT: u64 = 600;
+const LAUNCH_MEMORY_OPTIMIZATION_BUDGET: Duration = Duration::from_secs(5);
+
+async fn optimize_memory_before_launch(
+    optimize: impl Future<
+        Output = crate::Result<crate::api::memory::MemoryOptimizationResult>,
+    >,
+) {
+    let started = Instant::now();
+    tracing::info!("Optimizing memory before launching Minecraft");
+    match tokio::time::timeout(LAUNCH_MEMORY_OPTIMIZATION_BUDGET, optimize)
+        .await
+    {
+        Ok(Ok(result)) => tracing::info!(
+            elapsed_ms = started.elapsed().as_millis(),
+            reclaimed_bytes = result.reclaimed_bytes,
+            "Finished pre-launch memory optimization"
+        ),
+        Ok(Err(error)) => tracing::warn!(
+            elapsed_ms = started.elapsed().as_millis(),
+            %error,
+            "Pre-launch memory optimization failed; continuing launch"
+        ),
+        Err(_) => tracing::warn!(
+            elapsed_ms = started.elapsed().as_millis(),
+            "Stopped waiting for pre-launch memory optimization; continuing launch"
+        ),
+    }
+}
 
 #[derive(Debug, Clone)]
 pub enum QuickPlayType {
@@ -26,7 +51,7 @@ pub enum QuickPlayType {
     Server(ServerAddress),
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn run(
     instance_id: &str,
     quick_play_type: QuickPlayType,
@@ -36,7 +61,7 @@ pub async fn run(
         .await
 }
 
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn run_with_extra_launch_args(
     instance_id: &str,
     quick_play_type: QuickPlayType,
@@ -57,7 +82,7 @@ pub async fn run_with_extra_launch_args(
 /// Like [`run_with_extra_launch_args`], but additionally resolves a GC-args
 /// intent against the actual JVM and reports what was actually used (useful
 /// for surfacing strategy fallback / flag pruning to the user).
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub async fn run_with_extra_launch_args_with_gc(
     instance_id: &str,
     quick_play_type: QuickPlayType,
@@ -84,20 +109,33 @@ async fn run_with_extra_launch_args_inner(
 ) -> crate::Result<(ProcessMetadata, Option<GcLaunchReport>)> {
     if crate::api::instance::has_active_instance_operation(instance_id) {
         return Err(crate::ErrorKind::InputError(
-			"Wait for the active backup operation to finish before launching this instance"
-				.to_string(),
-		)
-		.into());
+            "Wait for the active backup operation to finish before launching this instance"
+                .to_string(),
+        )
+        .into());
     }
+    let state = State::get().await?;
+    crate::state::recovery::coordinator::before_launch(
+        std::sync::Arc::clone(&state),
+        instance_id,
+    )
+    .await;
     let _maintenance_guard =
         crate::api::instance::lock_instance_maintenance(instance_id).await;
-    let state = State::get().await?;
-    let launch_preparation_timeout =
+    let launch_context =
         crate::state::instances::commands::get_instance_launch_context(
             instance_id,
             &state.pool,
         )
-        .await?
+        .await?;
+    let optional_repair_budget =
+        launch_context.as_ref().map_or(Duration::ZERO, |context| {
+            crate::launcher::freetype_repair_budget(
+                &context.applied_content_set.game_version,
+                offline_mode,
+            )
+        });
+    let launch_preparation_timeout = launch_context
         .and_then(|context| context.launch_overrides.launch_preparation_timeout)
         .unwrap_or(DEFAULT_LAUNCH_PREPARATION_TIMEOUT)
         .clamp(
@@ -105,7 +143,7 @@ async fn run_with_extra_launch_args_inner(
             MAX_LAUNCH_PREPARATION_TIMEOUT,
         );
     let default_account = if offline_mode {
-        Credentials::get_offline_credential(&state.pool)
+        Credentials::get_offline_credential(&state.data)
             .await?
             .ok_or_else(|| {
                 crate::ErrorKind::LauncherError(
@@ -115,7 +153,7 @@ async fn run_with_extra_launch_args_inner(
                 .as_error()
             })?
     } else {
-        Credentials::get_default_credential(&state.pool)
+        Credentials::get_default_credential(&state.data)
             .await?
             .ok_or_else(|| crate::ErrorKind::NoCredentialsError.as_error())?
     };
@@ -124,8 +162,13 @@ async fn run_with_extra_launch_args_inner(
         crate::anti_piracy::ensure_offline_allowed().await?;
     }
 
-    tokio::time::timeout(
-        Duration::from_secs(launch_preparation_timeout),
+    // Keep the configured preparation budget available to the regular launch
+    // even if the optional FreeType repair uses its entire allowance.
+    let preparation_budget = Duration::from_secs(launch_preparation_timeout)
+        + optional_repair_budget;
+    let launch_deadline = tokio::time::Instant::now() + preparation_budget;
+    tokio::time::timeout_at(
+        launch_deadline,
         run_credentials(
             instance_id,
             &default_account,
@@ -134,20 +177,20 @@ async fn run_with_extra_launch_args_inner(
             extra_launch_args,
             gc_intent,
             launch_preparation_timeout,
+            launch_deadline,
         ),
     )
     .await
     .map_err(|_| {
-        crate::ErrorKind::LauncherError(
-            format!(
-                "Minecraft launch preparation timed out after {launch_preparation_timeout} seconds"
-            ),
-        )
+        crate::ErrorKind::LauncherError(format!(
+            "Minecraft launch preparation timed out after {} seconds",
+            preparation_budget.as_secs()
+        ))
         .as_error()
     })?
 }
 
-#[tracing::instrument(skip(credentials))]
+#[tracing::instrument(skip_all, level = "info")]
 async fn run_credentials(
     instance_id: &str,
     credentials: &Credentials,
@@ -156,16 +199,19 @@ async fn run_credentials(
     extra_launch_args: Option<Vec<String>>,
     gc_intent: Option<GcLaunchIntent>,
     launch_preparation_timeout: u64,
+    launch_deadline: tokio::time::Instant,
 ) -> crate::Result<(ProcessMetadata, Option<GcLaunchReport>)> {
     let state = State::get().await?;
-    if let Err(error) =
-        crate::api::instance::sync_game_options_before_launch(instance_id).await
+    if crate::state::store::recovery_mode::root(&state.pool).is_none()
+        && let Err(error) =
+            crate::api::instance::sync_game_options_before_launch(instance_id)
+                .await
     {
         tracing::warn!(
             "Failed to reconcile game options before launching {instance_id}: {error}"
         );
     }
-    let settings = Settings::get(&state.pool).await?;
+    let settings = Settings::get(&state.data).await?;
     let context =
         crate::state::instances::commands::get_instance_launch_context(
             instance_id,
@@ -179,6 +225,7 @@ async fn run_credentials(
         })?;
 
     if offline_mode
+        && !crate::state::recovery::coordinator::fail_ok(instance_id)
         && context.instance.install_stage != InstanceInstallStage::Installed
     {
         return Err(crate::ErrorKind::LauncherError(
@@ -288,64 +335,12 @@ async fn run_credentials(
         mc_set_options.push(("fullscreen".to_string(), "true".to_string()));
     }
 
-    crate::api::instance::apply_game_options_launcher_overrides(
-        instance_id,
-        &mc_set_options,
-    )
-    .await?;
-
-    if credentials.is_microsoft()
-        && let Some(project_id) = server_play_project_id(&context.link)
-        && !project_id.trim().is_empty()
-    {
-        let server_id = uuid::Uuid::new_v4().to_string();
-        let join_url = mojang_service_url(
-            "https://sessionserver.mojang.com/session/minecraft/join",
-            state.mojang_auth_use_mirror(),
-        );
-        let join_result = fetch::authentication_client()
-            .post(join_url.as_ref())
-            .json(&json!({
-                "accessToken": &credentials.access_token,
-                "selectedProfile": credentials.offline_profile.id.simple().to_string(),
-                "serverId": &server_id,
-            }))
-            .timeout(Duration::from_secs(5))
-            .send()
-            .await;
-
-        match join_result {
-            Ok(resp) if resp.status().is_success() => {
-                let result = fetch::post_json(
-                    concat!(
-                        env!("MODRINTH_API_BASE_URL"),
-                        "analytics/minecraft-server-play"
-                    ),
-                    json!({
-                        "project_id": project_id,
-                        "username": &credentials.offline_profile.name,
-                        "server_id": &server_id,
-                    }),
-                    &state.api_semaphore,
-                    &state.pool,
-                )
-                .await;
-
-                match result {
-                    Ok(()) => {
-                        info!(
-                            "Tracked server play for '{project_id}' in analytics"
-                        )
-                    }
-                    Err(err) => warn!("Failed to report server play: {err:?}"),
-                }
-            }
-            Ok(resp) => warn!(
-                "Failed to join Mojang session server: HTTP {}",
-                resp.status()
-            ),
-            Err(err) => warn!("Failed to join Mojang session server: {err:?}"),
-        }
+    if crate::state::store::recovery_mode::root(&state.pool).is_none() {
+        crate::api::instance::apply_game_options_launcher_overrides(
+            instance_id,
+            &mc_set_options,
+        )
+        .await?;
     }
 
     if offline_mode {
@@ -359,11 +354,11 @@ async fn run_credentials(
     if memory.optimize_before_launch
         && crate::api::memory::optimization_supported()
     {
-        tracing::info!("Optimizing memory before launching Minecraft");
-        crate::api::memory::optimize().await?;
+        optimize_memory_before_launch(crate::api::memory::optimize()).await;
     }
 
     if memory.automatic {
+        let started = Instant::now();
         let instance_path =
             crate::state::instances::commands::instance_content_root(
                 &state.directories,
@@ -384,6 +379,7 @@ async fn run_credentials(
             ),
         );
         tracing::info!(
+            elapsed_ms = started.elapsed().as_millis(),
             "Automatically allocated {} MiB of memory",
             memory.maximum
         );
@@ -403,6 +399,7 @@ async fn run_credentials(
         maximize_window,
         window_title,
         launch_preparation_timeout,
+        launch_deadline,
         credentials,
         post_exit_hook,
         &context,
@@ -415,38 +412,16 @@ async fn run_credentials(
     Ok((process, gc_report))
 }
 
-fn server_play_project_id(link: &InstanceLink) -> Option<&String> {
-    match link {
-        InstanceLink::ServerProject { project_id }
-        | InstanceLink::ServerProjectModpack {
-            server_project_id: project_id,
-            ..
-        } => Some(project_id),
-        InstanceLink::Unmanaged
-        | InstanceLink::ModrinthModpack { .. }
-        | InstanceLink::CurseForgeModpack { .. }
-        | InstanceLink::ImportedModpack { .. }
-        | InstanceLink::SharedInstance { .. } => None,
-    }
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-fn modrinth_pack_version_id(link: &InstanceLink) -> Option<&str> {
-    match link {
-        InstanceLink::ModrinthModpack { version_id, .. }
-        | InstanceLink::ServerProjectModpack {
-            content_version_id: version_id,
-            ..
-        } => Some(version_id),
-        InstanceLink::Unmanaged
-        | InstanceLink::ServerProject { .. }
-        | InstanceLink::CurseForgeModpack { .. }
-        | InstanceLink::ImportedModpack { .. }
-        | InstanceLink::SharedInstance { .. } => None,
+    #[tokio::test(start_paused = true)]
+    async fn slow_memory_optimization_only_uses_its_own_launch_budget() {
+        let started = tokio::time::Instant::now();
+        optimize_memory_before_launch(std::future::pending()).await;
+        assert_eq!(started.elapsed(), LAUNCH_MEMORY_OPTIMIZATION_BUDGET);
     }
-}
-
-fn playtime_api_url(base_url: &str) -> String {
-    format!("{}/analytics/playtime", base_url.trim_end_matches('/'))
 }
 
 pub async fn kill(instance_id: &str) -> crate::Result<()> {
@@ -459,105 +434,4 @@ pub async fn kill(instance_id: &str) -> crate::Result<()> {
     }
 
     Ok(())
-}
-
-#[tracing::instrument]
-pub async fn try_update_playtime_by_instance_id(
-    instance_id: &str,
-) -> crate::Result<()> {
-    let state = State::get().await?;
-    let context =
-        crate::state::instances::commands::get_instance_launch_context(
-            instance_id,
-            &state.pool,
-        )
-        .await?
-        .ok_or_else(|| {
-            crate::ErrorKind::OtherError(format!(
-                "Tried to update playtime for nonexistent instance {instance_id}!"
-            ))
-        })?;
-    let updated_recent_playtime = context.instance.recent_time_played;
-    let res = if updated_recent_playtime > 0 {
-        let modrinth_pack_version_id = modrinth_pack_version_id(&context.link);
-        let playtime_update_json = json!({
-            "seconds": updated_recent_playtime,
-            "loader": context.applied_content_set.loader.as_str(),
-            "game_version": &context.applied_content_set.game_version,
-            "parent": modrinth_pack_version_id,
-        });
-        let mut hashmap: HashMap<String, serde_json::Value> = HashMap::new();
-
-        for (_, project) in get_projects(instance_id, None).await? {
-            if let Some(metadata) = project.modrinth {
-                hashmap.insert(
-                    metadata.version_id.to_string(),
-                    playtime_update_json.clone(),
-                );
-            }
-        }
-
-        let playtime_url = playtime_api_url(env!("MODRINTH_API_BASE_URL"));
-        fetch::post_json(
-            &playtime_url,
-            serde_json::to_value(hashmap)?,
-            &state.api_semaphore,
-            &state.pool,
-        )
-        .await
-    } else {
-        Ok(())
-    };
-
-    if res.is_ok() {
-        crate::state::instances::commands::mark_instance_playtime_submitted(
-            &context.instance.id,
-            updated_recent_playtime,
-            &state.pool,
-        )
-        .await?;
-    }
-
-    res
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{modrinth_pack_version_id, playtime_api_url};
-    use crate::state::InstanceLink;
-
-    #[test]
-    fn playtime_parent_requires_an_explicit_modrinth_link() {
-        let modrinth = InstanceLink::ModrinthModpack {
-            project_id: "project".to_string(),
-            version_id: "version".to_string(),
-        };
-        let curseforge = InstanceLink::CurseForgeModpack {
-            project_id: "123".to_string(),
-            version_id: "456".to_string(),
-        };
-        let imported = InstanceLink::ImportedModpack {
-            project_id: Some("legacy-project".to_string()),
-            version_id: Some("legacy-version".to_string()),
-            name: None,
-            version_number: None,
-            filename: None,
-        };
-
-        assert_eq!(modrinth_pack_version_id(&modrinth), Some("version"));
-        assert_eq!(modrinth_pack_version_id(&curseforge), None);
-        assert_eq!(modrinth_pack_version_id(&imported), None);
-    }
-
-    #[test]
-    fn playtime_url_has_a_single_path_separator() {
-        assert_eq!(
-            playtime_api_url("https://api.modrinth.com"),
-            "https://api.modrinth.com/analytics/playtime"
-        );
-        assert_eq!(
-            playtime_api_url("https://api.modrinth.com/"),
-            "https://api.modrinth.com/analytics/playtime"
-        );
-    }
 }

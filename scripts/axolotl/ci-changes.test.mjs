@@ -1,9 +1,13 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { parse } from 'yaml'
 
 import { findSuccessfulBaseline, scopeProtocol } from './ci-baseline.mjs'
 import { detectChanges } from './ci-changes.mjs'
@@ -29,6 +33,22 @@ const success = (head = sha('a'), overrides = {}) => ({
     ...overrides,
 })
 const log = () => {}
+
+test('workflow steps declare an executable run or action at step level', () => {
+    const directory = new URL('../../.github/workflows/', import.meta.url)
+    for (const file of fs.readdirSync(directory).filter((file) => /\.ya?ml$/.test(file))) {
+        const workflow = parse(fs.readFileSync(new URL(file, directory), 'utf8'))
+        for (const [jobId, job] of Object.entries(workflow.jobs ?? {})) {
+            for (const [index, step] of (job.steps ?? []).entries()) {
+                assert.equal(
+                    Number(typeof step.run === 'string') + Number(typeof step.uses === 'string'),
+                    1,
+                    `${file}: ${jobId} step ${index + 1} (${step.name ?? step.id ?? 'unnamed'}) needs exactly one of run or uses`,
+                )
+            }
+        }
+    }
+})
 
 test('baseline lookup rejects old strategy, failed, cancelled, foreign and non-ancestor runs', () => {
     const candidates = [
@@ -133,21 +153,13 @@ test('cancelled desktop push followed by docs retains desktop scope; successful 
     const pushEnv = { ...env, CHANGE_BASE: desktop }
     assert.deepEqual(detectChanges({ env: pushEnv, run, log }), {
         desktop: true,
-        website: false,
         frontend: true,
     })
     baseline = git(['rev-parse', 'HEAD'])
     commit('README.md', 'more docs')
     assert.deepEqual(detectChanges({ env: pushEnv, run, log }), {
         desktop: false,
-        website: false,
         frontend: false,
-    })
-    commit('apps/website/page.vue', 'website')
-    assert.deepEqual(detectChanges({ env: pushEnv, run, log }), {
-        desktop: false,
-        website: true,
-        frontend: true,
     })
     // PRs retain the cumulative base and must not query Actions.
     const prRun = (program, args) => {
@@ -160,7 +172,7 @@ test('cancelled desktop push followed by docs retains desktop scope; successful 
             run: prRun,
             log,
         }),
-        { desktop: true, website: true, frontend: true },
+        { desktop: true, frontend: true },
     )
     const neverRun = () => assert.fail('No commands expected')
     assert.deepEqual(
@@ -169,13 +181,12 @@ test('cancelled desktop push followed by docs retains desktop scope; successful 
             run: neverRun,
             log,
         }),
-        { desktop: true, website: true, frontend: true },
+        { desktop: true, frontend: true },
     )
     // Repo checks share the detector but keep their existing per-push behavior.
     assert.deepEqual(detectChanges({ env: { CHANGE_BASE: baseline }, run: prRun, log }), {
         desktop: false,
-        website: true,
-        frontend: true,
+        frontend: false,
     })
     // Renaming a Rust file into docs must include its removed source path.
     baseline = git(['rev-parse', 'HEAD'])
@@ -188,7 +199,7 @@ test('lookup/diff failures force all scopes rather than using the last push as f
     const run = () => {
         throw new Error('unavailable')
     }
-    const all = { desktop: true, website: true, frontend: true }
+    const all = { desktop: true, frontend: true }
     assert.deepEqual(detectChanges({ env, run, log }), all)
     assert.deepEqual(
         detectChanges({ env, run: () => JSON.stringify({ workflow_runs: [] }), log }),
@@ -204,19 +215,23 @@ test('CI result rejects skipped selected jobs and cancelled runs before establis
     const jobs = {
         changes: {
             result: 'success',
-            outputs: { desktop: 'true', frontend: 'true', website: 'false' },
+            outputs: { desktop: 'true', frontend: 'true' },
         },
         guardrails: { result: 'success' },
         frontend: { result: 'success' },
         resources: { result: 'success' },
         desktop: { result: 'success' },
-        website: { result: 'skipped' },
+        coverage: { result: 'success' },
     }
     assert.doesNotThrow(() => validateCiResults(jobs))
     for (const result of ['skipped', 'cancelled', 'failure']) {
         assert.throws(
             () => validateCiResults({ ...jobs, desktop: { result } }),
             /desktop: expected success/,
+        )
+        assert.throws(
+            () => validateCiResults({ ...jobs, coverage: { result } }),
+            /coverage: expected success/,
         )
     }
     assert.throws(

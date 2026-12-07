@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <template>
     <div class="mx-auto w-full" :class="wideCompatibilityLayout ? 'max-w-[96rem]' : 'max-w-5xl'">
         <RouterView v-if="instanceMatchesRoute && !planValidationPending" />
@@ -128,7 +131,7 @@ function safeEntryPath(instanceId: string) {
 }
 
 function requirementFallback(instanceId: string, requirement: UpgradeRouteRequirement | undefined) {
-    if ((requirement === 'unblocked-plan' || requirement === 'selection') && flow.plan.value) {
+    if ((requirement === 'customize' || requirement === 'selection') && flow.plan.value) {
         return `${safeEntryPath(instanceId)}/compatibility`
     }
     return safeEntryPath(instanceId)

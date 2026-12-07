@@ -1,12 +1,16 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 use super::model::{
-    InstallCleanup, InstallInterruptReason, InstallJobEvent,
-    InstallJobEventKind, InstallJobSnapshot, InstallJobState, InstallJobStatus,
-    InstallPhaseDetails, InstallPhaseId, InstallProgress,
+    DownloadItemStatus, InstallCleanup, InstallInterruptReason,
+    InstallJobEvent, InstallJobEventKind, InstallJobSnapshot, InstallJobState,
+    InstallJobStatus, InstallPhaseDetails, InstallPhaseId, InstallProgress,
 };
 use super::store;
-use crate::state::{ModrinthCredentials, State};
+use crate::state::State;
+use crate::state::store::Handle;
 use regex::{Captures, Regex};
-use sqlx::Row;
 use std::fmt::Write as _;
 use std::io::{Read, Seek, SeekFrom};
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -44,12 +48,12 @@ pub async fn build_job_support_details(
 
     write_environment_details(&mut details);
     write_timeline(&mut details, &job.state.events);
-    write_content_summary(&mut details, &job.state.events);
+    write_content_summary(&mut details, &snapshot);
     write_errors(&mut details, &snapshot);
     write_raw_snapshot(&mut details, &snapshot);
     write_latest_log(&mut details, state).await;
 
-    censor_support_text(details, &state.pool).await
+    censor_support_text(details, &state.data).await
 }
 
 fn result_summary(
@@ -244,42 +248,37 @@ fn timeline_event_description(event: &InstallJobEvent) -> Option<String> {
     }
 }
 
-fn write_content_summary(details: &mut String, events: &[InstallJobEvent]) {
-    let started = events.iter().rev().find_map(|event| match &event.kind {
-        InstallJobEventKind::ContentDownloadStarted { files, bytes } => {
-            Some((*files, *bytes))
-        }
-        _ => None,
-    });
-    let completed = events
+fn write_content_summary(details: &mut String, snapshot: &InstallJobSnapshot) {
+    let completed = snapshot
+        .items
         .iter()
-        .filter_map(|event| match &event.kind {
-            InstallJobEventKind::ContentFileCompleted { path, bytes } => {
-                Some((path.as_str(), *bytes))
-            }
-            _ => None,
+        .filter(|item| item.status == DownloadItemStatus::Completed)
+        .map(|item| (item.name.as_str(), item.bytes_downloaded))
+        .collect::<Vec<_>>();
+    let skipped = snapshot
+        .items
+        .iter()
+        .filter(|item| item.status == DownloadItemStatus::Skipped)
+        .map(|item| {
+            (
+                item.name.as_str(),
+                item.error.as_deref().unwrap_or_default(),
+            )
         })
         .collect::<Vec<_>>();
-    let skipped = events
+    let failed = snapshot
+        .items
         .iter()
-        .filter_map(|event| match &event.kind {
-            InstallJobEventKind::ContentFileSkipped {
-                path, reason, ..
-            } => Some((path.as_str(), reason.as_str())),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    let failed = events
-        .iter()
-        .filter_map(|event| match &event.kind {
-            InstallJobEventKind::ContentFileFailed { path, reason, .. } => {
-                Some((path.as_str(), reason.as_str()))
-            }
-            _ => None,
+        .filter(|item| item.status == DownloadItemStatus::Failed)
+        .map(|item| {
+            (
+                item.name.as_str(),
+                item.error.as_deref().unwrap_or_default(),
+            )
         })
         .collect::<Vec<_>>();
 
-    if started.is_none()
+    if snapshot.summary.files_total.is_none()
         && completed.is_empty()
         && skipped.is_empty()
         && failed.is_empty()
@@ -289,7 +288,7 @@ fn write_content_summary(details: &mut String, events: &[InstallJobEvent]) {
 
     let _ = writeln!(details);
     let _ = writeln!(details, "Content activity");
-    if let Some((files, bytes)) = started {
+    if let Some(files) = snapshot.summary.files_total {
         let _ = writeln!(
             details,
             "Completed files: {} / {files}, skipped files: {}, failed files: {}",
@@ -297,7 +296,7 @@ fn write_content_summary(details: &mut String, events: &[InstallJobEvent]) {
             skipped.len(),
             failed.len()
         );
-        if let Some(bytes) = bytes {
+        if let Some(bytes) = snapshot.summary.bytes_total {
             let _ = writeln!(
                 details,
                 "Expected content size: {}",
@@ -673,52 +672,20 @@ fn read_file_tail(path: &Path, max_bytes: u64) -> crate::Result<String> {
 
 pub(crate) async fn censor_support_text(
     text: String,
-    pool: &sqlx::SqlitePool,
+    handle: &Handle,
 ) -> crate::Result<String> {
-    Ok(censor_ip_addresses(censor_credentials(text, pool).await?))
+    Ok(censor_ip_addresses(censor_credentials(text, handle).await?))
 }
 
 pub(crate) async fn censor_credentials(
     mut text: String,
-    pool: &sqlx::SqlitePool,
+    handle: &Handle,
 ) -> crate::Result<String> {
-    for credentials in ModrinthCredentials::get_all(pool)
-        .await?
-        .into_iter()
-        .map(|credentials| credentials.1)
-    {
-        replace_nonempty(
-            &mut text,
-            &credentials.session,
-            "{MODRINTH_ACCESS_TOKEN}",
-        );
-    }
-
-    for token in minecraft_tokens(pool).await? {
+    for token in handle.accounts().tokens_for_redaction().await? {
         replace_nonempty(&mut text, &token, "{MINECRAFT_TOKEN}");
     }
 
     Ok(text)
-}
-
-async fn minecraft_tokens(
-    pool: &sqlx::SqlitePool,
-) -> crate::Result<Vec<String>> {
-    // Offline accounts use a non-secret "0" placeholder as their access token.
-    let rows = sqlx::query(
-        "SELECT access_token, refresh_token FROM minecraft_users
-         WHERE account_type != 'offline'",
-    )
-    .fetch_all(pool)
-    .await?;
-    let mut tokens = Vec::with_capacity(rows.len() * 2);
-
-    for row in rows {
-        tokens.push(row.try_get("access_token")?);
-        tokens.push(row.try_get("refresh_token")?);
-    }
-
-    Ok(tokens)
 }
 
 fn replace_nonempty(text: &mut String, value: &str, replacement: &str) {
@@ -762,6 +729,45 @@ fn censor_ip_addresses(text: String) -> String {
 mod tests {
     use super::*;
     use crate::state::Credentials;
+    use crate::state::store::minecraft_users::{
+        AccountType as StoredAccountType, MinecraftUserRecord,
+    };
+
+    #[test]
+    fn repeated_completions_count_each_content_path_once() {
+        let mut state = InstallJobState::new(
+            super::super::model::InstallRequest::DownloadJava {
+                vendor: "test".into(),
+                version: 21,
+            },
+        );
+        for _ in 0..2 {
+            state.record_event(InstallJobEventKind::ContentDownloadStarted {
+                files: 178,
+                bytes: Some(178),
+            });
+            for index in 0..178 {
+                state.record_event(InstallJobEventKind::ContentFileCompleted {
+                    path: format!("mods/{index}.jar"),
+                    bytes: 1,
+                });
+            }
+        }
+        let job = store::InstallJobRecord {
+            id: uuid::Uuid::new_v4(),
+            instance_id: None,
+            kind: state.request.kind(),
+            status: InstallJobStatus::Failed,
+            state,
+            created: chrono::Utc::now(),
+            modified: chrono::Utc::now(),
+            finished: Some(chrono::Utc::now()),
+            dismissed: false,
+        };
+        let mut details = String::new();
+        write_content_summary(&mut details, &job.snapshot());
+        assert!(details.contains("Completed files: 178 / 178"), "{details}");
+    }
 
     async fn test_pool() -> sqlx::SqlitePool {
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
@@ -773,60 +779,83 @@ mod tests {
         pool
     }
 
-    async fn insert_online_account(
-        pool: &sqlx::SqlitePool,
-        account_type: &str,
+    fn handle_of(pool: &sqlx::SqlitePool) -> Handle {
+        Handle::new(pool.clone())
+    }
+
+    async fn add_online_account(
+        handle: &Handle,
+        account_type: StoredAccountType,
         access_token: &str,
         refresh_token: &str,
     ) {
-        sqlx::query(
-            "INSERT INTO minecraft_users (
-                account_id, uuid, username, account_type,
-                access_token, refresh_token, expires
-            ) VALUES ($1, $2, 'OnlineUser', $3, $4, $5, 0)",
-        )
-        .bind(format!("{account_type}:test"))
-        .bind(uuid::Uuid::new_v4().to_string())
-        .bind(account_type)
-        .bind(access_token)
-        .bind(refresh_token)
-        .execute(pool)
-        .await
-        .unwrap();
+        handle
+            .accounts()
+            .set(
+                &format!("{}:test", account_type.as_str()),
+                &MinecraftUserRecord {
+                    uuid: uuid::Uuid::new_v4().to_string(),
+                    active: false,
+                    username: "OnlineUser".to_string(),
+                    account_type,
+                    access_token: access_token.to_string(),
+                    refresh_token: refresh_token.to_string(),
+                    expires: 0,
+                    yggdrasil_api_root: String::new(),
+                    yggdrasil_server_name: String::new(),
+                    yggdrasil_login: String::new(),
+                    yggdrasil_client_token: String::new(),
+                },
+            )
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
     async fn offline_account_preserves_log_numbers() {
         let pool = test_pool().await;
+        let handle = handle_of(&pool);
         Credentials::offline("OfflineUser")
             .unwrap()
-            .upsert(&pool)
+            .upsert(&handle)
             .await
             .unwrap();
         let log = "2026-10-19 10:00:00 INFO Minecraft 1.20.1 loaded 100 mods; exit code 0";
 
         let censored =
-            censor_support_text(log.to_string(), &pool).await.unwrap();
+            censor_support_text(log.to_string(), &handle).await.unwrap();
 
         assert_eq!(censored, log);
     }
 
     #[tokio::test]
     async fn mixed_accounts_censor_online_tokens_and_preserve_numbers() {
+        let _host = crate::state::store::secrets::testing::without_store();
         let pool = test_pool().await;
+        let handle = handle_of(&pool);
         Credentials::offline("OfflineUser")
             .unwrap()
-            .upsert(&pool)
+            .upsert(&handle)
             .await
             .unwrap();
-        insert_online_account(&pool, "microsoft", "ms-access", "ms-refresh")
-            .await;
-        insert_online_account(&pool, "yggdrasil", "ygg-access", "ygg-refresh")
-            .await;
+        add_online_account(
+            &handle,
+            StoredAccountType::Microsoft,
+            "ms-access",
+            "ms-refresh",
+        )
+        .await;
+        add_online_account(
+            &handle,
+            StoredAccountType::Yggdrasil,
+            "ygg-access",
+            "ygg-refresh",
+        )
+        .await;
         let log = "Minecraft 1.20.1; exit code 0; ms-access ms-refresh ygg-access ygg-refresh";
 
         let censored =
-            censor_support_text(log.to_string(), &pool).await.unwrap();
+            censor_support_text(log.to_string(), &handle).await.unwrap();
 
         assert_eq!(
             censored,
@@ -837,39 +866,171 @@ mod tests {
     #[tokio::test]
     async fn empty_online_tokens_preserve_log_text() {
         let pool = test_pool().await;
-        insert_online_account(&pool, "microsoft", "", "").await;
+        let handle = handle_of(&pool);
+        add_online_account(&handle, StoredAccountType::Microsoft, "", "").await;
         let log = "Minecraft 1.20.1; exit code 0";
 
         let censored =
-            censor_support_text(log.to_string(), &pool).await.unwrap();
+            censor_support_text(log.to_string(), &handle).await.unwrap();
 
         assert_eq!(censored, log);
     }
 
     #[tokio::test]
-    async fn network_report_preserves_ips_while_censoring_credentials() {
+    async fn externalized_online_tokens_are_censored() {
+        let host = crate::state::store::secrets::testing::with_store();
         let pool = test_pool().await;
-        insert_online_account(&pool, "microsoft", "ms-access", "ms-refresh")
-            .await;
-        insert_online_account(&pool, "yggdrasil", "ygg-access", "ygg-refresh")
-            .await;
-        ModrinthCredentials {
-            session: "modrinth-session".to_string(),
-            expires: chrono::Utc::now(),
-            user_id: "test-user".to_string(),
-            active: true,
-        }
-        .upsert(&pool)
+        let handle = handle_of(&pool);
+        add_online_account(
+            &handle,
+            StoredAccountType::Microsoft,
+            "ms-access",
+            "ms-refresh",
+        )
+        .await;
+        add_online_account(
+            &handle,
+            StoredAccountType::Yggdrasil,
+            "ygg-access",
+            "ygg-refresh",
+        )
+        .await;
+        assert_eq!(host.store().unwrap().keys().len(), 4);
+
+        let censored = censor_support_text(
+            "ms-access ms-refresh ygg-access ygg-refresh".to_string(),
+            &handle,
+        )
         .await
         .unwrap();
+
+        assert_eq!(
+            censored,
+            "{MINECRAFT_TOKEN} {MINECRAFT_TOKEN} {MINECRAFT_TOKEN} {MINECRAFT_TOKEN}"
+        );
+    }
+
+    #[tokio::test]
+    async fn yggdrasil_client_tokens_are_censored_in_logs_and_reports() {
+        for externalized in [false, true] {
+            let host = if externalized {
+                crate::state::store::secrets::testing::with_store()
+            } else {
+                crate::state::store::secrets::testing::without_store()
+            };
+            let pool = test_pool().await;
+            let handle = handle_of(&pool);
+            handle
+                .accounts()
+                .set(
+                    &"yggdrasil:test".to_string(),
+                    &MinecraftUserRecord {
+                        uuid: uuid::Uuid::new_v4().to_string(),
+                        active: false,
+                        username: "OnlineUser".to_string(),
+                        account_type: StoredAccountType::Yggdrasil,
+                        access_token: "ygg-access".to_string(),
+                        refresh_token: "ygg-refresh".to_string(),
+                        expires: 0,
+                        yggdrasil_api_root: String::new(),
+                        yggdrasil_server_name: String::new(),
+                        yggdrasil_login: String::new(),
+                        yggdrasil_client_token: "ygg-client-secret".to_string(),
+                    },
+                )
+                .await
+                .unwrap();
+            if let Some(store) = host.store() {
+                assert_eq!(store.keys().len(), 3);
+            }
+            let report = serde_json::json!({
+                "accessToken": "ygg-access",
+                "refreshToken": "ygg-refresh",
+                "clientToken": "ygg-client-secret",
+                "ip": "192.0.2.1",
+            });
+            let censored = censor_credentials(report.to_string(), &handle)
+                .await
+                .unwrap();
+            let censored: serde_json::Value =
+                serde_json::from_str(&censored).unwrap();
+            for key in ["accessToken", "refreshToken", "clientToken"] {
+                assert_eq!(censored[key], "{MINECRAFT_TOKEN}");
+            }
+            assert_eq!(censored["ip"], "192.0.2.1");
+
+            let log = censor_support_text(
+                "ygg-access ygg-refresh ygg-client-secret 192.0.2.1"
+                    .to_string(),
+                &handle,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                log,
+                "{MINECRAFT_TOKEN} {MINECRAFT_TOKEN} {MINECRAFT_TOKEN} ..."
+            );
+        }
+    }
+
+    /// A credential store that stops answering fails the report instead of
+    /// letting its secrets through: an emptied secret is one this code no longer
+    /// knows how to hide.
+    #[tokio::test]
+    async fn an_unreadable_credential_store_fails_the_report() {
+        let pool = test_pool().await;
+        let handle = handle_of(&pool);
+        {
+            let _host = crate::state::store::secrets::testing::with_store();
+            add_online_account(
+                &handle,
+                StoredAccountType::Microsoft,
+                "ms-access",
+                "ms-refresh",
+            )
+            .await;
+        }
+        let _locked = crate::state::store::secrets::testing::without_store();
+
+        let error =
+            censor_support_text("ms-access ms-refresh".to_string(), &handle)
+                .await
+                .unwrap_err();
+
+        assert!(matches!(
+            error.raw.as_ref(),
+            crate::ErrorKind::OtherError(message)
+                if message == "The credential store is not answering; the account cannot be read right now"
+        ));
+    }
+
+    #[tokio::test]
+    async fn network_report_preserves_ips_while_censoring_credentials() {
+        let pool = test_pool().await;
+        let handle = handle_of(&pool);
+        add_online_account(
+            &handle,
+            StoredAccountType::Microsoft,
+            "ms-access",
+            "ms-refresh",
+        )
+        .await;
+        add_online_account(
+            &handle,
+            StoredAccountType::Yggdrasil,
+            "ygg-access",
+            "ygg-refresh",
+        )
+        .await;
         let report = serde_json::json!({
             "resolved_ips": ["192.0.2.1", "2001:db8::1"],
             "peer_ip": "2001:db8::2",
-            "details": "ms-access ms-refresh ygg-access ygg-refresh modrinth-session",
+            "details": "ms-access ms-refresh ygg-access ygg-refresh",
         });
 
-        let censored =
-            censor_credentials(report.to_string(), &pool).await.unwrap();
+        let censored = censor_credentials(report.to_string(), &handle)
+            .await
+            .unwrap();
         let censored: serde_json::Value =
             serde_json::from_str(&censored).unwrap();
 
@@ -877,15 +1038,16 @@ mod tests {
         assert_eq!(censored["peer_ip"], report["peer_ip"]);
         assert_eq!(
             censored["details"],
-            "{MINECRAFT_TOKEN} {MINECRAFT_TOKEN} {MINECRAFT_TOKEN} {MINECRAFT_TOKEN} {MODRINTH_ACCESS_TOKEN}"
+            "{MINECRAFT_TOKEN} {MINECRAFT_TOKEN} {MINECRAFT_TOKEN} {MINECRAFT_TOKEN}"
         );
 
-        let log = censor_support_text(report.to_string(), &pool)
+        let log = censor_support_text(report.to_string(), &handle)
             .await
             .unwrap();
         assert!(!log.contains("192.0.2.1"));
         assert!(!log.contains("2001:db8::1"));
         assert!(!log.contains("2001:db8::2"));
         assert!(!log.contains("ms-access"));
+        assert!(!log.contains("modrinth-session"));
     }
 }

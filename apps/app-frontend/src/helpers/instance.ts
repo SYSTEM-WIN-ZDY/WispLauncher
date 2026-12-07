@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 /**
  * All theseus API calls return serialized values (both return values and errors);
  * So, for example, addDefaultInstance creates a blank instance object, where the Rust struct is serialized,
@@ -9,7 +13,7 @@ import {
     type ContentItem,
     type ContentOwner,
 } from '@modrinth/ui'
-import { convertFileSrc, invoke } from '@tauri-apps/api/core'
+import { convertFileSrc } from '@tauri-apps/api/core'
 
 import { isOfflineMode } from '@/composables/useNetworkStatus'
 import { buildGcCandidateChain, resolveAutoGcStrategy } from '@/helpers/gc/auto-selector'
@@ -17,12 +21,14 @@ import { collectGcContext } from '@/helpers/gc/context'
 import { detectGcStrategy, GC_STRATEGY_DEFINITIONS } from '@/helpers/gc/strategies'
 import type { GcContext, ResolvedGcStrategyId } from '@/helpers/gc/types'
 import { setLastGcLaunchReport } from '@/helpers/gc-notice'
+import { invoke } from '@/helpers/invoke'
 import { AUTO_GC_PRESET_ARG } from '@/helpers/java-arguments'
 import { get_jre, get_memory_status } from '@/helpers/jre.js'
 import { get as getSettings } from '@/helpers/settings'
 
 import type { InstallJobSnapshot } from './install'
 import { removeInstanceCache } from './instance-cache'
+import { trackInstanceLaunch } from './instance-launch-state'
 import type {
     CacheBehaviour,
     ContentFile,
@@ -402,6 +408,7 @@ export type PackMemberMaterializationState = 'present' | 'pending_manual' | 'mis
 export type PackMemberOverrideKind = 'none' | 'disabled' | 'removed' | 'version'
 
 export interface InstanceContentSnapshotItem {
+    resourceUpdate?: import('./resources').SourceReleaseRef | null
     artifactRef?: import('./resources').ResourceArtifact['reference'] | null
     resourceId?: string | null
     packResourceId?: string | null
@@ -481,6 +488,7 @@ export interface InstanceContentSnapshot {
     items: InstanceContentSnapshotItem[]
     pendingManualDownloads: PendingManualDownload[]
     warnings: Array<{
+        entryId?: string
         code: string
         message: string
         provider: 'modrinth' | 'curseforge' | 'mcarchive' | null
@@ -490,10 +498,12 @@ export interface InstanceContentSnapshot {
 export async function get_content_snapshot(
     instanceId: string,
     deferEnrichment = false,
+    refreshFiles = false,
 ): Promise<InstanceContentSnapshot> {
     return await invoke('plugin:instance|instance_get_content_snapshot', {
         instanceId,
         deferEnrichment,
+        refreshFiles,
     })
 }
 
@@ -539,7 +549,10 @@ export async function plan_content_updates(
 export async function apply_content_update_plan(
     planId: string,
     resolutions: ContentUpdateResolution[] = [],
-): Promise<InstanceContentSnapshot> {
+): Promise<
+    | { status: 'queued'; job: InstallJobSnapshot }
+    | { status: 'completed'; snapshot: InstanceContentSnapshot }
+> {
     return await invoke('plugin:instance|instance_apply_content_update_plan', {
         planId,
         resolutions,
@@ -613,7 +626,16 @@ export async function get_dependencies_as_content_items(
     return items
 }
 
-export function adaptContentItems(items: ContentItem[]): ContentItem[] {
+type ContentItemWithEmbeddedMetadata = ContentItem & {
+    embedded_metadata?: {
+        icon_path?: string
+        icon_url?: string
+    } | null
+}
+
+export function adaptContentItems(
+    items: ContentItemWithEmbeddedMetadata[],
+): ContentItemWithEmbeddedMetadata[] {
     return items.map((item) => {
         const embeddedMetadata = item.embedded_metadata
         if (!embeddedMetadata?.icon_path) return item
@@ -996,16 +1018,18 @@ export async function run(
     instanceId: string,
     serverAddress: string | null = null,
 ): Promise<InstanceRunResult> {
-    const { args, gcIntent } = await resolveGcLaunchIntent(instanceId)
-    const result = await invoke<InstanceRunResult>('plugin:instance|instance_run', {
-        instanceId,
-        serverAddress,
-        offlineMode: isOfflineMode(),
-        extraLaunchArgs: args,
-        gcIntent,
+    return trackInstanceLaunch(instanceId, async () => {
+        const { args, gcIntent } = await resolveGcLaunchIntent(instanceId)
+        const result = await invoke<InstanceRunResult>('plugin:instance|instance_run', {
+            instanceId,
+            serverAddress,
+            offlineMode: isOfflineMode(),
+            extraLaunchArgs: args,
+            gcIntent,
+        })
+        setLastGcLaunchReport(result.gc_notice)
+        return result
     })
-    setLastGcLaunchReport(result.gc_notice)
-    return result
 }
 
 export async function kill(instanceId: string): Promise<void> {

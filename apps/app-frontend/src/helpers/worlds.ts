@@ -1,10 +1,15 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import type { GameVersion } from '@modrinth/ui'
 import { autoToHTML } from '@sfirew/minecraft-motd-parser'
-import { invoke } from '@tauri-apps/api/core'
 import dayjs from 'dayjs'
 
 import { isOfflineMode } from '@/composables/useNetworkStatus'
-import { get_full_path, resolveGcLaunchIntent } from '@/helpers/instance'
+import { get_full_path, type InstanceRunResult, resolveGcLaunchIntent } from '@/helpers/instance'
+import { trackInstanceLaunch } from '@/helpers/instance-launch-state'
+import { invoke } from '@/helpers/invoke'
 import { openPath } from '@/helpers/utils'
 
 type BaseWorld = {
@@ -247,24 +252,28 @@ export async function start_join_singleplayer_world(
     instanceId: string,
     world: string,
 ): Promise<unknown> {
-    const { args, gcIntent } = await resolveGcLaunchIntent(instanceId)
-    return await invoke('plugin:worlds|start_join_singleplayer_world', {
-        instanceId,
-        world,
-        offlineMode: isOfflineMode(),
-        extraLaunchArgs: args,
-        gcIntent,
+    return trackInstanceLaunch(instanceId, async () => {
+        const { args, gcIntent } = await resolveGcLaunchIntent(instanceId)
+        return await invoke<InstanceRunResult>('plugin:worlds|start_join_singleplayer_world', {
+            instanceId,
+            world,
+            offlineMode: isOfflineMode(),
+            extraLaunchArgs: args,
+            gcIntent,
+        })
     })
 }
 
 export async function start_join_server(instanceId: string, address: string): Promise<unknown> {
-    const { args, gcIntent } = await resolveGcLaunchIntent(instanceId)
-    return await invoke('plugin:worlds|start_join_server', {
-        instanceId,
-        address,
-        offlineMode: isOfflineMode(),
-        extraLaunchArgs: args,
-        gcIntent,
+    return trackInstanceLaunch(instanceId, async () => {
+        const { args, gcIntent } = await resolveGcLaunchIntent(instanceId)
+        return await invoke<InstanceRunResult>('plugin:worlds|start_join_server', {
+            instanceId,
+            address,
+            offlineMode: isOfflineMode(),
+            extraLaunchArgs: args,
+            gcIntent,
+        })
     })
 }
 
@@ -488,10 +497,6 @@ export async function refreshServerData(
         }
     } catch (err) {
         console.error(`Refreshing addr ${address}`, protocolVersion, err)
-        if (!protocolVersion?.legacy) {
-            await refreshServerData(serverData, { version: 74, legacy: true }, address)
-            return
-        }
         if (!serverData.lastSuccessfulRefresh || serverData.lastSuccessfulRefresh <= refreshTime) {
             delete serverData.status
             delete serverData.rawMotd

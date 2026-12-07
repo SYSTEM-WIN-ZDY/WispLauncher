@@ -1,3 +1,7 @@
+<!-- SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors -->
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup lang="ts">
 import {
     ChevronUpIcon,
@@ -16,6 +20,7 @@ import Button from '#ui/components/base/buttons/Button.vue'
 import type { Option as OverflowMenuOption } from '#ui/components/base/OverflowMenu.vue'
 import PopoutMenu from '#ui/components/base/PopoutMenu.vue'
 import { defineMessages, useVIntl } from '#ui/composables/i18n'
+import { useScrollToTopVisibility } from '#ui/composables/scroll-to-top-visibility'
 import { commonMessages, normalizeProjectType } from '#ui/utils/common-messages'
 
 import ContentCardTable from './components/ContentCardTable.vue'
@@ -55,6 +60,7 @@ import {
     duplicateUpdateAnchor,
     visibleDuplicateGroups,
 } from './composables/content-duplicates'
+import { getContentTabMap } from './composables/content-tab-memory'
 import { injectContentManager } from './providers/content-manager'
 import type { ContentCardTableItem, ContentItem, ContentWorldGroupMeta } from './types'
 
@@ -186,26 +192,25 @@ const messages = defineMessages({
 const ctx = injectContentManager()
 const skipNonEssentialWarnings = computed(() => ctx.skipNonEssentialWarnings?.value ?? false)
 
-// window 级内存（导航切换保留，关软件丢弃）
-const memory: Record<string, Map<string, unknown>> = ((
-    window as unknown as { __ctMemory?: Record<string, Map<string, unknown>> }
-).__ctMemory ??= {})
-function getMap<K, V>(namespace: string): Map<K, V> {
-    if (!memory[namespace]) memory[namespace] = new Map<string, unknown>()
-    return memory[namespace] as Map<K, V>
-}
-
 function getItemId(item: ContentItem) {
     return ctx.getItemId?.(item) ?? item.file_path ?? item.file_name ?? item.id
 }
 
+const contentItemsById = computed(
+    () =>
+        new Map(
+            [...(ctx.modpackItems?.value ?? []), ...ctx.items.value].map((item) => [
+                getItemId(item),
+                item,
+            ]),
+        ),
+)
+
 function findContentItem(id: string): ContentItem | undefined {
-    const item = ctx.items.value.find((i) => getItemId(i) === id)
-    if (item) return item
-    return ctx.modpackItems?.value?.find((i) => getItemId(i) === id)
+    return contentItemsById.value.get(id)
 }
 
-const viewStateMemory = getMap<string, Partial<ContentViewState>>('viewState')
+const viewStateMemory = getContentTabMap<string, Partial<ContentViewState>>('viewState')
 const initialPinnedView = ctx.instanceId ? getPinnedContentViewPreferences(ctx.instanceId) : null
 const pinnedView = ref(initialPinnedView !== null)
 const initialViewState = ctx.instanceId ? viewStateMemory.get(ctx.instanceId) : undefined
@@ -218,13 +223,19 @@ function updateSessionViewState(patch: Partial<ContentViewState>) {
     })
 }
 
-const sortMemory = getMap<string, ContentSortMode>('sort')
+const sortMemory = getContentTabMap<string, ContentSortMode>('sort')
 const sortMode = ref<ContentSortMode>(
     initialPinnedView?.sortMode ??
         (ctx.instanceId
             ? (sortMemory.get(ctx.instanceId) ?? 'project-name-asc')
             : 'project-name-asc'),
 )
+const sortRevision = ref(0)
+
+function selectSort(mode: ContentSortMode) {
+    sortMode.value = mode
+    sortRevision.value += 1
+}
 
 watch(sortMode, (val) => {
     if (ctx.instanceId) sortMemory.set(ctx.instanceId, val)
@@ -267,7 +278,6 @@ const {
     selectedStatusFilters,
     row1FilterOptions,
     row2FilterOptions,
-    totalCount,
     filterCounts,
     filteredItems: pipelineFilteredItems,
     filteredModpackItems: pipelineFilteredModpackItems,
@@ -278,6 +288,7 @@ const {
     modpackItems: ctx.modpackItems,
     duplicateItems: ctx.duplicateItems,
     sortItems,
+    sortKey: computed(() => JSON.stringify([sortMode.value, locale.value, sortRevision.value])),
     getItemId,
     showTypeFilters: true,
     showUpdateFilter: ctx.hasUpdateSupport,
@@ -357,9 +368,10 @@ const bulkStatusMessage = ref<string | null>(null)
 const bulkItemCount = ref(0)
 
 // 整合包分组展开状态（导航切换保留，关软件丢弃）
-const expandedGroupsMemory = getMap<string, Set<string>>('expandedGroups')
+const expandedGroupsMemory = getContentTabMap<string, Set<string>>('expandedGroups')
 
-const refreshing = ref(false)
+const refreshSubmitting = ref(false)
+const refreshing = computed(() => refreshSubmitting.value || !!ctx.refreshStatus?.value)
 
 const expandedGroups = ref<Set<string>>(
     ctx.instanceId
@@ -411,7 +423,7 @@ function togglePinnedView() {
 }
 
 function resetView() {
-    sortMode.value = 'project-name-asc'
+    selectSort('project-name-asc')
     searchQuery.value = ''
     selectedTypeFilter.value = []
     selectedStatusFilters.value = []
@@ -435,12 +447,12 @@ watch(
     { deep: true },
 )
 
-const showScrollToTop = ref(false)
-const SCROLL_THRESHOLD = 300
-
 function getScrollContainer(): Element | null {
     return document.querySelector('.app-viewport')
 }
+
+const { visible: showScrollToTop, update: updateScrollToTopVisibility } =
+    useScrollToTopVisibility(getScrollContainer)
 
 function captureContentViewScroll() {
     if (!ctx.instanceId) return
@@ -493,10 +505,7 @@ function restoreContentViewScroll() {
 }
 
 function handleScroll() {
-    const container = getScrollContainer()
-    if (container) {
-        showScrollToTop.value = container.scrollTop > SCROLL_THRESHOLD
-    }
+    updateScrollToTopVisibility()
 }
 
 function scrollToTop() {
@@ -524,11 +533,11 @@ onBeforeUnmount(() => {
 
 async function handleRefresh() {
     if (refreshing.value) return
-    refreshing.value = true
+    refreshSubmitting.value = true
     try {
         await ctx.refresh()
     } finally {
-        refreshing.value = false
+        refreshSubmitting.value = false
     }
 }
 
@@ -596,15 +605,24 @@ const nonDuplicateItems = computed(() =>
     filteredItems.value.filter((item) => !duplicateIds.value.has(getItemId(item))),
 )
 
+const worldDatapackFolders = computed(() => {
+    const folders = new Set<string>()
+    for (const item of filteredItems.value) {
+        if (item.source_kind !== 'world_datapack') continue
+        const segments = datapackTreePath(item).split('/')
+        for (let index = 1; index < segments.length; index += 1) {
+            folders.add(segments.slice(0, index).join('/'))
+        }
+    }
+    return folders
+})
+
 const { folderRows: schematicFolderRows, regularItems: schematicGroupRegularItems } =
     useContentFolderGroups({
         filteredItems: nonDuplicateItems,
         modpackChildIdSet,
         searchQuery,
         expandedGroups,
-        persistExpandedGroups: (groups) => {
-            if (ctx.instanceId) expandedGroupsMemory.set(ctx.instanceId, groups)
-        },
         getItemId,
         mapToTableItem,
         isGroupedItem: (item) =>
@@ -618,11 +636,7 @@ const { folderRows: schematicFolderRows, regularItems: schematicGroupRegularItem
             return datapackTreePath(item)
         },
         folderGroupId: (path) => {
-            const isWorldDatapackFolder = filteredItems.value.some((item) => {
-                if (item.source_kind !== 'world_datapack') return false
-                const itemPath = datapackTreePath(item)
-                return itemPath === path || itemPath.startsWith(`${path}/`)
-            })
+            const isWorldDatapackFolder = worldDatapackFolders.value.has(path)
             return isWorldDatapackFolder ? `datapack-folder:${path}` : `schematic-folder:${path}`
         },
         folderGroupIdPrefix: ['schematic-folder:', 'datapack-folder:'],
@@ -1073,12 +1087,13 @@ async function confirmBulkUpdate() {
                 bulkStatusMessage.value = null
             })
         } else if (ctx.bulkUpdateItems) {
+            const bulkUpdateItems = ctx.bulkUpdateItems
             bulkItemCount.value = items.length
             await runBulkWithWaiting(
                 'update',
                 items.length,
                 async () => {
-                    return await ctx.bulkUpdateItems(items)
+                    return await bulkUpdateItems(items)
                 },
                 () => {
                     clearSelection()
@@ -1130,6 +1145,7 @@ const confirmUnlinkModal = ref<InstanceType<typeof ConfirmUnlinkModal>>()
                     :disable-add-content="ctx.disableAddContent?.value"
                     :disable-add-content-tooltip="ctx.disableAddContentTooltip"
                     :refreshing="refreshing"
+                    :refresh-status="ctx.refreshStatus?.value"
                     :view-dependencies="!!ctx.viewDependencies"
                     @browse="ctx.browse"
                     @refresh="handleRefresh"
@@ -1141,7 +1157,6 @@ const confirmUnlinkModal = ref<InstanceType<typeof ConfirmUnlinkModal>>()
                 <ContentTypeFilter
                     v-model:selected="selectedTypeFilter"
                     :options="row1FilterOptions"
-                    :total-count="totalCount"
                     :filter-counts="filterCounts"
                     @toggle="toggleTypeFilter"
                 />
@@ -1159,25 +1174,10 @@ const confirmUnlinkModal = ref<InstanceType<typeof ConfirmUnlinkModal>>()
                     @toggle-expand="toggleGroupExpand"
                     @visible-items="handleVisibleTableItems"
                 >
+                    <template #header-status><slot name="header-status" /></template>
                     <template #header-project>
                         <div class="flex min-w-0 flex-1 items-center gap-4">
                             <div class="flex shrink-0 items-center gap-4">
-                                <button
-                                    class="relative pb-1 text-base font-semibold transition-colors"
-                                    :class="
-                                        selectedStatusFilters.length === 0
-                                            ? 'text-brand'
-                                            : 'text-[var(--color-text-tertiary)] hover:text-[var(--color-text-default)]'
-                                    "
-                                    :aria-pressed="selectedStatusFilters.length === 0"
-                                    @click="selectedStatusFilters = []"
-                                >
-                                    {{ formatMessage(commonMessages.allProjectType) }}
-                                    <span
-                                        v-if="selectedStatusFilters.length === 0"
-                                        class="absolute bottom-0 left-0 right-0 h-0.5 rounded-full bg-brand"
-                                    />
-                                </button>
                                 <button
                                     v-for="option in row2FilterOptions"
                                     :key="option.id"
@@ -1233,7 +1233,7 @@ const confirmUnlinkModal = ref<InstanceType<typeof ConfirmUnlinkModal>>()
                                 formatMessage(messages.updateAll)
                             "
                             :is-bulk-operating="isBulkOperating"
-                            @select-sort="(mode) => (sortMode = mode)"
+                            @select-sort="selectSort"
                             @toggle-pin="togglePinnedView"
                             @reset-view="resetView"
                             @update-all="promptUpdateAll"
@@ -1251,6 +1251,7 @@ const confirmUnlinkModal = ref<InstanceType<typeof ConfirmUnlinkModal>>()
                 :busy="ctx.isBusy.value"
                 :busy-tooltip="ctx.busyMessage?.value"
                 :refreshing="refreshing"
+                :refresh-status="ctx.refreshStatus?.value"
                 :disable-add-content="ctx.disableAddContent?.value"
                 :disable-add-content-tooltip="ctx.disableAddContentTooltip"
                 @browse="ctx.browse"
@@ -1363,7 +1364,7 @@ const confirmUnlinkModal = ref<InstanceType<typeof ConfirmUnlinkModal>>()
             "
             :action-disabled="ctx.isBusy.value"
             :action-disabled-tooltip="ctx.busyMessage?.value ?? undefined"
-            :symlink-target="ctx.symlinkTarget?.value"
+            :symlink-target="ctx.symlinkTarget?.value ?? undefined"
             :action="confirmDelete"
         />
         <ContentDependencyWarningModal
@@ -1377,7 +1378,7 @@ const confirmUnlinkModal = ref<InstanceType<typeof ConfirmUnlinkModal>>()
             "
             :action-disabled="ctx.isBusy.value"
             :action-disabled-tooltip="ctx.busyMessage?.value ?? undefined"
-            :symlink-target="ctx.symlinkTarget?.value"
+            :symlink-target="ctx.symlinkTarget?.value ?? undefined"
             :action="confirmDependencyWarningDelete"
         />
         <ConfirmBulkUpdateModal
@@ -1396,7 +1397,7 @@ const confirmUnlinkModal = ref<InstanceType<typeof ConfirmUnlinkModal>>()
             :server="ctx.deletionContext === 'server'"
             :action-disabled="ctx.isBusy.value"
             :action-disabled-tooltip="ctx.busyMessage?.value ?? undefined"
-            :symlink-target="ctx.symlinkTarget?.value"
+            :symlink-target="ctx.symlinkTarget?.value ?? undefined"
             @update="confirmBulkUpdate"
         />
         <ConfirmUnlinkModal
@@ -1426,7 +1427,26 @@ const confirmUnlinkModal = ref<InstanceType<typeof ConfirmUnlinkModal>>()
 
 <style scoped>
 .scroll-to-top-btn {
-    @apply fixed bottom-10 left-24 z-50 flex items-center justify-center rounded-full bg-brand p-3 text-brand-inverted shadow-lg transition-all duration-200 hover:brightness-110 hover:shadow-xl active:scale-95;
+    @apply flex items-center justify-center rounded-full bg-brand p-3 text-brand-inverted shadow-lg transition-all duration-200 hover:brightness-110 hover:shadow-xl active:scale-95;
+    position: fixed;
+    right: calc(var(--right-bar-width, 0px) + 1.5rem);
+    bottom: max(
+        calc(1rem + var(--floating-action-bar-clearance, 0px)),
+        var(--notification-panel-clearance, 0px)
+    );
+    z-index: 60;
+}
+
+@media screen and (max-width: 750px) {
+    .scroll-to-top-btn {
+        bottom: max(
+            calc(
+                1rem + var(--floating-action-bar-clearance, 0px) +
+                    var(--size-mobile-navbar-height, 0px)
+            ),
+            var(--notification-panel-clearance, 0px)
+        );
+    }
 }
 
 .scroll-to-top-enter-active,

@@ -1,9 +1,16 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 use super::*;
+use crate::util::download::constants::{
+    TEST_SLOW_MIN_FLOW as SLOW_MIN_FLOW, TEST_SLOW_WINDOW as SLOW_WINDOW,
+};
 use crate::util::download::endpoint_selection::model::CandidateSource;
 use crate::util::fetch::{DownloadRouteSource, ProxyPolicy};
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
 use rustls_pki_types::PrivatePkcs8KeyDer;
 use std::net::{Ipv4Addr, SocketAddr};
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[derive(Clone, Copy)]
@@ -91,6 +98,7 @@ impl TlsFixture {
             params.not_after = rcgen::date_time_ymd(2021, 1, 1);
         }
         let cert = params.signed_by(&leaf_key, &issuer).unwrap();
+        crate::util::http::ensure_tls_provider();
         let mut config = rustls::ServerConfig::builder()
             .with_no_client_auth()
             .with_single_cert(
@@ -98,9 +106,14 @@ impl TlsFixture {
                 PrivatePkcs8KeyDer::from(leaf_key.serialize_der()).into(),
             )
             .unwrap();
-        if protocol == Protocol::H2 {
-            config.alpn_protocols = vec![b"h2".to_vec()];
-        }
+        // An h2 endpoint still answers the HTTP/1.1 that a probe dials before
+        // the selection settles: offering only `h2` makes rustls abort that
+        // probe with `NoApplicationProtocol`, which is a TLS failure the test
+        // mistakes for a download failure. Real CDN endpoints negotiate either.
+        config.alpn_protocols = match protocol {
+            Protocol::H2 => vec![b"h2".to_vec(), b"http/1.1".to_vec()],
+            Protocol::Http1 => vec![b"http/1.1".to_vec()],
+        };
         let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
         let listener = tokio::net::TcpListener::bind((bind_ip, port))
             .await
@@ -116,21 +129,38 @@ impl TlsFixture {
                 tokio::select! {
                     incoming = listener.accept() => {
                         let Ok((socket, _)) = incoming else { break };
+                        // Real CDN endpoints disable Nagle, and so do the other
+                        // paced h2 fixtures. Linux loopback has a ~64 KiB MSS,
+                        // so each 16 KiB DATA frame is a short segment that
+                        // Nagle can hold until the client's delayed ACK, about
+                        // 40 ms. A probe timing a whole 1 MiB tail in ~30 ms
+                        // then measures one sample at half the other's rate,
+                        // `rank_candidates` rejects the peer as uncertain, and
+                        // the trial ends in `NoGain`.
+                        socket.set_nodelay(true).ok();
                         let acceptor = acceptor.clone();
                         let counted = counted.clone();
                         let expected_host = expected_host.clone();
                         handlers.spawn(async move {
                             let Ok(mut stream) = acceptor.accept(socket).await else { return };
                             assert_eq!(stream.get_ref().1.server_name(), Some(expected_host.as_str()));
-                            if protocol == Protocol::H2 {
-                                let mut connection = h2::server::handshake(stream).await.unwrap();
+                            let negotiated_h2 = stream.get_ref().1.alpn_protocol() == Some(b"h2");
+                            if protocol == Protocol::H2 && negotiated_h2 {
+                                // A probe may dial this peer over HTTP/1 before
+                                // the selection settles, and the connection then
+                                // falls through to the HTTP/1 arm below rather
+                                // than failing the handshake.
+                                let Ok(mut connection) = h2::server::handshake(stream).await else { return };
                                 let mut transfers = tokio::task::JoinSet::new();
                                 while let Some(request) = connection.accept().await {
-                                    let (request, mut respond) = request.unwrap();
+                                    // A client that gives up on this peer closes
+                                    // the connection; that is a result the tests
+                                    // provoke, not a fixture failure.
+                                    let Ok((request, mut respond)) = request else { break };
                                     counted.fetch_add(1, Ordering::SeqCst);
                                     assert_eq!(request.uri().host(), Some("cdn.modrinth.com"));
                                     assert!(request.headers().get(header::AUTHORIZATION).is_none());
-                                    assert!(request.headers().get(crate::util::fetch::DOWNLOAD_META_HEADER).is_none());
+                                    assert!(request.headers().get(crate::util::download::constants::DOWNLOAD_META_HEADER).is_none());
                                     if matches!(kind, ResponseKind::RateLimited) {
                                         let response = http::Response::builder().status(429)
                                             .header(header::RETRY_AFTER, "30").header(header::CONTENT_LENGTH, 0)
@@ -191,7 +221,7 @@ impl TlsFixture {
                                 || line.starts_with(&format!("host: {expected_host}:"))));
                             if !matches!(kind, ResponseKind::Redirect) {
                                 assert!(!request.contains("authorization:"));
-                                assert!(!request.contains(crate::util::fetch::DOWNLOAD_META_HEADER));
+                                assert!(!request.contains(crate::util::download::constants::DOWNLOAD_META_HEADER));
                             }
                             if matches!(kind, ResponseKind::SlowFile | ResponseKind::File) {
                                 let range = request.lines().find_map(|line| line.strip_prefix("range: bytes="));
@@ -281,7 +311,7 @@ impl TlsFixture {
         };
         let mut builder = probe_client_builder(&candidate, &target);
         if trust_fixture {
-            builder = builder.add_root_certificate(self.root.clone());
+            builder = builder.tls_certs_only([self.root.clone()]);
         }
         ProbeSession::with_client(
             candidate,
@@ -353,11 +383,11 @@ async fn pinned_redirect_uses_other_hosts_normal_client_and_removes_authorizatio
     )
     .await;
     let mut clients = production_clients(&origin);
-    let fallback = reqwest::Client::builder()
+    let fallback = crate::util::http::client_builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .http1_only()
-        .add_root_certificate(other.root.clone())
+        .tls_certs_only([other.root.clone()])
         .resolve("different.invalid", other.address)
         .build()
         .unwrap();
@@ -367,7 +397,6 @@ async fn pinned_redirect_uses_other_hosts_normal_client_and_removes_authorizatio
         crate::util::download::native_request::send_path_request_with_clients(
             &fixture_route(),
             Some(&("Authorization".into(), "secret-token".into())),
-            None,
             None,
             Some(0),
             Some(65535),
@@ -488,7 +517,9 @@ async fn automatic_trial_measures_candidates_with_only_one_recovery_slot_and_res
     let transfer = proxy_context::with_snapshot(clients, async {
         let mut occupied_route = fixture_route();
         occupied_route.proxy = ProxyPolicy::System;
-        let _occupied: Vec<_> = (0..30)
+        let limit =
+            crate::util::download::constants::MAX_CONNECTIONS_PER_AUTHORITY;
+        let _occupied: Vec<_> = (0..limit - 2)
             .map(|_| {
                 crate::util::download::native_budget::try_acquire(
                     &occupied_route,
@@ -507,8 +538,8 @@ async fn automatic_trial_measures_candidates_with_only_one_recovery_slot_and_res
             );
         }
         native_slow::with_test_timing(
-            Duration::from_millis(75),
-            Duration::from_millis(150),
+            SLOW_WINDOW,
+            SLOW_MIN_FLOW,
             crate::util::fetch::download_endpoint_fixture(
                 request.clone(),
                 &destination,
@@ -570,7 +601,7 @@ async fn production_reqwest_requests_and_retries_follow_new_selection_without_dn
             .endpoints
             .install_test_selection(expected, Protocol::Http1);
         let (response, _) = crate::util::download::native_request::send_path_request_with_clients(
-            &route, None, None, None, Some(0), Some(65535), &clients, None).await.unwrap();
+            &route, None, None, Some(0), Some(65535), &clients, None).await.unwrap();
         assert_eq!(response.remote_addr(), Some(expected));
         assert_eq!(response.bytes().await.unwrap().len(), 65536);
     }
@@ -599,7 +630,11 @@ async fn production_reqwest_requests_and_retries_follow_new_selection_without_dn
         )
         .await
         .unwrap();
-    assert_eq!(crate::util::download::native_budget::available(&route), 31);
+    let limit = crate::util::download::constants::MAX_CONNECTIONS_PER_AUTHORITY;
+    assert_eq!(
+        crate::util::download::native_budget::available(&route),
+        limit - 1
+    );
     let budget = response
         .extensions()
         .get::<crate::util::download::native_request::ResponseBudget>()
@@ -607,9 +642,15 @@ async fn production_reqwest_requests_and_retries_follow_new_selection_without_dn
         .unwrap();
     assert_eq!(response.remote_addr(), Some(second.address));
     assert_eq!(response.bytes().await.unwrap().len(), 65536);
-    assert_eq!(crate::util::download::native_budget::available(&route), 31);
+    assert_eq!(
+        crate::util::download::native_budget::available(&route),
+        limit - 1
+    );
     drop(budget);
-    assert_eq!(crate::util::download::native_budget::available(&route), 32);
+    assert_eq!(
+        crate::util::download::native_budget::available(&route),
+        limit
+    );
 }
 
 #[tokio::test]
@@ -709,7 +750,7 @@ async fn legacy_memory_cdn_fetch_holds_physical_budget_until_body_or_cancellatio
         let mut route = route;
         route.proxy = ProxyPolicy::System;
         let initial = native_budget::available(&route);
-        let fetch = crate::util::fetch::fetch_official(&route.url, None, None, None, &semaphore, &pool);
+        let fetch = crate::util::fetch::fetch_official(&route.url, None, None, None, &semaphore, );
         tokio::pin!(fetch);
         tokio::select! {
             result = &mut fetch => panic!("slow body completed before cancellation: {result:?}"),
@@ -730,7 +771,10 @@ async fn legacy_memory_cdn_fetch_holds_physical_budget_until_body_or_cancellatio
     proxy_context::with_snapshot(audit_clients, async {
         let mut route = fixture_route();
         route.proxy = ProxyPolicy::System;
-        assert_eq!(native_budget::available(&route), 32);
+        assert_eq!(
+            native_budget::available(&route),
+            crate::util::download::constants::MAX_CONNECTIONS_PER_AUTHORITY
+        );
     })
     .await;
 }
@@ -785,8 +829,8 @@ async fn same_url_http1_download_resumes_on_new_ip_and_verifies_final_hash() {
             );
         }
         native_slow::with_test_timing(
-            Duration::from_millis(75),
-            Duration::from_millis(150),
+            SLOW_WINDOW,
+            SLOW_MIN_FLOW,
             crate::util::fetch::download_endpoint_fixture(
                 request.clone(),
                 &destination,
@@ -835,6 +879,15 @@ async fn automatic_native_h2_recovery(range_count: Option<usize>) {
         Ipv4Addr::new(127, 0, 0, 2),
     )
     .await;
+    // Register before the clients are built: a fallback request from the
+    // pinned path to a general client must trust the same loopback CAs, or it
+    // fails with `UnknownIssuer` instead of exercising the recovery this test
+    // is about. The registry is read while `DownloadClients::build` runs, so
+    // it cannot be installed later from inside the transfer future.
+    crate::util::fetch::register_test_trust_roots(vec![
+        slow.root.clone(),
+        fast.root.clone(),
+    ]);
     let clients = production_clients(&slow);
     clients
         .endpoints
@@ -890,8 +943,8 @@ async fn automatic_native_h2_recovery(range_count: Option<usize>) {
                 .unwrap();
             assert_eq!(initial.remote_addr, Some(slow.address));
             let result = native_slow::with_test_timing(
-                Duration::from_millis(75),
-                Duration::from_millis(150),
+                SLOW_WINDOW,
+                SLOW_MIN_FLOW,
                 crate::util::fetch::download_endpoint_fixture(
                     request.clone(),
                     &destination,

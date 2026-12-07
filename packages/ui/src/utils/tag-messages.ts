@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import { capitalizeString } from '@modrinth/utils'
 
 import { defineMessages, type MessageDescriptor, type VIntlFormatters } from '../composables/i18n'
@@ -640,11 +644,14 @@ export function getTagMessage(
     enforceType?: 'loader' | 'category',
 ): MessageDescriptor | undefined {
     if (enforceType === 'loader') {
-        return loaderMessages[tag]
+        return loaderMessages[tag as keyof typeof loaderMessages]
     } else if (enforceType === 'category') {
-        return categoryMessages[tag]
+        return categoryMessages[tag as keyof typeof categoryMessages]
     } else {
-        return loaderMessages[tag] ?? categoryMessages[tag]
+        return (
+            loaderMessages[tag as keyof typeof loaderMessages] ??
+            categoryMessages[tag as keyof typeof categoryMessages]
+        )
     }
 }
 
@@ -657,7 +664,7 @@ export function getCategoryMessage(category: string) {
 }
 
 export function getCategoryHeaderMessage(header: string): MessageDescriptor | undefined {
-    return categoryHeaderMessages[header]
+    return categoryHeaderMessages[header as keyof typeof categoryHeaderMessages]
 }
 
 export function formatTag(

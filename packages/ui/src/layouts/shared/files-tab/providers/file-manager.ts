@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import type { ComputedRef, Ref } from 'vue'
 
 import { createContext } from '#ui/providers/create-context'
@@ -49,7 +53,6 @@ export interface FileManagerContext {
     prefetchDirectory?: (path: string) => void
     prefetchFile?: (path: string) => void
 
-    showInstallFromUrl?: boolean
     basePath?: Ref<string> | ComputedRef<string>
     openInFolder?: (path: string) => void
     getAdditionalMenuOptions?: (

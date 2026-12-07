@@ -1,12 +1,14 @@
-import assert from 'node:assert/strict'
-import test from 'node:test'
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
+import { expect, it } from 'vitest'
 
 import { updateRunningInstanceIds } from './instance-running-state.ts'
 
-test('tracks process lifecycle events for menu state', () => {
+it('tracks process lifecycle events for menu state', () => {
     const started = updateRunningInstanceIds(new Set(), { instance_id: 'a', event: 'launched' })
-    assert.equal(started.has('a'), true)
+    expect(started.has('a')).toBe(true)
 
     const finished = updateRunningInstanceIds(started, { instance_id: 'a', event: 'finished' })
-    assert.equal(finished.has('a'), false)
+    expect(finished.has('a')).toBe(false)
 })

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+# SPDX-FileCopyrightText: 2026 Axolotl Team
+# SPDX-License-Identifier: MIT
+
 name: Cancel PR Workflows on Merge
 
 on:
@@ -14,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Cancel Previous Runs
-        uses: styfle/cancel-workflow-action@85880fa0301c86cca9da44039ee3bb12d3bedbfa # 0.12.1
+        uses: styfle/cancel-workflow-action@d07a454dad7609a92316b57b23c9ccfd4f59af66 # 0.13.1
         with:
           workflow_id: all
           access_token: ${{ secrets.GITHUB_TOKEN }}

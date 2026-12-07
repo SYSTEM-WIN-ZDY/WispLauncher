@@ -1,9 +1,14 @@
+<!-- SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors -->
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup lang="ts">
 import { InfoIcon, XIcon } from '@modrinth/assets'
 import { computed, toValue } from 'vue'
 
 import Button from '#ui/components/base/buttons/Button.vue'
 import Toggle from '#ui/components/base/Toggle.vue'
+import ProjectPageSkeleton from '#ui/components/project/ProjectPageSkeleton.vue'
 import SearchSidebarFilter from '#ui/components/search/SearchSidebarFilter.vue'
 import { useVIntl } from '#ui/composables/i18n'
 import { commonMessages } from '#ui/utils/common-messages'
@@ -96,7 +101,9 @@ function getFilterOpenByDefault(filterId: string): boolean {
 
     <div v-if="ctx.filtersMenuOpen?.value" class="fixed inset-0 z-40 bg-bg" />
 
+    <ProjectPageSkeleton v-if="ctx.filtersReady?.value === false" variant="sidebar" />
     <div
+        v-else
         class="flex flex-col"
         :class="{
             'gap-3': !isApp,
@@ -111,7 +118,13 @@ function getFilterOpenByDefault(filterId: string): boolean {
             <h3 class="m-0 text-lg text-[var(--color-text-primary)]">
                 {{ formatMessage(commonMessages.filtersLabel) }}
             </h3>
-            <Button circular icon-only @click="closeFiltersMenu"><XIcon /> </Button>
+            <Button
+                circular
+                icon-only
+                :label="formatMessage(commonMessages.closeButton)"
+                @click="closeFiltersMenu"
+                ><XIcon />
+            </Button>
         </div>
 
         <div

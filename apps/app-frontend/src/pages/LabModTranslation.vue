@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup lang="ts">
 import { FileArchiveIcon, PlayIcon, SpinnerIcon } from '@modrinth/assets'
 import { Admonition, Button, injectNotificationManager, useVIntl } from '@modrinth/ui'
@@ -8,9 +11,10 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import ModTranslationFilePicker from '@/components/lab/mod-translation/ModTranslationFilePicker.vue'
 import ModTranslationJobList from '@/components/lab/mod-translation/ModTranslationJobList.vue'
 import ModTranslationSettingsPanel from '@/components/lab/mod-translation/ModTranslationSettingsPanel.vue'
+import { createAnalysisTask } from '@/helpers/analysis-task'
 import { analyzeMod } from '@/lab/mod-translation/backend'
 import { modTranslationMessages as messages } from '@/lab/mod-translation/i18n'
-import type { ModTranslationJob } from '@/lab/mod-translation/types.ts'
+import type { ModTranslationAnalysis, ModTranslationJob } from '@/lab/mod-translation/types.ts'
 import { useModTranslationStore } from '@/store/modTranslation'
 
 const { formatMessage } = useVIntl()
@@ -18,7 +22,13 @@ const { handleError } = injectNotificationManager()
 
 const store = useModTranslationStore()
 const { inputPath, analysis, providerId, modelId, options, jobs } = storeToRefs(store)
-const analyzing = ref(false)
+// The file being analyzed is fixed when analysis starts. Picking another file
+// or leaving the page abandons that analysis, including its error.
+const modAnalysis = createAnalysisTask<{ path: string }, unknown, ModTranslationAnalysis>({
+    label: 'mod-translation-analysis',
+    run: ({ path }, { signal, stopping }) => analyzeMod(path, signal, stopping),
+})
+const analyzing = modAnalysis.running
 const starting = ref(false)
 
 const analyzeStartedAt = ref<number | null>(null)
@@ -40,6 +50,7 @@ watch(analyzing, (value) => {
 })
 
 onBeforeUnmount(() => {
+    modAnalysis.dispose()
     if (analyzeTimer) clearInterval(analyzeTimer)
 })
 
@@ -101,17 +112,20 @@ function defaultOutputPath(path: string): string {
 }
 
 async function runAnalyze() {
-    if (!inputPath.value) return
-    analyzing.value = true
+    const path = inputPath.value
+    if (!path) return
     store.setAnalysis(null)
-    try {
-        store.setAnalysis(await analyzeMod(inputPath.value), inputPath.value)
-    } catch (error) {
-        handleError(new Error(errorMessage(error)))
-    } finally {
-        analyzing.value = false
-    }
+    const input = { path }
+    const result = await modAnalysis.start(input)
+    if (result) store.setAnalysis(result, path)
+    else if (modAnalysis.input.value === input && modAnalysis.status.value === 'error')
+        handleError(new Error(errorMessage(modAnalysis.error.value)))
 }
+
+watch(inputPath, (path) => {
+    if (modAnalysis.running.value) modAnalysis.reset()
+    if (store.analysisInputPath !== path) store.setAnalysis(null)
+})
 
 async function startTranslation() {
     if (!canStart.value) return

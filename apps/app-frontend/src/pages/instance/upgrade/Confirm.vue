@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <template>
     <section class="flex flex-col gap-6 py-2">
         <header>
@@ -858,8 +861,11 @@ function registerControls() {
         busy: submissionBusy,
         nextLabel: formatMessage(submissionBusy.value ? messages.starting : messages.start),
         onNext: startUpgrade,
-        onBack: () =>
-            router.push(`/instance/${encodeURIComponent(flow.instanceId.value)}/upgrade/customize`),
+        onBack: async () => {
+            await router.push(
+                `/instance/${encodeURIComponent(flow.instanceId.value)}/upgrade/customize`,
+            )
+        },
     })
 }
 

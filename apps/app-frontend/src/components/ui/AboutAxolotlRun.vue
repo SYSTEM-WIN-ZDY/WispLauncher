@@ -1,33 +1,36 @@
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup lang="ts">
 import { Button, defineMessages, useVIntl } from '@modrinth/ui'
 import { onMounted, onScopeDispose, ref, watch } from 'vue'
 
-import brainCoral from '@/assets/wisp-run/brain_coral.png?inline'
-import bubbleCoral from '@/assets/wisp-run/bubble_coral.png?inline'
-import clayTile from '@/assets/wisp-run/clay.png?inline'
-import conduitSprite from '@/assets/wisp-run/conduit.png?inline'
-import diamondSprite from '@/assets/wisp-run/diamond.png?inline'
-import dolphinSprite from '@/assets/wisp-run/dolphin.png?inline'
-import fireCoral from '@/assets/wisp-run/fire_coral.png?inline'
-import goldenAppleSprite from '@/assets/wisp-run/golden_apple.png?inline'
-import hornCoral from '@/assets/wisp-run/horn_coral.png?inline'
-import kelpSprite from '@/assets/wisp-run/kelp.png?inline'
-import kelpPlantSprite from '@/assets/wisp-run/kelp_plant.png?inline'
-import milkSprite from '@/assets/wisp-run/milk.png?inline'
-import potionSlowSprite from '@/assets/wisp-run/potion_slow.png?inline'
-import potionSwiftSprite from '@/assets/wisp-run/potion_swift.png?inline'
-import pufferfishSprite from '@/assets/wisp-run/pufferfish.png?inline'
-import seaLanternSprite from '@/assets/wisp-run/sea_lantern.png?inline'
-import seagrassSprite from '@/assets/wisp-run/seagrass.png?inline'
-import stewSprite from '@/assets/wisp-run/stew.png?inline'
-import tntSprite from '@/assets/wisp-run/tnt.png?inline'
-import totemSprite from '@/assets/wisp-run/totem.png?inline'
-import tridentSprite from '@/assets/wisp-run/trident.png?inline'
-import tubeCoral from '@/assets/wisp-run/tube_coral.png?inline'
 // `?inline` embeds every sprite as a data URI. The game then owns its artwork
 // outright, so a bundled asset can never come back as an undecodable image and
 // leave the scene rendering placeholder rectangles.
-import wispSprite from '@/assets/wisp-run/wisp.webp?inline'
+import axolotlSprite from '@/assets/axolotl-run/axolotl.webp?inline'
+import brainCoral from '@/assets/axolotl-run/brain_coral.png?inline'
+import bubbleCoral from '@/assets/axolotl-run/bubble_coral.png?inline'
+import clayTile from '@/assets/axolotl-run/clay.png?inline'
+import conduitSprite from '@/assets/axolotl-run/conduit.png?inline'
+import diamondSprite from '@/assets/axolotl-run/diamond.png?inline'
+import dolphinSprite from '@/assets/axolotl-run/dolphin.png?inline'
+import fireCoral from '@/assets/axolotl-run/fire_coral.png?inline'
+import goldenAppleSprite from '@/assets/axolotl-run/golden_apple.png?inline'
+import hornCoral from '@/assets/axolotl-run/horn_coral.png?inline'
+import kelpSprite from '@/assets/axolotl-run/kelp.png?inline'
+import kelpPlantSprite from '@/assets/axolotl-run/kelp_plant.png?inline'
+import milkSprite from '@/assets/axolotl-run/milk.png?inline'
+import potionSlowSprite from '@/assets/axolotl-run/potion_slow.png?inline'
+import potionSwiftSprite from '@/assets/axolotl-run/potion_swift.png?inline'
+import pufferfishSprite from '@/assets/axolotl-run/pufferfish.png?inline'
+import seaLanternSprite from '@/assets/axolotl-run/sea_lantern.png?inline'
+import seagrassSprite from '@/assets/axolotl-run/seagrass.png?inline'
+import stewSprite from '@/assets/axolotl-run/stew.png?inline'
+import tntSprite from '@/assets/axolotl-run/tnt.png?inline'
+import totemSprite from '@/assets/axolotl-run/totem.png?inline'
+import tridentSprite from '@/assets/axolotl-run/trident.png?inline'
+import tubeCoral from '@/assets/axolotl-run/tube_coral.png?inline'
 
 const emit = defineEmits<{ exit: []; settled: [value: boolean] }>()
 const { formatMessage } = useVIntl()
@@ -35,7 +38,7 @@ const { formatMessage } = useVIntl()
 const canvas = ref<HTMLCanvasElement>()
 
 const messages = defineMessages({
-    title: { id: 'app.settings.about.run.title', defaultMessage: 'Wisp run' },
+    title: { id: 'app.settings.about.run.title', defaultMessage: 'Axolotl run' },
     score: { id: 'app.settings.about.run.score', defaultMessage: 'Score: {score}' },
     best: { id: 'app.settings.about.run.best', defaultMessage: 'Best: {score}' },
     scoreLabel: { id: 'app.settings.about.run.score-label', defaultMessage: 'Score' },
@@ -217,7 +220,7 @@ const STEW_OUTCOMES: [EffectKind, number][] = [
 
 const DAY_LENGTH = 48
 
-const BEST_SCORE_KEY = 'wisp-run-best-score'
+const BEST_SCORE_KEY = 'axolotl-run-best-score'
 
 const SPRITE_AXOLOTL = 0
 const SPRITE_CORAL_FIRST = 1
@@ -364,7 +367,7 @@ interface Floater {
 const coralSprites = [tubeCoral, fireCoral, bubbleCoral, hornCoral, brainCoral]
 const plantSprites = [seagrassSprite, kelpSprite, kelpPlantSprite]
 const spriteSources = [
-    wispSprite,
+    axolotlSprite,
     ...coralSprites,
     conduitSprite,
     dolphinSprite,
@@ -447,7 +450,7 @@ function loadSprites() {
             images[index] = image
         }
         image.onerror = () => {
-            console.warn('[wisp-run] sprite failed to decode', index)
+            console.warn('[axolotl-run] sprite failed to decode', index)
         }
         image.src = source
     })

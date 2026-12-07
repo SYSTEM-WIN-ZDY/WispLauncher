@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, expect, it, vi } from 'vitest'
 
@@ -27,8 +30,8 @@ vi.mock('@/components/lab/recipe-generator/TagPalette.vue', () => ({
     default: { render: () => null },
 }))
 
-vi.mock('@/lab/recipe-generator/resources', async (importOriginal) => ({
-    ...(await importOriginal<typeof import('@/lab/recipe-generator/resources')>()),
+vi.mock('@/lab/shared/minecraft/resources', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/lab/shared/minecraft/resources')>()),
     loadVersionResources: (version: string) => {
         const result = { version, items: [], itemsById: {}, vanillaTags: {} }
         if (!resourceLoads.deferred) return Promise.resolve(result)
@@ -82,7 +85,6 @@ it('row clone and delete operate on that row while another recipe is selected', 
     const wrapper = mount(LabRecipeGenerator, {
         global: {
             directives: { tooltip: () => {} },
-            provide: { replayOnboarding: async () => {} },
         },
     })
     try {
@@ -124,13 +126,13 @@ it('keeps resources and loading state owned by the latest selected version', asy
     const wrapper = mount(LabRecipeGenerator, {
         global: {
             directives: { tooltip: () => {} },
-            provide: { replayOnboarding: async () => {} },
         },
     })
     try {
         await flushPromises()
         expect(resourceLoads.pending.map(({ version }) => version)).toEqual(['26.3'])
-        ;(wrapper.vm as { store: { selectedVersion: string } }).store.selectedVersion = '1.20'
+        ;(wrapper.vm as unknown as { store: { selectedVersion: string } }).store.selectedVersion =
+            '1.20'
         await flushPromises()
         expect(resourceLoads.pending.map(({ version }) => version)).toEqual(['26.3', '1.20'])
         const oldResult = {
@@ -151,7 +153,9 @@ it('keeps resources and loading state owned by the latest selected version', asy
         resourceLoads.pending[1].resolve(currentResult)
         await flushPromises()
         expect(wrapper.text()).not.toContain('Loading version data')
-        expect((wrapper.vm as { resources: { version: string } }).resources.version).toBe('1.20')
+        expect(
+            (wrapper.vm as unknown as { resources: { version: string } }).resources.version,
+        ).toBe('1.20')
     } finally {
         resourceLoads.deferred = false
         wrapper.unmount()
@@ -162,7 +166,6 @@ it('keeps brewing fields across incompatible versions and restores saved project
     const wrapper = mount(LabRecipeGenerator, {
         global: {
             directives: { tooltip: () => {} },
-            provide: { replayOnboarding: async () => {} },
         },
     })
     const vm = wrapper.vm as unknown as {
@@ -186,7 +189,7 @@ it('keeps brewing fields across incompatible versions and restores saved project
     }
     vm.store.recipes[0].brewing.outputPotion = 'minecraft:awkward'
     await flushPromises()
-    expect(wrapper.find('[data-onboarding-id="recipe-brewing-editor"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="recipe-brewing-editor"]').exists()).toBe(true)
     expect(vm.generatedJson).toMatchObject({ type: 'minecraft:brewing', output: { count: 2 } })
     ;(vm.store.recipes[0].slots['brewing.result'] as { count: number }).count = 99
     await flushPromises()
@@ -201,7 +204,6 @@ it('keeps brewing fields across incompatible versions and restores saved project
     const restored = mount(LabRecipeGenerator, {
         global: {
             directives: { tooltip: () => {} },
-            provide: { replayOnboarding: async () => {} },
         },
     })
     try {
