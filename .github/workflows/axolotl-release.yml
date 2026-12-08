@@ -319,6 +319,8 @@ jobs:
           cache: pnpm
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+      - name: Set release version
+        run: node scripts/axolotl/set-version.mjs "${{ github.ref_name }}"
       - name: Package web demo
         run: node scripts/axolotl/package-web-demo.mjs "$GITHUB_REF_NAME" target/release-assets/web-demo
       - name: Upload web demo
