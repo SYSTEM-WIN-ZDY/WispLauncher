@@ -2403,6 +2403,7 @@ pub async fn get_memory_status(
                 | crate::state::ModLoader::Fabric
                 | crate::state::ModLoader::Quilt
                 | crate::state::ModLoader::NeoForge
+                | crate::state::ModLoader::Neobric
                 | crate::state::ModLoader::Cleanroom
                 | crate::state::ModLoader::LiteLoader
                 | crate::state::ModLoader::LegacyFabric

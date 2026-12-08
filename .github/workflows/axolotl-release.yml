@@ -1,4 +1,7 @@
-name: Wisp release
+# SPDX-FileCopyrightText: 2026 Axolotl Team
+# SPDX-License-Identifier: GPL-3.0-only
+
+name: Axolotl release
 
 on:
   workflow_dispatch:
@@ -18,6 +21,8 @@ on:
           - update-server
           - website
           - cnb
+          - gitlink
+          - aliyunoss
           - discord
   push:
     tags:
@@ -43,16 +48,16 @@ jobs:
       SQLX_OFFLINE: true
     steps:
       - name: Checkout code
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           submodules: recursive
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@008330803749db0355799c700092d9a85fd074e9 # v6.0.9
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Setup Node.js
-        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
           cache: pnpm
@@ -67,9 +72,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          node --test scripts/axolotl/release-policy.test.mjs
+          node --test scripts/axolotl/release-policy.test.mjs scripts/axolotl/windows-package-architecture.test.mjs
+          node --test scripts/axolotl/aliyunoss-release.test.mjs
           node --test scripts/axolotl/set-version.test.mjs
-          node --test scripts/axolotl/update-manifest.test.mjs scripts/axolotl/finalize-github-release.test.mjs scripts/axolotl/publish-update-server.test.mjs scripts/axolotl/cnb-release.test.mjs scripts/axolotl/create-website-release-metadata.test.mjs
+          node --test scripts/axolotl/update-manifest.test.mjs scripts/axolotl/finalize-github-release.test.mjs scripts/axolotl/publish-update-server.test.mjs scripts/axolotl/cnb-release.test.mjs scripts/axolotl/gitlink-release.test.mjs scripts/axolotl/create-website-release-metadata.test.mjs
           node scripts/axolotl/create-update-server-catalog.test.mjs
           node scripts/axolotl/check-migrations.mjs --release
           node scripts/axolotl/brand-guard.mjs
@@ -97,7 +103,7 @@ jobs:
           release_args=(
             --draft
             --notes-file "$release_notes"
-            --title "WispLauncher ${RELEASE_TAG}"
+            --title "Axolotl Launcher ${RELEASE_TAG}"
           )
           if [[ "${RELEASE_TAG}" == *-* ]]; then
             release_args+=(--prerelease)
@@ -111,7 +117,7 @@ jobs:
           node scripts/axolotl/sync-contributors.mjs
           node scripts/axolotl/prepare-build-resources.mjs
       - name: Upload build resources
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-resources
           path: target/build-resources/
@@ -135,13 +141,16 @@ jobs:
           - name: Windows x64
             runner: windows-2025
             platform: windows
+          - name: Windows arm64
+            runner: windows-11-arm
+            platform: windows
     runs-on: ${{ matrix.runner }}
     env:
       SQLX_OFFLINE: true
       CARGO_PROFILE_RELEASE_LTO: 'true'
     steps:
       - name: Checkout code
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
       - name: Setup desktop build
@@ -163,6 +172,23 @@ jobs:
           sudo chmod 600 "$swap_file"
           sudo mkswap "$swap_file"
           sudo swapon "$swap_file"
+      - name: Reserve Windows pagefile for full LTO
+        if: runner.os == 'Windows'
+        uses: al-cheb/configure-pagefile-action@9b6da52fb72a3c6147c1aad2df22d8d905681adc # v1.5
+        with:
+          minimum-size: 12GB
+          maximum-size: 24GB
+          disk-root: 'D:'
+      - name: Verify Windows pagefile
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $pagefiles = Get-CimInstance Win32_PageFileUsage
+          $pagefiles | Format-Table Name, AllocatedBaseSize, CurrentUsage, PeakUsage
+          $releasePagefile = $pagefiles | Where-Object { $_.Name -eq 'D:\pagefile.sys' }
+          if (!$releasePagefile -or $releasePagefile.AllocatedBaseSize -lt 12288) {
+            throw 'Windows release requires an active pagefile of at least 12 GB on D:'
+          }
       - name: Set release version
         run: node scripts/axolotl/set-version.mjs "${{ github.ref_name }}"
       - name: Compile application once with full LTO
@@ -182,7 +208,7 @@ jobs:
             node scripts/axolotl/package-windows.mjs --profile release --output target/release-assets/upload
           else
             pnpm --filter @modrinth/app tauri bundle --ci --config tauri-release.conf.json --config tauri-updater.conf.json
-            node scripts/axolotl/stage-release-assets.mjs --input target/release/bundle --output target/release-assets/upload --platform linux
+            node scripts/axolotl/stage-release-assets.mjs --input target/release/bundle --output target/release-assets/upload --platform linux --sign-packages
           fi
       - name: Upload release assets
         env:
@@ -199,7 +225,7 @@ jobs:
         include:
           - runner: macos-26
             target: aarch64-apple-darwin
-          - runner: macos-15-intel
+          - runner: macos-26-intel
             target: x86_64-apple-darwin
     runs-on: ${{ matrix.runner }}
     env:
@@ -207,7 +233,7 @@ jobs:
       CARGO_PROFILE_RELEASE_LTO: 'true'
     steps:
       - name: Checkout code
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
       - name: Setup desktop build
@@ -222,12 +248,12 @@ jobs:
           CURSEFORGE_API_KEY: ${{ secrets.CURSEFORGE_API_KEY }}
         run: node scripts/axolotl/build-desktop.mjs --profile release --target "${{ matrix.target }}"
       - name: Upload macOS build artifacts
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-${{ matrix.target }}
           overwrite: true
           path: |
-            target/${{ matrix.target }}/release/WispLauncher
+            target/${{ matrix.target }}/release/Axolotl Launcher
             target/${{ matrix.target }}/release/axolotl-build.json
           retention-days: 7
           if-no-files-found: error
@@ -242,7 +268,7 @@ jobs:
       TAURI_BUNDLER_DMG_IGNORE_CI: 'true'
     steps:
       - name: Checkout code
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
       - name: Setup desktop build
@@ -251,12 +277,12 @@ jobs:
           profile: release
           package-only: 'true'
       - name: Download macOS ARM64 build artifacts
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: macos-aarch64-apple-darwin
           path: target/macos-input/aarch64-apple-darwin
       - name: Download macOS x64 build artifacts
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: macos-x86_64-apple-darwin
           path: target/macos-input/x86_64-apple-darwin
@@ -274,9 +300,36 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: node scripts/axolotl/upload-release-assets.mjs "$GITHUB_REF_NAME" target/release-assets/upload
 
+  web-demo:
+    name: Package web demo
+    needs: preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Package web demo
+        run: node scripts/axolotl/package-web-demo.mjs "$GITHUB_REF_NAME" target/release-assets/web-demo
+      - name: Upload web demo
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/axolotl/upload-release-assets.mjs "$GITHUB_REF_NAME" target/release-assets/web-demo
+
   verify-and-publish:
     name: Verify and publish existing assets
-    needs: [build, macos-universal]
+    # Waits for the web demo so the mirrors copy it, but its result does not gate publication.
+    needs: [build, macos-universal, web-demo]
     if: >-
       ${{ !cancelled() &&
           (github.event_name == 'workflow_dispatch' ||
@@ -287,12 +340,12 @@ jobs:
       release-sha: ${{ steps.release-ref.outputs.sha }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           ref: ${{ github.sha }}
       - name: Setup Node.js
-        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
       - name: Validate requested release tag
@@ -312,6 +365,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TARGET: ${{ inputs.target || 'all' }}
+          AXOLOTL_REQUIRE_WINDOWS_ARM64: ${{ github.event_name == 'push' }}
         run: |
           args=()
           if [[ "$RELEASE_TARGET" != all && "$RELEASE_TARGET" != github ]]; then
@@ -328,7 +382,7 @@ jobs:
           node scripts/axolotl/create-update-server-catalog.test.mjs
 
       - name: Upload published release metadata
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: published-release-metadata
           path: release-check/
@@ -349,21 +403,22 @@ jobs:
       DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
 
   notify-update-server:
+    name: Notify Update Server
     needs: verify-and-publish
     timeout-minutes: 45
     if: ${{ !cancelled() && needs.verify-and-publish.result == 'success' && (github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'update-server') }}
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout code
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
       - name: Setup Node.js
-        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
       - name: Download published release metadata
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: published-release-metadata
           path: release-check
@@ -378,125 +433,35 @@ jobs:
             release-check/release.json \
             "${RELEASE_TAG}"
 
-  publish-website:
-    name: Build and deploy website to Netlify
-    needs: verify-and-publish
+  sync-website-release-data:
+    name: Sync release data to the website repository
+    needs: [verify-and-publish]
     if: ${{ !cancelled() && needs.verify-and-publish.result == 'success' && (github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'website') }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    concurrency:
-      group: website-production
-      cancel-in-progress: false
-    steps:
-      - name: Check Netlify deployment credentials
-        env:
-          NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
-          NETLIFY_SITE_ID: ${{ secrets.NETLIFY_SITE_ID }}
-        run: |
-          if [[ -z "$NETLIFY_AUTH_TOKEN" || -z "$NETLIFY_SITE_ID" ]]; then
-            echo '::error::Configure NETLIFY_AUTH_TOKEN and NETLIFY_SITE_ID repository secrets. See apps/website/README.md.'
-            exit 1
-          fi
-      - name: Checkout code
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          ref: ${{ github.sha }}
-      - name: Setup Node.js
-        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
-        with:
-          node-version-file: .nvmrc
-      - name: Download published release metadata
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: published-release-metadata
-          path: release-check
-      - name: Checkout website publication branch
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          ref: main
-          path: website-publish
-      - name: Setup pnpm
-        uses: pnpm/action-setup@008330803749db0355799c700092d9a85fd074e9 # v6.0.9
-      - name: Generate website release data from the release tag
-        run: |
-          if [[ "${RELEASE_TAG}" != *-* ]]; then
-            node scripts/axolotl/create-website-release-metadata.mjs \
-              release-check/release.json \
-              website-publish/apps/website/releases/latest.json
-          fi
-
-          node scripts/axolotl/create-website-release-catalog.mjs \
-            website-publish/apps/website/releases/catalog.json \
-            website-publish/apps/app-frontend/src/announcements/catalog.ts
-
-      - name: Install website dependencies
-        working-directory: website-publish
-        run: pnpm install --frozen-lockfile --filter @axolotl/website...
-      - name: Build website
-        working-directory: website-publish
-        run: pnpm --filter @axolotl/website build
-      - name: Verify prerendered release notes
-        working-directory: website-publish
-        run: |
-          node --input-type=module <<'NODE'
-          import assert from 'node:assert/strict'
-          import fs from 'node:fs'
-          const version = process.env.RELEASE_TAG.replace(/^v/, '')
-          const catalog = JSON.parse(fs.readFileSync('apps/website/releases/catalog.json', 'utf8'))
-          assert(catalog.announcements.some((entry) => entry.version === version), `Missing catalog entry: ${version}`)
-          const html = fs.readFileSync('apps/website/.output/public/changelog/index.html', 'utf8')
-          assert(html.includes(version), `Release ${version} was not prerendered`)
-          assert(fs.existsSync('apps/website/.output/public/index.html'), 'Missing website homepage')
-          NODE
-      - name: Save static website artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: website-static-${{ env.RELEASE_TAG }}
-          path: website-publish/apps/website/.output/public/
-          retention-days: 7
-          if-no-files-found: error
-      - name: Sync generated release data to main
-        run: |
-          git -C website-publish config user.name "Wisp Release Bot"
-          git -C website-publish config user.email "release@axolotl.local"
-          git -C website-publish add apps/website/releases/latest.json apps/website/releases/catalog.json
-          if git -C website-publish diff --cached --quiet; then
-            echo "Website release data is unchanged"
-          else
-            git -C website-publish commit -m "chore(website): update release data for ${RELEASE_TAG} [skip ci]"
-            git -C website-publish push origin main
-          fi
-      - name: Deploy prebuilt website and functions to Netlify
-        working-directory: website-publish
-        env:
-          NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
-          NETLIFY_SITE_ID: ${{ secrets.NETLIFY_SITE_ID }}
-        run: |
-          pnpm --package=netlify-cli@27.13.0 dlx netlify deploy \
-            --prod \
-            --no-build \
-            --filter @axolotl/website \
-            --dir "$PWD/apps/website/.output/public" \
-            --functions "$PWD/netlify/functions" \
-            --site "$NETLIFY_SITE_ID" \
-            --message "Launcher ${RELEASE_TAG} (GitHub Actions ${GITHUB_RUN_ID})" \
-            --timeout 600
+    uses: ./.github/workflows/sync-website-release-data.yml
+    with:
+      tag: ${{ inputs.tag || github.ref_name }}
+      release-metadata-artifact: published-release-metadata
+      deploy-unchanged: ${{ github.event_name == 'workflow_dispatch' }}
+    secrets:
+      WEBSITE_SYNC_APP_PRIVATE_KEY: ${{ secrets.WEBSITE_SYNC_APP_PRIVATE_KEY }}
+      WEBSITE_SYNC_TOKEN: ${{ secrets.WEBSITE_SYNC_TOKEN }}
 
   mirror-cnb:
+    name: Mirror release to CNB
     needs: verify-and-publish
     if: ${{ !cancelled() && needs.verify-and-publish.result == 'success' && (github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'cnb') }}
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout code
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
       - name: Setup Node.js
-        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
       - name: Download published release metadata
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: published-release-metadata
           path: release-check
@@ -529,3 +494,80 @@ jobs:
           node scripts/axolotl/cnb-release.mjs finalize "${RELEASE_TAG}" cnb-release/final
           node scripts/axolotl/verify-update-manifest.mjs \
             cnb-release/final/latest.json "${RELEASE_TAG}" cnb
+
+  mirror-aliyunoss:
+    name: Mirror release to Aliyun OSS
+    needs: verify-and-publish
+    if: ${{ !cancelled() && needs.verify-and-publish.result == 'success' && (github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'aliyunoss') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    concurrency:
+      group: aliyunoss-release-mirror
+      cancel-in-progress: false
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+      - name: Install OSS SDK
+        run: npm install --prefix "$RUNNER_TEMP/aliyunoss-sdk" --ignore-scripts --no-audit --no-fund ali-oss@6.23.0
+      - name: Download published release metadata
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: published-release-metadata
+          path: release-check
+      - name: Upload all release assets and prune expired versions
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ALIYUN_OSS_SDK_DIR: ${{ runner.temp }}/aliyunoss-sdk
+          ALIYUN_OSS_REGION: ${{ secrets.ALIYUN_OSS_REGION }}
+          ALIYUN_OSS_BUCKET: ${{ secrets.ALIYUN_OSS_BUCKET }}
+          ALIYUN_OSS_ACCESS_KEY_ID: ${{ secrets.ALIYUN_OSS_ACCESS_KEY_ID }}
+          ALIYUN_OSS_ACCESS_KEY_SECRET: ${{ secrets.ALIYUN_OSS_ACCESS_KEY_SECRET }}
+          ALIYUN_OSS_STS_TOKEN: ${{ secrets.ALIYUN_OSS_STS_TOKEN }}
+          RELEASE_RETENTION_COUNT: ${{ vars.RELEASE_RETENTION_COUNT || '3' }}
+          BETA_RETENTION_COUNT: ${{ vars.BETA_RETENTION_COUNT || '3' }}
+        run: node scripts/axolotl/aliyunoss-release.mjs release-check/release.json "${RELEASE_TAG}"
+
+  mirror-gitlink:
+    name: Mirror release to GitLink
+    needs: verify-and-publish
+    if: ${{ !cancelled() && needs.verify-and-publish.result == 'success' && (github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'gitlink') }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+      - name: Download published release metadata
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: published-release-metadata
+          path: release-check
+      - name: Mirror published release to GitLink
+        env:
+          GITLINK_TOKEN: ${{ secrets.GITLINK_TOKEN }}
+          GITLINK_REPO_SLUG: ${{ vars.GITLINK_REPO_SLUG }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${GITLINK_TOKEN:-}" ]]; then
+            echo "GITLINK_TOKEN is not configured"
+            exit 1
+          fi
+
+          node scripts/axolotl/gitlink-release.mjs finalize "${RELEASE_TAG}" gitlink-release/final
+      - name: Verify mirrored GitLink release without a token
+        env:
+          GITLINK_REPO_SLUG: ${{ vars.GITLINK_REPO_SLUG }}
+        run: node scripts/axolotl/gitlink-release.mjs verify "${RELEASE_TAG}"

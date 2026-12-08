@@ -1,11 +1,16 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 use std::{
+    cell::Cell,
     env, fs,
-    io::Write,
+    io::{self, Write},
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::Command,
+    rc::Rc,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
@@ -16,7 +21,13 @@ use tao::{
     dpi::{LogicalPosition, LogicalSize},
     event::{Event, StartCause, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
+    platform::run_return::EventLoopExtRunReturn,
     window::{Theme, WindowBuilder},
+};
+use tempfile::TempDir;
+use webview2_com::{
+    BrowserProcessExitedEventHandler,
+    Microsoft::Web::WebView2::Win32::ICoreWebView2Environment5,
 };
 use windows::{
     Win32::{
@@ -27,15 +38,17 @@ use windows::{
         },
         UI::WindowsAndMessaging::SW_HIDE,
     },
-    core::PCWSTR,
+    core::{Interface, PCWSTR},
 };
 use wry::{
-    NewWindowResponse, WebContext, WebView, WebViewBuilder, http::Request,
+    NewWindowResponse, WebContext, WebView, WebViewBuilder, WebViewExtWindows,
+    http::Request,
 };
 
 const HTML: &str = include_str!("installer.html");
 const LOGO: &[u8] = include_bytes!("../../app/icons/128x128.png");
-const MAIN_BINARY_NAME: &str = "WispLauncher.exe";
+const MAIN_BINARY_NAME: &str = "Axolotl Launcher.exe";
+const WEBVIEW_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -44,6 +57,11 @@ struct Bootstrap {
     install_dir: String,
     resource_dir: String,
     fresh_install: bool,
+    /// The association choices the existing installation recorded, so the
+    /// options page starts from what the user picked last time instead of
+    /// re-enabling something they turned off.
+    file_association: bool,
+    schematic_file_association: bool,
     language: Language,
     logo_data_url: String,
     uninstall: bool,
@@ -68,7 +86,15 @@ struct InstallRequest {
     install_dir: String,
     resource_dir: String,
     desktop_shortcut: bool,
+    #[serde(default = "default_file_association")]
+    file_association: bool,
+    #[serde(default = "default_file_association")]
+    schematic_file_association: bool,
     launch_after: bool,
+}
+
+fn default_file_association() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -98,6 +124,7 @@ enum UiCommand {
 
 #[derive(Debug)]
 enum UserEvent {
+    BrowserProcessExited,
     Minimize,
     DragWindow,
     Close,
@@ -158,9 +185,10 @@ impl Drop for InstallerProcess {
 
 pub fn run() -> Result<(), String> {
     let arguments = parse_arguments()?;
-    let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+    let mut event_loop =
+        EventLoopBuilder::<UserEvent>::with_user_event().build();
     let window = WindowBuilder::new()
-        .with_title("Wisp Launcher")
+        .with_title("Axolotl Launcher")
         .with_inner_size(LogicalSize::new(940.0, 620.0))
         .with_min_inner_size(LogicalSize::new(940.0, 620.0))
         .with_max_inner_size(LogicalSize::new(940.0, 620.0))
@@ -186,7 +214,8 @@ pub fn run() -> Result<(), String> {
             format!("serializing installer settings failed: {error}")
         })?;
     let webview_data_directory = webview_data_directory()?;
-    let mut webview_context = WebContext::new(Some(webview_data_directory));
+    let mut webview_context =
+        WebContext::new(Some(webview_data_directory.0.path().to_path_buf()));
     let proxy = event_loop.create_proxy();
     let ipc_proxy = proxy.clone();
     let handler = move |request: Request<String>| {
@@ -210,7 +239,7 @@ pub fn run() -> Result<(), String> {
         WebViewBuilder::new_with_web_context(&mut webview_context)
             .with_html(HTML)
             .with_initialization_script(format!(
-                "window.__WISP_INSTALLER__ = {bootstrap};"
+                "window.__AXOLOTL_INSTALLER__ = {bootstrap};"
             ))
             .with_background_color((22, 24, 28, 255))
             .with_ipc_handler(handler)
@@ -220,6 +249,31 @@ pub fn run() -> Result<(), String> {
             .build(&window)
             .map_err(|error| format!("starting WebView2 failed: {error}"))?,
     );
+
+    let environment = webview
+        .as_ref()
+        .expect("WebView2 was just created")
+        .environment()
+        .cast::<ICoreWebView2Environment5>()
+        .map_err(|error| {
+            format!("getting WebView2 environment failed: {error}")
+        })?;
+    let browser_exited = Rc::new(Cell::new(false));
+    let browser_exited_callback = browser_exited.clone();
+    let browser_exit_proxy = proxy.clone();
+    let mut browser_exit_token = 0;
+    unsafe {
+        environment.add_BrowserProcessExited(
+            &BrowserProcessExitedEventHandler::create(Box::new(move |_, _| {
+                browser_exited_callback.set(true);
+                let _ = browser_exit_proxy
+                    .send_event(UserEvent::BrowserProcessExited);
+                Ok(())
+            })),
+            &raw mut browser_exit_token,
+        )
+    }
+    .map_err(|error| format!("watching WebView2 shutdown failed: {error}"))?;
 
     window.set_visible(true);
     window.set_focus();
@@ -231,7 +285,8 @@ pub fn run() -> Result<(), String> {
     let mut install_dir = PathBuf::from(&arguments.bootstrap.install_dir);
     let mut launch_after_install = false;
 
-    event_loop.run(move |event, _, control_flow| {
+    // Tao's run() exits the process without running the profile guard's drop.
+    event_loop.run_return(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
 
         match event {
@@ -383,15 +438,44 @@ pub fn run() -> Result<(), String> {
             _ => {}
         }
     });
+
+    drop(webview_context);
+    // The first loop has dropped the window and WebView. Keep dispatching COM
+    // callbacks until the browser and its children release the profile files.
+    let deadline = Instant::now() + WEBVIEW_SHUTDOWN_TIMEOUT;
+    if !browser_exited.get() {
+        event_loop.run_return(|_, _, control_flow| {
+            *control_flow =
+                if browser_exited.get() || Instant::now() >= deadline {
+                    ControlFlow::Exit
+                } else {
+                    ControlFlow::WaitUntil(deadline)
+                };
+        });
+    }
+    let _ =
+        unsafe { environment.remove_BrowserProcessExited(browser_exit_token) };
+    drop(environment);
+
+    Ok(())
 }
 
 fn parse_arguments() -> Result<Arguments, String> {
-    let mut args = env::args_os().skip(1);
+    parse_arguments_from(env::args_os().skip(1))
+}
+
+fn parse_arguments_from<I>(arguments: I) -> Result<Arguments, String>
+where
+    I: IntoIterator<Item = std::ffi::OsString>,
+{
+    let mut args = arguments.into_iter();
     let mut installer = None;
     let mut version = None;
     let mut install_dir = None;
     let mut resource_dir = None;
     let mut fresh_install = true;
+    let mut file_association = true;
+    let mut schematic_file_association = true;
     let mut uninstall = false;
     let mut language = Language::En;
 
@@ -413,6 +497,10 @@ fn parse_arguments() -> Result<Arguments, String> {
                 resource_dir = Some(value.to_string_lossy().into_owned())
             }
             "--fresh-install" => fresh_install = value != "0",
+            "--file-association" => file_association = value != "0",
+            "--schematic-file-association" => {
+                schematic_file_association = value != "0";
+            }
             "--language" => {
                 language = if value == "2052" {
                     Language::ZhCn
@@ -443,6 +531,8 @@ fn parse_arguments() -> Result<Arguments, String> {
             install_dir: install_dir.unwrap_or_default(),
             resource_dir: resource_dir.unwrap_or_default(),
             fresh_install,
+            file_association,
+            schematic_file_association,
             language,
             logo_data_url: format!(
                 "data:image/png;base64,{}",
@@ -453,23 +543,53 @@ fn parse_arguments() -> Result<Arguments, String> {
     })
 }
 
-fn webview_data_directory() -> Result<PathBuf, String> {
-    let root = env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(env::temp_dir);
-    let directory = root
-        .join("Wisp")
-        .join("InstallerUI")
-        .join(format!("WebView2-{}", std::process::id()));
+struct WebViewDataDirectory(TempDir);
 
-    fs::create_dir_all(&directory).map_err(|error| {
-        format!(
-            "creating WebView2 data directory '{}' failed: {error}",
-            directory.display()
-        )
-    })?;
+impl Drop for WebViewDataDirectory {
+    fn drop(&mut self) {
+        if let Err(error) = remove_webview_data_directory(
+            self.0.path(),
+            WEBVIEW_SHUTDOWN_TIMEOUT,
+        ) {
+            eprintln!(
+                "removing temporary WebView2 data directory '{}' failed: {error}",
+                self.0.path().display()
+            );
+        }
+    }
+}
 
-    Ok(directory)
+fn webview_data_directory() -> Result<WebViewDataDirectory, String> {
+    tempfile::Builder::new()
+        .prefix("axolotl-installer-webview-")
+        .tempdir()
+        .map(WebViewDataDirectory)
+        .map_err(|error| {
+            format!(
+                "creating temporary WebView2 data directory failed: {error}"
+            )
+        })
+}
+
+fn remove_webview_data_directory(
+    directory: &Path,
+    timeout: Duration,
+) -> io::Result<()> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match fs::remove_dir_all(directory) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(());
+            }
+            Err(error) if Instant::now() >= deadline => return Err(error),
+            Err(_) => {
+                // Startup failures can leave a browser releasing files without
+                // an exit subscription. Retry briefly without killing it.
+                thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
 }
 
 fn validate_request(
@@ -504,9 +624,9 @@ fn validate_request(
     if fs::create_dir_all(&resource_dir).is_err() {
         return Err(("resource", "notWritable"));
     }
-    let write_test =
-        resource_dir.join(format!(".wisp-write-test-{}", std::process::id()));
-    if fs::write(&write_test, b"Wisp Launcher").is_err() {
+    let write_test = resource_dir
+        .join(format!(".axolotl-write-test-{}", std::process::id()));
+    if fs::write(&write_test, b"Axolotl Launcher").is_err() {
         return Err(("resource", "notWritable"));
     }
     let _ = fs::remove_file(write_test);
@@ -541,21 +661,31 @@ fn start_install(
 ) {
     thread::spawn(move || {
         let status_path = env::temp_dir().join(format!(
-            "wisp-installer-{}-{}.status",
+            "axolotl-installer-{}-{}.status",
             std::process::id(),
             thread_id_suffix()
         ));
         let _ = fs::remove_file(&status_path);
 
-        let result = match spawn_installer(&installer, &request, &status_path) {
-            Ok(mut child) => {
-                wait_for_installer(&mut child, &status_path, &proxy)
+        let result =
+            match spawn_installer(&installer, &request, &status_path) {
+                Ok(mut child) => {
+                    wait_for_installer(&mut child, &status_path, &proxy)
+                }
+                Err(error) => Err(InstallFailure {
+                    exit_code: None,
+                    message: error.to_string(),
+                }),
             }
-            Err(error) => Err(InstallFailure {
-                exit_code: None,
-                message: error.to_string(),
-            }),
-        };
+            .and_then(|()| {
+                crate::executable_install::check(
+                    &Path::new(&request.install_dir).join(MAIN_BINARY_NAME),
+                )
+                .map_err(|message| InstallFailure {
+                    exit_code: Some(0),
+                    message,
+                })
+            });
         let _ = fs::remove_file(status_path);
         let _ = proxy.send_event(UserEvent::Finished(result));
     });
@@ -569,7 +699,7 @@ fn start_uninstall(
 ) {
     thread::spawn(move || {
         let status_path = env::temp_dir().join(format!(
-            "wisp-uninstaller-{}-{}.status",
+            "axolotl-uninstaller-{}-{}.status",
             std::process::id(),
             thread_id_suffix()
         ));
@@ -734,6 +864,22 @@ fn installer_arguments(
     if !request.desktop_shortcut {
         arguments.push("/NO_DESKTOP_SHORTCUT".to_string());
     }
+    arguments.push(
+        if request.file_association {
+            "/FILE_ASSOCIATION"
+        } else {
+            "/NO_FILE_ASSOCIATION"
+        }
+        .to_string(),
+    );
+    arguments.push(
+        if request.schematic_file_association {
+            "/SCHEMATIC_FILE_ASSOCIATION"
+        } else {
+            "/NO_SCHEMATIC_FILE_ASSOCIATION"
+        }
+        .to_string(),
+    );
     arguments
 }
 
@@ -745,7 +891,7 @@ fn install_dir_requires_elevation(install_dir: &Path) -> bool {
     };
 
     let write_test = existing_directory.join(format!(
-        ".wisp-install-write-test-{}-{}",
+        ".axolotl-install-write-test-{}-{}",
         std::process::id(),
         thread_id_suffix(),
     ));
@@ -753,7 +899,7 @@ fn install_dir_requires_elevation(install_dir: &Path) -> bool {
         .write(true)
         .create_new(true)
         .open(&write_test)
-        .and_then(|mut file| file.write_all(b"Wisp Launcher"))
+        .and_then(|mut file| file.write_all(b"Axolotl Launcher"))
         .is_ok();
     let removed = fs::remove_file(&write_test).is_ok();
 
@@ -888,7 +1034,7 @@ fn send_to_webview(webview: Option<&WebView>, payload: serde_json::Value) {
     };
     if let Ok(payload) = serde_json::to_string(&payload) {
         let _ = webview.evaluate_script(&format!(
-            "window.wispInstaller && window.wispInstaller.receive({payload});"
+            "window.axolotlInstaller && window.axolotlInstaller.receive({payload});"
         ));
     }
 }
@@ -896,15 +1042,19 @@ fn send_to_webview(webview: Option<&WebView>, payload: serde_json::Value) {
 #[cfg(test)]
 mod tests {
     use super::{
-        MAIN_BINARY_NAME, UiCommand, UninstallRequest, dialog_initial_location,
-        install_dir_requires_elevation, launch_main_process, nsis_value_option,
-        uninstall_result, uninstaller_arguments, webview_data_directory,
-        wide_null,
+        InstallRequest, MAIN_BINARY_NAME, UiCommand, UninstallRequest,
+        dialog_initial_location, install_dir_requires_elevation,
+        installer_arguments, launch_main_process, nsis_value_option,
+        parse_arguments_from, remove_webview_data_directory, uninstall_result,
+        uninstaller_arguments, webview_data_directory, wide_null,
     };
     use std::{
+        ffi::OsString,
         fs,
+        os::windows::fs::OpenOptionsExt,
         path::PathBuf,
-        time::{SystemTime, UNIX_EPOCH},
+        thread,
+        time::{Duration, SystemTime, UNIX_EPOCH},
     };
 
     #[test]
@@ -922,7 +1072,7 @@ mod tests {
             .expect("system time should be after Unix epoch")
             .as_nanos();
         let missing = existing
-            .join(format!("wisp-installer-ui-{unique}"))
+            .join(format!("axolotl-installer-ui-{unique}"))
             .join("nested");
         assert!(!missing.exists());
 
@@ -937,7 +1087,7 @@ mod tests {
     #[test]
     fn install_request_includes_launch_after_choice() {
         let command = serde_json::from_str::<UiCommand>(
-            r#"{"command":"install","installDir":"C:\\Wisp","resourceDir":"C:\\WispData","desktopShortcut":true,"launchAfter":true}"#,
+            r#"{"command":"install","installDir":"C:\\Axolotl","resourceDir":"C:\\AxolotlData","desktopShortcut":true,"launchAfter":true}"#,
         )
         .expect("install request should deserialize");
         let UiCommand::Install(request) = command else {
@@ -945,21 +1095,78 @@ mod tests {
         };
 
         assert!(request.launch_after);
+        assert!(request.file_association);
+        assert!(request.schematic_file_association);
+    }
+
+    #[test]
+    fn arguments_carry_the_recorded_association_choices() {
+        let installer =
+            std::env::current_exe().expect("the test binary has a path");
+        let arguments = parse_arguments_from([
+            OsString::from("--installer"),
+            installer.into_os_string(),
+            OsString::from("--fresh-install"),
+            OsString::from("0"),
+            OsString::from("--file-association"),
+            OsString::from("1"),
+            OsString::from("--schematic-file-association"),
+            OsString::from("0"),
+        ])
+        .expect("arguments should parse");
+
+        assert!(!arguments.bootstrap.fresh_install);
+        assert!(arguments.bootstrap.file_association);
+        assert!(!arguments.bootstrap.schematic_file_association);
+    }
+
+    #[test]
+    fn installer_arguments_follow_the_file_association_choice() {
+        let request =
+            |file_association, schematic_file_association| InstallRequest {
+                install_dir: r"C:\Axolotl".to_string(),
+                resource_dir: r"C:\AxolotlData".to_string(),
+                desktop_shortcut: true,
+                file_association,
+                schematic_file_association,
+                launch_after: false,
+            };
+        let status = PathBuf::from(r"C:\Temp\install.status");
+
+        assert!(
+            installer_arguments(&request(true, true), &status)
+                .contains(&"/FILE_ASSOCIATION".to_string())
+        );
+        assert!(
+            installer_arguments(&request(false, false), &status)
+                .contains(&"/NO_FILE_ASSOCIATION".to_string())
+        );
+        assert!(
+            installer_arguments(&request(true, true), &status)
+                .contains(&"/SCHEMATIC_FILE_ASSOCIATION".to_string())
+        );
+        assert!(
+            installer_arguments(&request(false, false), &status)
+                .contains(&"/NO_SCHEMATIC_FILE_ASSOCIATION".to_string())
+        );
     }
 
     #[test]
     fn nsis_option_keeps_name_outside_quoted_value() {
         assert_eq!(
-            nsis_value_option("INSTALL_DIR", r"C:\Program Files\Wisp Launcher",),
-            r#"/INSTALL_DIR="C:\Program Files\Wisp Launcher""#,
+            nsis_value_option(
+                "INSTALL_DIR",
+                r"C:\Program Files\Axolotl Launcher",
+            ),
+            r#"/INSTALL_DIR="C:\Program Files\Axolotl Launcher""#,
         );
     }
 
     #[test]
     fn uninstall_directory_is_the_last_unquoted_argument() {
         for directory in [
-            r"C:\Program Files\Wisp Launcher",
-            "D:\\游戏\\Wisp Launcher\\",
+            r"C:\Program Files\Axolotl Launcher",
+            "D:\\游戏\\Axolotl Launcher\\",
         ] {
             for delete_app_data in [false, true] {
                 let args = uninstaller_arguments(
@@ -997,7 +1204,7 @@ mod tests {
     #[test]
     fn uninstall_success_requires_completion_and_removed_executables() {
         let directory = std::env::temp_dir()
-            .join(format!("wisp-uninstall-result-{}", std::process::id()));
+            .join(format!("axolotl-uninstall-result-{}", std::process::id()));
         fs::create_dir_all(&directory).unwrap();
         let status = directory.join("uninstall.status");
         assert!(uninstall_result(0, &status, &directory).is_err());
@@ -1025,7 +1232,7 @@ mod tests {
     #[test]
     fn uninstall_preserves_unicode_failure_paths() {
         let directory = std::env::temp_dir()
-            .join(format!("wisp-uninstall-unicode-{}", std::process::id()));
+            .join(format!("axolotl-uninstall-unicode-{}", std::process::id()));
         fs::create_dir_all(&directory).unwrap();
         let status = directory.join("uninstall.status");
         let message = r"error:Could not remove: D:\游戏\启动器.exe";
@@ -1060,14 +1267,14 @@ mod tests {
     #[test]
     fn writable_install_directory_does_not_require_elevation() {
         let directory = std::env::temp_dir().join(format!(
-            "wisp-installer-ui-elevation-{}",
+            "axolotl-installer-ui-elevation-{}",
             std::process::id()
         ));
         fs::create_dir_all(&directory)
             .expect("test directory should be created");
 
         assert!(!install_dir_requires_elevation(
-            &directory.join("Wisp Launcher")
+            &directory.join("Axolotl Launcher")
         ));
 
         fs::remove_dir_all(directory)
@@ -1076,34 +1283,79 @@ mod tests {
 
     #[test]
     fn wide_strings_preserve_windows_paths_and_end_with_null() {
-        let value = wide_null(r"C:\Downloads\Wisp Launcher Setup.exe");
+        let value = wide_null(r"C:\Downloads\Axolotl Launcher Setup.exe");
 
         assert_eq!(value.last(), Some(&0));
         assert_eq!(
             String::from_utf16(&value[..value.len() - 1])
                 .expect("test path should be valid UTF-16"),
-            r"C:\Downloads\Wisp Launcher Setup.exe"
+            r"C:\Downloads\Axolotl Launcher Setup.exe"
         );
     }
 
     #[test]
     fn launching_from_missing_install_directory_reports_error() {
-        let missing = std::env::temp_dir()
-            .join(format!("wisp-installer-ui-missing-{}", std::process::id()));
+        let missing = std::env::temp_dir().join(format!(
+            "axolotl-installer-ui-missing-{}",
+            std::process::id()
+        ));
         assert!(!missing.exists());
 
         assert!(launch_main_process(&missing).is_err());
     }
 
     #[test]
-    fn webview_data_directory_is_created_outside_the_installer_temp_directory()
-    {
-        let directory = webview_data_directory()
+    fn webview_data_directory_is_unique_and_removed_with_its_contents() {
+        let first = webview_data_directory()
             .expect("WebView2 data directory should be created");
+        let second = webview_data_directory().unwrap();
+        let first_path = first.0.path().to_path_buf();
+        let second_path = second.0.path().to_path_buf();
+        assert_ne!(first_path, second_path);
+        assert_eq!(first_path.parent(), Some(std::env::temp_dir().as_path()));
+        let nested = first_path.join("EBWebView/Default");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(nested.join("Preferences"), b"temporary profile").unwrap();
 
-        assert!(directory.is_dir());
-        assert!(
-            directory.ends_with(format!("WebView2-{}", std::process::id()))
-        );
+        drop(first);
+        assert!(!first_path.exists());
+        assert!(second_path.is_dir());
+        drop(second);
+        assert!(!second_path.exists());
+    }
+
+    #[test]
+    fn webview_data_directory_cleanup_retries_until_files_are_released() {
+        let directory = webview_data_directory().unwrap();
+        let path = directory.0.path().to_path_buf();
+        let locked_file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .share_mode(0)
+            .open(path.join("locked-profile"))
+            .unwrap();
+        assert!(remove_webview_data_directory(&path, Duration::ZERO).is_err());
+
+        let release = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            drop(locked_file);
+        });
+        drop(directory);
+        release.join().unwrap();
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn webview_data_directory_is_removed_after_startup_failure() {
+        let mut path = PathBuf::new();
+        let result: Result<(), &str> = (|| {
+            let directory = webview_data_directory().unwrap();
+            path = directory.0.path().to_path_buf();
+            fs::write(path.join("partial-profile"), b"startup data").unwrap();
+            Err("WebView2 startup failed")
+        })();
+
+        assert!(result.is_err());
+        assert!(!path.exists());
     }
 }

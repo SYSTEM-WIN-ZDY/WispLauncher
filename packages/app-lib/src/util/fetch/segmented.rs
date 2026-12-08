@@ -1463,12 +1463,28 @@ pub(crate) async fn try_segmented_download(
                         .max_by_key(|range| range.remaining())
                         .cloned() else { break; };
                     let Some(permit) = try_acquire_native_connection(route, semaphore) else { break; };
-                    let new_range = if request.force_multiconnection {
+                    let mut new_range = if request.force_multiconnection {
                         range.split_remaining_in_half(next_range_index,
                             crate::util::download::constants::FORCED_MIN_SEGMENT_SIZE)
                     } else {
                         range.split_tail(next_range_index)
                     };
+                    // Tail micro-split: let an idle worker rescue a genuine
+                    // straggler down to 64 KiB. The 2x guard prevents idle
+                    // workers from cascade-splitting already-tiny peers.
+                    if new_range.is_none() && !request.force_multiconnection {
+                        let tail_min =
+                            crate::util::download::constants::TAIL_MIN_SPLIT_BYTES;
+                        let max_remaining = ranges
+                            .iter()
+                            .filter(|candidate| candidate.is_active())
+                            .map(DownloadRange::remaining)
+                            .max()
+                            .unwrap_or(0);
+                        if max_remaining >= tail_min.saturating_mul(2) {
+                            new_range = range.split_tail_micro(next_range_index);
+                        }
+                    }
                     let Some(new_range) = new_range else { break; };
                     tracing::debug!(
                         original_url = %sanitize_url_for_log(&route.url),

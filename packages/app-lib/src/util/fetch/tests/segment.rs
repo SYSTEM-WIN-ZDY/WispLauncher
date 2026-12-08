@@ -106,6 +106,25 @@ fn dynamic_ranges_split_the_largest_remaining_tail() {
 }
 
 #[test]
+fn tail_micro_split_rescues_a_straggler_below_the_normal_threshold() {
+    use crate::util::download::constants::TAIL_MIN_SPLIT_BYTES;
+
+    // Below the normal 256 KiB progress grain the standard tail split refuses,
+    // but a genuine straggler can still be helped down to the 64 KiB floor.
+    let range = DownloadRange::new(0, 0, TAIL_MIN_SPLIT_BYTES * 2 - 1);
+    assert!(range.split_tail(1).is_none());
+    let tail = range
+        .split_tail_micro(1)
+        .expect("micro split should succeed");
+    assert_eq!(tail.start, TAIL_MIN_SPLIT_BYTES);
+    assert_eq!(tail.remaining(), TAIL_MIN_SPLIT_BYTES);
+    assert_eq!(range.remaining(), TAIL_MIN_SPLIT_BYTES);
+
+    // A remainder already at the floor must not be split again.
+    assert!(tail.split_tail_micro(2).is_none());
+}
+
+#[test]
 fn forced_ranges_bisect_large_remaining_work_and_cover_it_exactly() {
     use crate::util::download::constants::FORCED_MIN_SEGMENT_SIZE;
 

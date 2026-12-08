@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-only -->
 
 <script setup lang="ts">
-import { EyeIcon, RefreshCwIcon, XIcon } from '@modrinth/assets'
+import { RefreshCwIcon, XIcon } from '@modrinth/assets'
 import {
     Button,
     defineMessages,
@@ -15,7 +15,6 @@ import { getVersion } from '@tauri-apps/api/app'
 import { fetch as tauriFetch } from '@tauri-apps/plugin-http'
 import { inject, nextTick, ref, watch } from 'vue'
 
-import UpdateAnnouncementHistory from '@/components/ui/announcement/UpdateAnnouncementHistory.vue'
 import {
     getUpdateChannel,
     getUpdatePreferences,
@@ -39,7 +38,6 @@ const checking = ref(false)
 const checkResult = ref<AppUpdateCheckResult | 'failed' | null>(null)
 const latestChannelVersions = ref<Partial<Record<UpdateChannel, string>>>({})
 const latestChannelVersionsLoaded = ref(false)
-const previewUpdateAnnouncement = inject<(version: string) => void>('previewUpdateAnnouncement')
 const restartModal = ref<InstanceType<typeof NewModal>>()
 let restoringChannelSelection = false
 
@@ -132,10 +130,6 @@ const messages = defineMessages({
     latestVersionLoading: {
         id: 'app.settings.updates.latest-version-loading',
         defaultMessage: 'Fetching latest version…',
-    },
-    preview: {
-        id: 'app.settings.updates.preview-announcement',
-        defaultMessage: 'Preview update announcement',
     },
     restartTitle: {
         id: 'app.settings.updates.channel.restart-title',
@@ -394,15 +388,6 @@ async function checkForUpdates() {
                         <RefreshCwIcon :class="{ 'animate-spin': checking }" />
                         {{ formatMessage(checking ? messages.checking : messages.check) }}
                     </Button>
-                    <Button
-                        v-if="isDevEnvironment && previewUpdateAnnouncement"
-                        type="outlined"
-                        native-type="button"
-                        @click="previewUpdateAnnouncement(currentVersion)"
-                    >
-                        <EyeIcon />
-                        {{ formatMessage(messages.preview) }}
-                    </Button>
                 </div>
                 <p
                     v-if="checkResult"
@@ -414,8 +399,6 @@ async function checkForUpdates() {
                 </p>
             </div>
         </SettingsSection>
-
-        <UpdateAnnouncementHistory :current-version="currentVersion" />
     </div>
 
     <NewModal

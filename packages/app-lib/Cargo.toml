@@ -1,18 +1,23 @@
+# SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+# SPDX-FileCopyrightText: 2026 Axolotl Team
+# SPDX-License-Identifier: GPL-3.0-only
+
 [package]
 name = "theseus"
 # The actual version is set by the theseus-build workflow on tagging
-version = "0.0.1-beta1"
+version = "1.11.4"
 edition.workspace = true
+
+[package.metadata.cargo-machete]
+# Used in build.rs to read build-time environment values from .env.
+ignored = ["dotenvy"]
 
 [dependencies]
 ariadne = { workspace = true }
 async-minecraft-ping = { workspace = true, features = ["srv"] }
+async-tungstenite = { workspace = true, features = ["tokio-runtime", "tokio-rustls-webpki-roots"] }
 async-recursion = { workspace = true }
 async-trait = { workspace = true }
-async-tungstenite = { workspace = true, features = [
-  "tokio-runtime",
-  "tokio-rustls-webpki-roots"
-] }
 async-walkdir = { workspace = true }
 async_zip = { workspace = true, features = [
   "bzip2",
@@ -38,11 +43,14 @@ data-url = { workspace = true }
 derive_more = { workspace = true, features = ["display"] }
 dirs = { workspace = true }
 discord-rich-presence = { workspace = true }
+dom_query = { workspace = true }
 dunce = { workspace = true }
 either = { workspace = true }
 encoding_rs = { workspace = true }
 enumset = { workspace = true }
 eyre = { workspace = true }
+fancy-regex = "0.20.2"
+fast-socks5 = { workspace = true }
 flate2 = { workspace = true }
 fs4 = { workspace = true, features = ["tokio"] }
 futures = { workspace = true, features = ["alloc", "async-await"] }
@@ -51,16 +59,38 @@ h2 = { workspace = true }
 heck = { workspace = true }
 hickory-resolver = { workspace = true }
 hmac = { workspace = true }
+hongshi-core21 = { package = "hongshi", git = "https://github.com/hongshionline/hongshionline-core21", rev = "9b07477d3baa8946a0d92e9798308e72173bb59c" }
 http = { workspace = true }
+hyper-util = { workspace = true, features = [
+  "client-legacy",
+  "client-proxy",
+  "client-proxy-system",
+  "tokio",
+] }
 iana-time-zone = { workspace = true }
 indicatif = { workspace = true, optional = true }
 itertools = { workspace = true }
-jsonwebtoken = { workspace = true }
 keyring = { workspace = true }
+launcher-observability = { workspace = true }
 local-ip-address = { workspace = true }
 md5 = { workspace = true }
 notify = { workspace = true }
 notify-debouncer-mini = { workspace = true }
+opentelemetry = { workspace = true }
+opentelemetry-appender-tracing = { workspace = true }
+opentelemetry-otlp = { workspace = true, features = [
+  "http-proto",
+  "logs",
+  "metrics",
+  "reqwest-client",
+  "trace",
+] }
+opentelemetry_sdk = { workspace = true, features = [
+  "logs",
+  "metrics",
+  "rt-tokio",
+  "trace",
+] }
 p256 = { workspace = true, features = ["ecdsa"] }
 parking_lot = { workspace = true }
 paste = { workspace = true }
@@ -76,17 +106,19 @@ reqwest = { workspace = true, features = [
   "brotli",
   "charset",
   "deflate",
+  "form",
   "gzip",
   "http2",
   "json",
-  "macos-system-configuration",
   "multipart",
-  "rustls-tls-native-roots",
-  "rustls-tls-webpki-roots",
+  "query",
+  "rustls-no-provider",
   "socks",
   "stream",
+  "system-proxy",
 ] }
 rgb = { workspace = true }
+ring = { workspace = true }
 rustls = { workspace = true }
 rustls-native-certs = { workspace = true }
 rustls-pki-types = { workspace = true }
@@ -95,6 +127,10 @@ serde = { workspace = true, features = ["derive"] }
 serde_cbor = { workspace = true }
 serde_ini = { workspace = true }
 serde_json = { workspace = true }
+serde_json_lenient = "0.2.4"
+serde-saphyr = { version = "2.2.0", default-features = false, features = [
+  "deserialize"
+] }
 serde_with = { workspace = true }
 sha1_smol = { workspace = true }
 sha2 = { workspace = true }
@@ -116,6 +152,7 @@ tempfile = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = [
   "fs",
+  "io-std",
   "io-util",
   "macros",
   "net",
@@ -132,8 +169,10 @@ tokio-util = { workspace = true, features = [
   "time"
 ] }
 toml = { workspace = true }
+tower-service = { workspace = true }
 tracing = { workspace = true }
 tracing-error = { workspace = true }
+tracing-opentelemetry = { workspace = true }
 tracing-subscriber = { workspace = true, features = ["chrono", "env-filter"] }
 unicode-normalization = { workspace = true }
 url = { workspace = true, features = ["serde"] }
@@ -142,20 +181,29 @@ uuid = { workspace = true, features = ["serde", "v4"] }
 webpki-roots = { workspace = true }
 whoami = { workspace = true }
 xz2 = { workspace = true }
-zbus = { workspace = true }
 zhconv = { workspace = true }
 zip = { workspace = true }
 
 [dev-dependencies]
 chrono-tz = "0.10.4"
+jsonwebtoken = { version = "10.4.0", features = ["rust_crypto"] }
+opentelemetry_sdk = { workspace = true, features = ["testing"] }
 rcgen = { version = "0.14.7", default-features = false, features = ["ring"] }
+rsa = "0.9.10"
+tokio = { workspace = true, features = ["test-util"] }
 
 [build-dependencies]
 dotenvy = { workspace = true }
 dunce = { workspace = true }
+sha2 = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 cidre = { workspace = true, features = ["blocks", "nw"] }
+
+[target."cfg(unix)".dependencies]
 libc = { workspace = true }
 
 [target."cfg(windows)".dependencies]
@@ -166,6 +214,8 @@ windows = { workspace = true, features = [
   "Win32_Security",
   "Win32_Storage_FileSystem",
   "Win32_System_Com",
+  "Win32_System_IO",
+  "Win32_System_Ioctl",
   "Win32_System_JobObjects",
   "Win32_System_ProcessStatus",
   "Win32_System_RestartManager",

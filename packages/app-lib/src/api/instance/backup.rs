@@ -1,8 +1,17 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 use crate::event::{
     InstanceBackupOperationFinalState, InstanceBackupOperationType,
     InstanceBackupProgressPayload, InstanceBackupProgressStage,
 };
 use crate::state::instances::adapters::sqlite::instance_rows;
+use crate::state::store::Collection as _;
+use crate::state::store::atom;
+use crate::state::store::pending_backup_repository_cleanups::{
+    CleanupRecord, PendingBackupRepositoryCleanups,
+};
+use crate::state::store::settings::Settings as SettingsRow;
 use crate::state::{Settings, State};
 use crate::util::io;
 use chrono::Utc;
@@ -276,12 +285,11 @@ struct RestoreJournalRoot {
 pub(crate) async fn lock_instance_maintenance(
     instance_id: &str,
 ) -> tokio::sync::OwnedMutexGuard<()> {
-    INSTANCE_MAINTENANCE_LOCKS
+    let lock = INSTANCE_MAINTENANCE_LOCKS
         .entry(instance_id.to_string())
         .or_insert_with(|| Arc::new(Mutex::new(())))
-        .clone()
-        .lock_owned()
-        .await
+        .clone();
+    lock.lock_owned().await
 }
 
 fn default_repository_path(state: &State) -> PathBuf {
@@ -293,7 +301,7 @@ fn default_repository_path(state: &State) -> PathBuf {
 }
 
 async fn repository_path(state: &State) -> crate::Result<PathBuf> {
-    let settings = Settings::get(&state.pool).await?;
+    let settings = Settings::get(&state.data).await?;
     Ok(settings
         .backup_repository_path
         .filter(|path| !path.trim().is_empty())
@@ -433,34 +441,34 @@ async fn create_persisted_operation(
     }
     let now = Utc::now().timestamp_millis();
     let persist_result: crate::Result<()> = async {
-		let active_count: i64 = sqlx::query_scalar(
-			"SELECT COUNT(*) FROM backup_operations WHERE instance_id = ?
-			 AND state NOT IN ('completed', 'cancelled', 'failed', 'interrupted')",
-		)
-		.bind(instance_id)
-		.fetch_one(&pool)
-		.await?;
-		if active_count > 0 {
-			return Err(crate::ErrorKind::InputError(
-				"Another backup operation is already running for this instance".to_string(),
-			)
-			.into());
-		}
-		sqlx::query(
-			"INSERT INTO backup_operations
-			 (id, operation_type, instance_id, snapshot_id, state, created_at, updated_at)
-			 VALUES (?, ?, ?, ?, 'queued', ?, ?)",
-		)
-		.bind(id.to_string())
-		.bind(operation_type.as_str())
-		.bind(instance_id)
-		.bind(snapshot_id)
-		.bind(now)
-		.bind(now)
-		.execute(&pool)
-		.await?;
-		Ok(())
-	}.await;
+        let active_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM backup_operations WHERE instance_id = ?
+             AND state NOT IN ('completed', 'cancelled', 'failed', 'interrupted')",
+        )
+        .bind(instance_id)
+        .fetch_one(&pool)
+        .await?;
+        if active_count > 0 {
+            return Err(crate::ErrorKind::InputError(
+                "Another backup operation is already running for this instance".to_string(),
+            )
+            .into());
+        }
+        sqlx::query(
+            "INSERT INTO backup_operations
+             (id, operation_type, instance_id, snapshot_id, state, created_at, updated_at)
+             VALUES (?, ?, ?, ?, 'queued', ?, ?)",
+        )
+        .bind(id.to_string())
+        .bind(operation_type.as_str())
+        .bind(instance_id)
+        .bind(snapshot_id)
+        .bind(now)
+        .bind(now)
+        .execute(&pool)
+        .await?;
+        Ok(())
+    }.await;
     pool.close().await;
     if persist_result.is_err() {
         ACTIVE_INSTANCE_OPERATIONS.remove(instance_id);
@@ -487,7 +495,12 @@ fn reserve_instance_operation(
     Ok(())
 }
 
+/// Records the operation's progress.
+///
+/// `pool` is the repository the operation already holds open; a write that has
+/// none opens one for itself, which is what a caller outside an operation does.
 async fn update_persisted_operation(
+    pool: Option<&SqlitePool>,
     operation_id: Uuid,
     state: BackupOperationState,
     processed_bytes: Option<u64>,
@@ -496,6 +509,20 @@ async fn update_persisted_operation(
     error: Option<&str>,
     snapshot_id: Option<&str>,
 ) {
+    if let Some(pool) = pool {
+        write_operation_progress(
+            pool,
+            operation_id,
+            state,
+            processed_bytes,
+            total_bytes,
+            cancellable,
+            error,
+            snapshot_id,
+        )
+        .await;
+        return;
+    }
     if !State::initialized() {
         return;
     }
@@ -506,26 +533,49 @@ async fn update_persisted_operation(
     else {
         return;
     };
+    write_operation_progress(
+        &pool,
+        operation_id,
+        state,
+        processed_bytes,
+        total_bytes,
+        cancellable,
+        error,
+        snapshot_id,
+    )
+    .await;
+    pool.close().await;
+}
+
+async fn write_operation_progress(
+    pool: &SqlitePool,
+    operation_id: Uuid,
+    state: BackupOperationState,
+    processed_bytes: Option<u64>,
+    total_bytes: Option<u64>,
+    cancellable: Option<bool>,
+    error: Option<&str>,
+    snapshot_id: Option<&str>,
+) {
     let now = Utc::now().timestamp_millis();
     let finished_at = state.is_terminal().then_some(now);
     let _ = sqlx::query(
-		"UPDATE backup_operations SET state = ?, processed_bytes = COALESCE(?, processed_bytes),
-		 total_bytes = COALESCE(?, total_bytes), cancellable = COALESCE(?, cancellable),
-		 error = COALESCE(?, error), snapshot_id = COALESCE(?, snapshot_id),
-		 updated_at = ?, finished_at = COALESCE(?, finished_at) WHERE id = ?",
-	)
-	.bind(state.as_str())
-	.bind(processed_bytes.map(|value| value as i64))
-	.bind(total_bytes.map(|value| value as i64))
-	.bind(cancellable.map(i64::from))
-	.bind(error)
-	.bind(snapshot_id)
-	.bind(now)
-	.bind(finished_at)
-	.bind(operation_id.to_string())
-	.execute(&pool)
-	.await;
-    pool.close().await;
+        "UPDATE backup_operations SET state = ?, processed_bytes = COALESCE(?, processed_bytes),
+         total_bytes = COALESCE(?, total_bytes), cancellable = COALESCE(?, cancellable),
+         error = COALESCE(?, error), snapshot_id = COALESCE(?, snapshot_id),
+         updated_at = ?, finished_at = COALESCE(?, finished_at) WHERE id = ?",
+    )
+    .bind(state.as_str())
+    .bind(processed_bytes.map(|value| value as i64))
+    .bind(total_bytes.map(|value| value as i64))
+    .bind(cancellable.map(i64::from))
+    .bind(error)
+    .bind(snapshot_id)
+    .bind(now)
+    .bind(finished_at)
+    .bind(operation_id.to_string())
+    .execute(pool)
+    .await;
 }
 
 async fn store_restore_preview(
@@ -566,10 +616,10 @@ pub async fn list_operations(
     };
     let mut query = String::from(
         "SELECT id, operation_type, instance_id, snapshot_id, state,
-		 processed_bytes, total_bytes, cancellable, cancel_requested, error,
-		 created_at, updated_at, finished_at, preview_added_files,
-		 preview_modified_files, preview_deleted_files, preview_plan_token
-		 FROM backup_operations WHERE 1 = 1",
+         processed_bytes, total_bytes, cancellable, cancel_requested, error,
+         created_at, updated_at, finished_at, preview_added_files,
+         preview_modified_files, preview_deleted_files, preview_plan_token
+         FROM backup_operations WHERE 1 = 1",
     );
     if instance_id.is_some() {
         query.push_str(" AND instance_id = ?");
@@ -578,7 +628,7 @@ pub async fn list_operations(
         query.push_str(" AND state NOT IN ('completed', 'cancelled', 'failed', 'interrupted')");
     }
     query.push_str(" ORDER BY created_at DESC");
-    let mut request = sqlx::query(&query);
+    let mut request = sqlx::query(sqlx::AssertSqlSafe(query));
     if let Some(instance_id) = instance_id {
         request = request.bind(instance_id);
     }
@@ -611,9 +661,9 @@ pub async fn interrupt_active_operations() -> crate::Result<u64> {
     let now = Utc::now().timestamp_millis();
     let result = sqlx::query(
         "UPDATE backup_operations SET state = 'interrupted', cancellable = 0,
-		 error = COALESCE(error, 'The launcher exited while the operation was running'),
-		 updated_at = ?, finished_at = ?
-		 WHERE state NOT IN ('completed', 'cancelled', 'failed', 'interrupted')",
+         error = COALESCE(error, 'The launcher exited while the operation was running'),
+         updated_at = ?, finished_at = ?
+         WHERE state NOT IN ('completed', 'cancelled', 'failed', 'interrupted')",
     )
     .bind(now)
     .bind(now)
@@ -1001,11 +1051,11 @@ pub async fn instance_config(
     .await?;
     let excluded_paths = if enabled {
         let rows: Vec<(String, String)> = sqlx::query_as(
-			"SELECT path, kind FROM backup_exclusions WHERE instance_id = ? ORDER BY path",
-		)
-		.bind(instance_id)
-		.fetch_all(&pool)
-		.await?;
+            "SELECT path, kind FROM backup_exclusions WHERE instance_id = ? ORDER BY path",
+        )
+        .bind(instance_id)
+        .fetch_all(&pool)
+        .await?;
         rows.into_iter()
             .map(|(path, kind)| {
                 Ok(BackupExclusion {
@@ -1081,13 +1131,13 @@ pub async fn enable(
         .await?;
     for exclusion in &excluded_paths {
         sqlx::query(
-			"INSERT INTO backup_exclusions (instance_id, path, kind) VALUES (?, ?, ?)",
-		)
-		.bind(instance_id)
-		.bind(&exclusion.path)
-		.bind(exclusion.kind.as_str())
-		.execute(&mut *tx)
-		.await?;
+            "INSERT INTO backup_exclusions (instance_id, path, kind) VALUES (?, ?, ?)",
+        )
+        .bind(instance_id)
+        .bind(&exclusion.path)
+        .bind(exclusion.kind.as_str())
+        .execute(&mut *tx)
+        .await?;
     }
     tx.commit().await?;
     pool.close().await;
@@ -1130,13 +1180,13 @@ pub async fn update_exclusions(
         .await?;
     for exclusion in &excluded_paths {
         sqlx::query(
-			"INSERT INTO backup_exclusions (instance_id, path, kind) VALUES (?, ?, ?)",
-		)
-		.bind(instance_id)
-		.bind(&exclusion.path)
-		.bind(exclusion.kind.as_str())
-		.execute(&mut *tx)
-		.await?;
+            "INSERT INTO backup_exclusions (instance_id, path, kind) VALUES (?, ?, ?)",
+        )
+        .bind(instance_id)
+        .bind(&exclusion.path)
+        .bind(exclusion.kind.as_str())
+        .execute(&mut *tx)
+        .await?;
     }
     tx.commit().await?;
     pool.close().await;
@@ -1204,6 +1254,7 @@ fn snapshot_from_row(row: sqlx::sqlite::SqliteRow) -> BackupSnapshot {
 }
 
 async fn emit_backup_progress(
+    pool: Option<&SqlitePool>,
     operation_id: Uuid,
     instance_id: Option<&str>,
     operation_type: InstanceBackupOperationType,
@@ -1244,6 +1295,7 @@ async fn emit_backup_progress(
     };
     if let Some(state) = persisted_state {
         update_persisted_operation(
+            pool,
             operation_id,
             state,
             Some(processed_bytes),
@@ -1356,6 +1408,7 @@ pub async fn start_snapshot(instance_id: String) -> crate::Result<Uuid> {
             }
         };
         update_persisted_operation(
+            None,
             operation_id,
             operation_state,
             Some(total_bytes),
@@ -1413,12 +1466,12 @@ async fn update_cancel_requested(operation_id: Uuid) -> crate::Result<()> {
         .into());
     };
     sqlx::query(
-		"UPDATE backup_operations SET cancel_requested = 1, updated_at = ? WHERE id = ?",
-	)
-	.bind(Utc::now().timestamp_millis())
-	.bind(operation_id.to_string())
-	.execute(&pool)
-	.await?;
+        "UPDATE backup_operations SET cancel_requested = 1, updated_at = ? WHERE id = ?",
+    )
+    .bind(Utc::now().timestamp_millis())
+    .bind(operation_id.to_string())
+    .execute(&pool)
+    .await?;
     pool.close().await;
     Ok(())
 }
@@ -1464,11 +1517,11 @@ async fn create_snapshot_inner(
         .into());
     };
     let enabled: bool = sqlx::query_scalar(
-		"SELECT EXISTS(SELECT 1 FROM instance_backup_configs WHERE instance_id = ?)",
-	)
-	.bind(instance_id)
-	.fetch_one(&pool)
-	.await?;
+        "SELECT EXISTS(SELECT 1 FROM instance_backup_configs WHERE instance_id = ?)",
+    )
+    .bind(instance_id)
+    .fetch_one(&pool)
+    .await?;
     if !enabled {
         return Err(crate::ErrorKind::InputError(
             "Backups are not enabled for this instance".to_string(),
@@ -1476,11 +1529,11 @@ async fn create_snapshot_inner(
         .into());
     }
     let exclusion_rows: Vec<(String, String)> = sqlx::query_as(
-		"SELECT path, kind FROM backup_exclusions WHERE instance_id = ? ORDER BY path",
-	)
-	.bind(instance_id)
-	.fetch_all(&pool)
-	.await?;
+        "SELECT path, kind FROM backup_exclusions WHERE instance_id = ? ORDER BY path",
+    )
+    .bind(instance_id)
+    .fetch_all(&pool)
+    .await?;
     let exclusions = exclusion_rows
         .into_iter()
         .map(|(path, kind)| {
@@ -1495,6 +1548,7 @@ async fn create_snapshot_inner(
     io::create_dir_all(&staging).await?;
     let mut created_objects = HashSet::new();
     let mut scan_result = scan_snapshot_attempt(
+        Some(&pool),
         &root,
         &repository,
         &staging,
@@ -1511,6 +1565,7 @@ async fn create_snapshot_inner(
         let _ = io::remove_dir_all(&staging).await;
         io::create_dir_all(&staging).await?;
         scan_result = scan_snapshot_attempt(
+            Some(&pool),
             &root,
             &repository,
             &staging,
@@ -1563,6 +1618,7 @@ async fn create_snapshot_inner(
         .into());
     }
     emit_backup_progress(
+        Some(&pool),
         operation_id,
         Some(instance_id),
         InstanceBackupOperationType::Create,
@@ -1578,9 +1634,9 @@ async fn create_snapshot_inner(
         let mut tx = pool.begin().await?;
         sqlx::query(
             "INSERT INTO backup_snapshots
-		 (id, instance_id, instance_name, created_at, file_count,
-		  symlink_count, logical_size, added_size, scope_mode)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'excluded_paths')",
+         (id, instance_id, instance_name, created_at, file_count,
+          symlink_count, logical_size, added_size, scope_mode)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'excluded_paths')",
         )
         .bind(&snapshot_id)
         .bind(instance_id)
@@ -1595,7 +1651,7 @@ async fn create_snapshot_inner(
         for exclusion in &exclusions {
             sqlx::query(
                 "INSERT INTO snapshot_exclusions (snapshot_id, path, kind)
-			 VALUES (?, ?, ?)",
+             VALUES (?, ?, ?)",
             )
             .bind(&snapshot_id)
             .bind(&exclusion.path)
@@ -1658,6 +1714,7 @@ async fn create_snapshot_inner(
 }
 
 async fn scan_snapshot_attempt(
+    pool: Option<&SqlitePool>,
     root: &Path,
     repository: &Path,
     staging: &Path,
@@ -1668,6 +1725,7 @@ async fn scan_snapshot_attempt(
     created_objects: &mut HashSet<String>,
 ) -> crate::Result<(Vec<PendingEntry>, u64)> {
     emit_backup_progress(
+        pool,
         operation_id,
         Some(instance_id),
         InstanceBackupOperationType::Create,
@@ -1681,6 +1739,7 @@ async fn scan_snapshot_attempt(
     .await;
     let total_bytes = measure_snapshot(root, exclusions, cancellation).await?;
     emit_backup_progress(
+        pool,
         operation_id,
         Some(instance_id),
         InstanceBackupOperationType::Create,
@@ -1693,6 +1752,7 @@ async fn scan_snapshot_attempt(
     )
     .await;
     scan_snapshot(
+        pool,
         root,
         repository,
         staging,
@@ -1750,6 +1810,7 @@ async fn measure_snapshot(
 }
 
 async fn scan_snapshot(
+    pool: Option<&SqlitePool>,
     root: &Path,
     repository: &Path,
     staging: &Path,
@@ -1859,6 +1920,7 @@ async fn scan_snapshot(
         }
         processed_bytes = processed_bytes.saturating_add(size);
         emit_backup_progress(
+            pool,
             operation_id,
             Some(instance_id),
             InstanceBackupOperationType::Create,
@@ -2050,6 +2112,7 @@ async fn snapshot_operation_metadata(
 pub async fn delete_snapshot(snapshot_id: &str) -> crate::Result<()> {
     let operation_id = Uuid::new_v4();
     emit_backup_progress(
+        None,
         operation_id,
         None,
         InstanceBackupOperationType::Delete,
@@ -2065,6 +2128,7 @@ pub async fn delete_snapshot(snapshot_id: &str) -> crate::Result<()> {
         match snapshot_operation_metadata(snapshot_id).await {
             Ok((instance_id, total_bytes)) => {
                 emit_backup_progress(
+                    None,
                     operation_id,
                     Some(&instance_id),
                     InstanceBackupOperationType::Delete,
@@ -2102,6 +2166,7 @@ pub async fn delete_snapshot(snapshot_id: &str) -> crate::Result<()> {
         ),
     };
     emit_backup_progress(
+        None,
         operation_id,
         instance_id,
         InstanceBackupOperationType::Delete,
@@ -2232,6 +2297,9 @@ async fn run_gc(repository: &Path, pool: &SqlitePool) -> crate::Result<()> {
 /// Completes interrupted restores before instances can be launched or edited.
 pub async fn recover_repository() -> crate::Result<()> {
     let state = State::get().await?;
+    if crate::state::store::recovery_mode::root(&state.pool).is_some() {
+        return Ok(());
+    }
     let _repository_guard = REPOSITORY_LOCK.lock().await;
     recover_interrupted_restores(&state).await?;
     let Some((_, pool)) = open_repository(&state, false).await? else {
@@ -2240,9 +2308,9 @@ pub async fn recover_repository() -> crate::Result<()> {
     let now = Utc::now().timestamp_millis();
     sqlx::query(
         "UPDATE backup_operations SET state = 'interrupted', cancellable = 0,
-		 error = COALESCE(error, 'The launcher exited while the operation was running'),
-		 updated_at = ?, finished_at = ?
-		 WHERE state NOT IN ('completed', 'cancelled', 'failed', 'interrupted')",
+         error = COALESCE(error, 'The launcher exited while the operation was running'),
+         updated_at = ?, finished_at = ?
+         WHERE state NOT IN ('completed', 'cancelled', 'failed', 'interrupted')",
     )
     .bind(now)
     .bind(now)
@@ -2255,6 +2323,9 @@ pub async fn recover_repository() -> crate::Result<()> {
 /// Storage housekeeping is serialized with backup operations but does not gate startup.
 pub async fn maintain_repository() -> crate::Result<()> {
     let state = State::get().await?;
+    if crate::state::store::recovery_mode::root(&state.pool).is_some() {
+        return Ok(());
+    }
     let _repository_guard = REPOSITORY_LOCK.lock().await;
     cleanup_pending_repository_paths(&state).await?;
     cleanup_committed_restores(&state.directories.instances_dir()).await?;
@@ -2305,11 +2376,8 @@ pub async fn maintain_repository() -> crate::Result<()> {
 
 async fn cleanup_pending_repository_paths(state: &State) -> crate::Result<()> {
     let current = repository_path(state).await?;
-    let paths: Vec<String> = sqlx::query_scalar(
-        "SELECT path FROM pending_backup_repository_cleanups ORDER BY created_at",
-    )
-    .fetch_all(&state.pool)
-    .await?;
+    let paths =
+        PendingBackupRepositoryCleanups::pending_paths(&state.data).await?;
     for stored_path in paths {
         let path = PathBuf::from(&stored_path);
         if !path.is_absolute() || path == current {
@@ -2329,12 +2397,8 @@ async fn cleanup_pending_repository_paths(state: &State) -> crate::Result<()> {
             );
             continue;
         }
-        sqlx::query(
-            "DELETE FROM pending_backup_repository_cleanups WHERE path = ?",
-        )
-        .bind(&stored_path)
-        .execute(&state.pool)
-        .await?;
+        PendingBackupRepositoryCleanups::set(&state.data, &stored_path, None)
+            .await?;
     }
     Ok(())
 }
@@ -2619,10 +2683,10 @@ pub async fn instance_delete_summary(
 
 pub(crate) async fn delete_instance_backups(
     instance_id: &str,
+    state: &State,
 ) -> crate::Result<()> {
-    let state = State::get().await?;
     let _repository_guard = REPOSITORY_LOCK.lock().await;
-    let Some((repository, pool)) = open_repository(&state, false).await? else {
+    let Some((repository, pool)) = open_repository(state, false).await? else {
         return Ok(());
     };
     delete_snapshots_in_pool(&repository, &pool, None, Some(instance_id))
@@ -2641,10 +2705,10 @@ pub(crate) async fn delete_instance_backups(
 
 pub(crate) async fn begin_instance_deletion(
     instance_id: &str,
+    state: &State,
 ) -> crate::Result<()> {
-    let state = State::get().await?;
     let _repository_guard = REPOSITORY_LOCK.lock().await;
-    let Some((_, pool)) = open_repository(&state, false).await? else {
+    let Some((_, pool)) = open_repository(state, false).await? else {
         return Ok(());
     };
     sqlx::query(
@@ -2662,10 +2726,10 @@ pub(crate) async fn begin_instance_deletion(
 
 pub(crate) async fn cancel_instance_deletion(
     instance_id: &str,
+    state: &State,
 ) -> crate::Result<()> {
-    let state = State::get().await?;
     let _repository_guard = REPOSITORY_LOCK.lock().await;
-    let Some((_, pool)) = open_repository(&state, false).await? else {
+    let Some((_, pool)) = open_repository(state, false).await? else {
         return Ok(());
     };
     sqlx::query("DELETE FROM pending_instance_deletions WHERE instance_id = ?")
@@ -2762,6 +2826,7 @@ pub async fn start_restore_preview(snapshot_id: &str) -> crate::Result<Uuid> {
             };
         cancellable.store(false, Ordering::Release);
         update_persisted_operation(
+            None,
             operation_id,
             state,
             Some(processed_bytes),
@@ -2772,6 +2837,7 @@ pub async fn start_restore_preview(snapshot_id: &str) -> crate::Result<Uuid> {
         )
         .await;
         emit_backup_progress(
+            None,
             operation_id,
             Some(&instance_id),
             InstanceBackupOperationType::RestorePreview,
@@ -2829,6 +2895,9 @@ pub async fn restore_snapshot(
     snapshot_id: &str,
     plan_token: &str,
 ) -> crate::Result<Uuid> {
+    crate::state::store::recovery_mode::ensure_writable(
+        &State::get().await?.pool,
+    )?;
     let (instance_id, total_bytes) =
         snapshot_operation_metadata(snapshot_id).await?;
     let operation_id = Uuid::new_v4();
@@ -2845,6 +2914,7 @@ pub async fn restore_snapshot(
     let plan_token = plan_token.to_string();
     tokio::spawn(async move {
         emit_backup_progress(
+            None,
             operation_id,
             Some(&instance_id),
             InstanceBackupOperationType::Restore,
@@ -2858,6 +2928,7 @@ pub async fn restore_snapshot(
         .await;
         if cancellation.is_cancelled() {
             update_persisted_operation(
+                None,
                 operation_id,
                 BackupOperationState::Cancelled,
                 Some(0),
@@ -2902,6 +2973,7 @@ pub async fn restore_snapshot(
             ),
         };
         update_persisted_operation(
+            None,
             operation_id,
             state,
             Some(processed_bytes),
@@ -2912,6 +2984,7 @@ pub async fn restore_snapshot(
         )
         .await;
         emit_backup_progress(
+            None,
             operation_id,
             Some(&instance_id),
             InstanceBackupOperationType::Restore,
@@ -3059,6 +3132,7 @@ async fn build_restore_plan(
         }
     }
     let current = scan_restore_entries(
+        Some(pool),
         root,
         whole_root,
         &selected_roots,
@@ -3070,6 +3144,7 @@ async fn build_restore_plan(
 }
 
 async fn scan_restore_entries(
+    pool: Option<&SqlitePool>,
     root: &Path,
     whole_root: bool,
     selected_roots: &[(String, bool)],
@@ -3168,6 +3243,7 @@ async fn scan_restore_entries(
         }
         if let Some(progress) = progress {
             emit_backup_progress(
+                pool,
                 progress.operation_id,
                 Some(&progress.instance_id),
                 InstanceBackupOperationType::RestorePreview,
@@ -3508,6 +3584,7 @@ async fn restore_snapshot_inner(
         .into());
     }
     update_persisted_operation(
+        Some(&pool),
         operation_id,
         BackupOperationState::Materializing,
         Some(0),
@@ -3553,6 +3630,7 @@ async fn restore_snapshot_inner(
         return Err(error);
     }
     update_persisted_operation(
+        Some(&pool),
         operation_id,
         BackupOperationState::Applying,
         None,
@@ -3572,8 +3650,8 @@ async fn restore_snapshot_inner(
         pool.close().await;
         if let Err(recovery_error) = recovery {
             return Err(crate::ErrorKind::OtherError(format!(
-				"Backup restore failed: {error}; rollback failed: {recovery_error}"
-			))
+                "Backup restore failed: {error}; rollback failed: {recovery_error}"
+            ))
             .into());
         }
         return Err(error);
@@ -3585,9 +3663,9 @@ async fn restore_snapshot_inner(
         pool.close().await;
         if let Err(recovery_error) = recovery {
             return Err(crate::ErrorKind::OtherError(format!(
-				"Backup restore could not be committed: {error}; rollback failed: {recovery_error}"
-			))
-			.into());
+                "Backup restore could not be committed: {error}; rollback failed: {recovery_error}"
+            ))
+            .into());
         }
         return Err(error);
     }
@@ -3673,7 +3751,7 @@ async fn verify_object(
 async fn create_recorded_symlink(
     target: PathBuf,
     link: PathBuf,
-    #[cfg_attr(not(windows), allow(unused_variables))] is_directory: bool,
+    is_directory: bool,
 ) -> crate::Result<()> {
     tokio::task::spawn_blocking(move || {
         #[cfg(unix)]
@@ -3838,6 +3916,7 @@ pub async fn start_repository_move(
     )
     .await?;
     update_persisted_operation(
+        None,
         operation_id,
         BackupOperationState::Queued,
         Some(0),
@@ -3849,6 +3928,7 @@ pub async fn start_repository_move(
     .await;
     tokio::spawn(async move {
         emit_backup_progress(
+            None,
             operation_id,
             None,
             InstanceBackupOperationType::RepositoryMove,
@@ -3879,6 +3959,7 @@ pub async fn start_repository_move(
             ),
         };
         update_persisted_operation(
+            None,
             operation_id,
             state,
             Some(processed_bytes),
@@ -3889,6 +3970,7 @@ pub async fn start_repository_move(
         )
         .await;
         emit_backup_progress(
+            None,
             operation_id,
             None,
             InstanceBackupOperationType::RepositoryMove,
@@ -3987,25 +4069,23 @@ async fn move_repository_inner(destination: PathBuf) -> crate::Result<()> {
         Some(destination.to_string_lossy().to_string())
     };
     let update_result: crate::Result<()> = async {
-        let mut tx = state.pool.begin().await?;
-        sqlx::query(
-            "UPDATE settings SET backup_repository_path = ? WHERE id = 0",
-        )
-        .bind(stored_path)
-        .execute(&mut *tx)
+        let mut unit = atom(&state.data).await?;
+        SettingsRow::update_in(&mut unit, |settings| {
+            settings.backup_repository_path = stored_path.clone();
+        })
         .await?;
         if source_exists && !same_disk_move {
-            sqlx::query(
-                "INSERT INTO pending_backup_repository_cleanups (path, created_at)
-                 VALUES (?, ?)
-                 ON CONFLICT(path) DO UPDATE SET created_at = excluded.created_at",
+            let path = source.to_string_lossy().to_string();
+            PendingBackupRepositoryCleanups::atom_set(
+                &mut unit,
+                &path,
+                Some(&CleanupRecord {
+                    created_at: Utc::now().timestamp_millis(),
+                }),
             )
-            .bind(source.to_string_lossy().to_string())
-            .bind(Utc::now().timestamp_millis())
-            .execute(&mut *tx)
             .await?;
         }
-        tx.commit().await?;
+        unit.commit().await?;
         Ok(())
     }
     .await;
@@ -4036,11 +4116,11 @@ async fn move_repository_inner(destination: PathBuf) -> crate::Result<()> {
             true
         };
         if cleanup_succeeded {
-            sqlx::query(
-                "DELETE FROM pending_backup_repository_cleanups WHERE path = ?",
+            PendingBackupRepositoryCleanups::set(
+                &state.data,
+                &source.to_string_lossy().to_string(),
+                None,
             )
-            .bind(source.to_string_lossy().to_string())
-            .execute(&state.pool)
             .await?;
         }
     }
@@ -4104,6 +4184,28 @@ async fn validate_repository_at(root: &Path) -> crate::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn maintenance_lock_wait_does_not_hold_registry_shard() {
+        use std::future::Future;
+        let instance = format!("lock-test-{}", Uuid::new_v4());
+        let held = lock_instance_maintenance(&instance).await;
+        {
+            let mut waiting =
+                std::pin::pin!(lock_instance_maintenance(&instance));
+            let mut context =
+                std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(waiting.as_mut().poll(&mut context).is_pending());
+            assert!(
+                INSTANCE_MAINTENANCE_LOCKS
+                    .try_entry(instance.clone())
+                    .is_some()
+            );
+            drop(held);
+            waiting.await;
+        }
+        INSTANCE_MAINTENANCE_LOCKS.remove(&instance);
+    }
 
     #[tokio::test]
     async fn committed_restore_housekeeping_leaves_unfinished_restores_and_instances_untouched()
@@ -4242,6 +4344,7 @@ mod tests {
             .unwrap();
 
         let entries = scan_restore_entries(
+            None,
             temp.path(),
             true,
             &[],
@@ -4387,7 +4490,12 @@ mod tests {
 
     #[test]
     fn rejects_paths_outside_the_instance() {
-        for path in ["", ".", "..", "../saves", "/saves", "C:\\saves"] {
+        let mut paths = vec!["", ".", "..", "../saves", "/saves"];
+        // A drive-relative path only exists on Windows; on Unix `C:/saves` is
+        // an ordinary relative directory name.
+        #[cfg(windows)]
+        paths.push("C:\\saves");
+        for path in paths {
             assert!(normalize_relative_directory(path).is_err(), "{path}");
         }
     }
@@ -4420,11 +4528,11 @@ mod tests {
         assert!(tables.contains(&"backup_operations".to_string()));
         assert!(!tables.contains(&"backup_selections".to_string()));
         let operation_columns: Vec<String> = sqlx::query_scalar(
-			"SELECT name FROM pragma_table_info('backup_operations') ORDER BY cid",
-		)
-		.fetch_all(&pool)
-		.await
-		.unwrap();
+            "SELECT name FROM pragma_table_info('backup_operations') ORDER BY cid",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
         assert!(operation_columns.contains(&"cancellable".to_string()));
         assert!(operation_columns.contains(&"cancel_requested".to_string()));
         let foreign_key_errors: Vec<(String, i64, String, i64)> =
@@ -4455,25 +4563,25 @@ mod tests {
         .unwrap();
         sqlx::query(
             "INSERT INTO backup_operations
-			 (id, operation_type, instance_id, state, created_at, updated_at)
-			 VALUES ('operation', 'create', 'instance', 'hashing', 1, 1)",
+             (id, operation_type, instance_id, state, created_at, updated_at)
+             VALUES ('operation', 'create', 'instance', 'hashing', 1, 1)",
         )
         .execute(&pool)
         .await
         .unwrap();
         sqlx::raw_sql(include_str!(
-			"../../../backup_migrations/20260920210000_operation_cancellation.sql"
-		))
+            "../../../backup_migrations/20260920210000_operation_cancellation.sql"
+        ))
         .execute(&pool)
         .await
         .unwrap();
 
         let row: (String, i64) = sqlx::query_as(
-			"SELECT state, cancel_requested FROM backup_operations WHERE id = 'operation'",
-		)
-		.fetch_one(&pool)
-		.await
-		.unwrap();
+            "SELECT state, cancel_requested FROM backup_operations WHERE id = 'operation'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert_eq!(row, ("hashing".to_string(), 0));
         let foreign_key_errors: Vec<(String, i64, String, i64)> =
             sqlx::query_as("PRAGMA foreign_key_check")
@@ -4709,6 +4817,7 @@ mod tests {
 
         let mut first_objects = HashSet::new();
         let (first_entries, first_added) = scan_snapshot(
+            None,
             &instance,
             &repository,
             &staging,
@@ -4758,6 +4867,7 @@ mod tests {
         tokio::fs::create_dir_all(&second_staging).await.unwrap();
         let mut second_objects = HashSet::new();
         let (second_entries, second_added) = scan_snapshot(
+            None,
             &instance,
             &repository,
             &second_staging,

@@ -950,11 +950,6 @@ export const settingsSearchEntries: SettingsSearchEntry[] = [
         ),
     },
     {
-        id: 'updates-history',
-        categoryId: 'updates',
-        label: message('app.settings.updates.announcements.history', 'Release history'),
-    },
-    {
         id: 'about-product',
         categoryId: 'about',
         targetId: 'settings-target-about-product',

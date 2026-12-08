@@ -1,7 +1,9 @@
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup lang="ts">
 import {
     CheckIcon,
-    ChevronRightIcon,
     CopyIcon,
     ExternalIcon,
     GridIcon,
@@ -25,8 +27,8 @@ import {
     Toggle,
     useVIntl,
 } from '@modrinth/ui'
-import { readTextFile } from '@tauri-apps/plugin-fs'
 import { openUrl } from '@tauri-apps/plugin-opener'
+import { useLocalStorage } from '@vueuse/core'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
@@ -34,12 +36,10 @@ import providerDescriptionsEn from '@/data/lobehub-provider-descriptions/en-US.j
 import providerDescriptionsZh from '@/data/lobehub-provider-descriptions/zh-CN.json'
 import { sponsoredProviderWebsites } from '@/data/sponsoredProviders'
 import {
-    type AIProtocol,
     type AIProviderConfig,
     type AIProviderDefinition,
     type AIState,
     beginAIOAuth,
-    createAICustomProvider,
     disconnectAIOAuth,
     fetchAIModels,
     getAICatalog,
@@ -62,6 +62,7 @@ import AIIcon from './AIIcon.vue'
 const { formatMessage, locale } = useVIntl()
 const { handleError } = injectNotificationManager()
 const router = useRouter()
+const translationHintDismissed = useLocalStorage('axolotl:ai-translation-hint-dismissed', false)
 const emptyState: AIState = {
     settings: { enabled: true },
     catalog_source: '',
@@ -104,6 +105,10 @@ const messages = defineMessages({
         id: 'app.ai-settings.open-language-translation',
         defaultMessage: 'Open Language & translation',
     },
+    dismissTranslationHint: {
+        id: 'app.ai-settings.dismiss-translation-hint',
+        defaultMessage: 'Don’t show again',
+    },
     masterSwitch: { id: 'app.ai-settings.master-switch', defaultMessage: 'Enable AI features' },
     masterSwitchDescription: {
         id: 'app.ai-settings.master-switch-description',
@@ -133,82 +138,6 @@ const messages = defineMessages({
         defaultMessage: '{count, plural, one {# text model} other {# text models}}',
     },
     noProviders: { id: 'app.ai-settings.no-providers', defaultMessage: 'No providers found.' },
-    addCustomProvider: {
-        id: 'app.ai-settings.add-custom-provider',
-        defaultMessage: 'Add custom provider',
-    },
-    importFrom: { id: 'app.ai-settings.import-from', defaultMessage: 'Import from' },
-    importFromCodex: {
-        id: 'app.ai-settings.import-from-codex',
-        defaultMessage: 'Codex CLI (config.toml)',
-    },
-    importFromOpenClaw: {
-        id: 'app.ai-settings.import-from-openclaw',
-        defaultMessage: 'OpenClaw / Claude Code (claude.json)',
-    },
-    importFromGemini: {
-        id: 'app.ai-settings.import-from-gemini',
-        defaultMessage: 'Gemini CLI (settings.json)',
-    },
-    importFromCcSwitch: {
-        id: 'app.ai-settings.import-from-ccswitch',
-        defaultMessage: 'ccswitch / Claude proxy',
-    },
-    importPaste: {
-        id: 'app.ai-settings.import-paste',
-        defaultMessage: 'Paste OpenAI-compatible config',
-    },
-    importSourceHint: {
-        id: 'app.ai-settings.import-source-hint',
-        defaultMessage: 'Pick the tool whose configuration you want to import.',
-    },
-    pastePlaceholder: {
-        id: 'app.ai-settings.paste-placeholder',
-        defaultMessage:
-            'One entry per line: name<TAB>endpoint<TAB>key<TAB>model1,model2 — or a JSON array',
-    },
-    customProviderTitle: {
-        id: 'app.ai-settings.custom-provider-title',
-        defaultMessage: 'Custom provider',
-    },
-    customProviderName: {
-        id: 'app.ai-settings.custom-provider-name',
-        defaultMessage: 'Name',
-    },
-    customProviderProtocol: {
-        id: 'app.ai-settings.custom-provider-protocol',
-        defaultMessage: 'Protocol',
-    },
-    customProviderModels: {
-        id: 'app.ai-settings.custom-provider-models',
-        defaultMessage: 'Models (comma-separated)',
-    },
-    customProviderDescription: {
-        id: 'app.ai-settings.custom-provider-description',
-        defaultMessage:
-            'Add your own OpenAI-compatible or other endpoint. Imported providers are deduplicated by service endpoint.',
-    },
-    saveCustomProvider: {
-        id: 'app.ai-settings.save-custom-provider',
-        defaultMessage: 'Save',
-    },
-    cancel: { id: 'app.ai-settings.cancel', defaultMessage: 'Cancel' },
-    importNotfound: {
-        id: 'app.ai-settings.import-not-found',
-        defaultMessage: 'Config file not found. Make sure the tool is installed and configured.',
-    },
-    importedModels: {
-        id: 'app.ai-settings.imported-models',
-        defaultMessage: '{count, plural, one {# imported model} other {# imported models}}',
-    },
-    customProvider: {
-        id: 'app.ai-settings.custom-provider-badge',
-        defaultMessage: 'Custom',
-    },
-    importedFrom: {
-        id: 'app.ai-settings.imported-from',
-        defaultMessage: 'Imported from {source}',
-    },
     enabled: { id: 'app.ai-settings.enabled', defaultMessage: 'Enabled' },
     disabled: { id: 'app.ai-settings.disabled', defaultMessage: 'Disabled' },
     providerEndpoint: { id: 'app.ai-settings.endpoint', defaultMessage: 'API endpoint' },
@@ -268,18 +197,6 @@ const messages = defineMessages({
     saveKey: { id: 'app.ai-settings.save-key', defaultMessage: 'Save key' },
     clearKey: { id: 'app.ai-settings.clear-key', defaultMessage: 'Clear key' },
     saveProvider: { id: 'app.ai-settings.save-provider', defaultMessage: 'Save provider' },
-    defaultModel: {
-        id: 'app.ai-settings.default-model',
-        defaultMessage: 'Default model',
-    },
-    defaultModelAuto: {
-        id: 'app.ai-settings.default-model-auto',
-        defaultMessage: 'Auto (first enabled)',
-    },
-    defaultModelBadge: {
-        id: 'app.ai-settings.default-model-badge',
-        defaultMessage: 'Default',
-    },
     saved: { id: 'app.ai-settings.saved', defaultMessage: 'Provider settings saved.' },
     models: { id: 'app.ai-settings.models', defaultMessage: 'Text models' },
     modelId: { id: 'app.ai-settings.model-id', defaultMessage: 'Model ID' },
@@ -342,25 +259,8 @@ const messages = defineMessages({
     settingLocation: { id: 'app.ai-settings.field.location', defaultMessage: 'Location' },
 })
 
-const providerItems = computed(() => {
-    const knownIds = new Set(catalog.value.map((definition) => definition.id))
-    const customItems = state.value.providers
-        .filter((config) => config.is_custom || !knownIds.has(config.provider_id))
-        .map((config) => ({
-            definition: {
-                id: config.provider_id,
-                name: config.custom_name ?? config.provider_id,
-                protocol: config.protocol,
-                auth_type: 'apiKey',
-                default_endpoint: config.endpoint,
-                check_model: '',
-                show_model_fetcher: false,
-                required_settings: [] as string[],
-                sponsored: false,
-            } as AIProviderDefinition,
-            config,
-        }))
-    const catalogItems = catalog.value
+const providerItems = computed(() =>
+    catalog.value
         .map((definition) => ({
             definition,
             config: state.value.providers.find(
@@ -370,9 +270,8 @@ const providerItems = computed(() => {
         .filter(
             (item): item is { definition: AIProviderDefinition; config: AIProviderConfig } =>
                 item.config !== undefined,
-        )
-    return [...catalogItems, ...customItems]
-})
+        ),
+)
 
 const filteredProviderItems = computed(() => {
     const query = search.value.trim().toLocaleLowerCase()
@@ -413,25 +312,9 @@ const providerDescriptions = computed<Record<string, string>>(() =>
         : providerDescriptionsEn,
 )
 
-const selectedDefinition = computed<AIProviderDefinition | undefined>(() => {
-    const catalogMatch = catalog.value.find((provider) => provider.id === selectedId.value)
-    if (catalogMatch) return catalogMatch
-    const config = state.value.providers.find(
-        (provider) => provider.provider_id === selectedId.value,
-    )
-    if (!config) return undefined
-    return {
-        id: config.provider_id,
-        name: config.custom_name ?? config.provider_id,
-        protocol: config.protocol,
-        auth_type: 'apiKey',
-        default_endpoint: config.endpoint,
-        check_model: '',
-        show_model_fetcher: false,
-        required_settings: [],
-        sponsored: false,
-    }
-})
+const selectedDefinition = computed<AIProviderDefinition | undefined>(() =>
+    catalog.value.find((provider) => provider.id === selectedId.value),
+)
 const selectedConfig = computed<AIProviderConfig | undefined>(() =>
     state.value.providers.find((provider) => provider.provider_id === selectedId.value),
 )
@@ -442,23 +325,6 @@ const selectedTestModel = ref('')
 const modelOptions = computed(() =>
     enabledModels.value.map((model) => ({ value: model.id, label: model.name || model.id })),
 )
-/**
- * Default model id chosen per provider. Persisted in the provider's free-form
- * `settings` JSON under `ai_default_model` so no schema migration is needed.
- * The agent fallback (no explicit provider/model) prefers this value when the
- * user has enabled it.
- */
-const defaultModel = computed({
-    get: () => (selectedConfig.value?.settings?.['ai_default_model'] ?? '') as string,
-    set: (value) => {
-        const config = selectedConfig.value
-        if (!config) return
-        const settings = { ...config.settings }
-        if (value) settings['ai_default_model'] = value
-        else delete settings['ai_default_model']
-        config.settings = settings
-    },
-})
 const filteredModels = computed(() => {
     const query = modelSearch.value.trim().toLocaleLowerCase()
     if (!query) return selectedConfig.value?.models ?? []
@@ -468,449 +334,6 @@ const filteredModels = computed(() => {
         ),
     )
 })
-
-interface CustomProviderForm {
-    name: string
-    protocol: AIProtocol
-    endpoint: string
-    apiKey: string
-    modelIds: string
-}
-const customProviderForm = ref<CustomProviderForm | null>(null)
-const pasteImportText = ref('')
-
-type ImportSource = 'codex' | 'openclaw' | 'gemini' | 'ccswitch' | 'paste'
-
-/**
- * Which "special" right-panel view is open, if any. Normal provider ids and
- * `'all'` are stored in `selectedId`; these sentinel modes are stored here so
- * the main section chain below can render them.
- */
-const customViewMode = ref<'custom' | 'import' | null>(null)
-
-function startCustomProviderForm() {
-    customViewMode.value = 'custom'
-    selectedId.value = ''
-    customProviderForm.value = {
-        name: '',
-        protocol: 'openai',
-        endpoint: '',
-        apiKey: '',
-        modelIds: '',
-    }
-}
-
-function startImportView() {
-    customViewMode.value = 'import'
-    selectedId.value = ''
-    pasteImportText.value = ''
-    customProviderForm.value = null
-}
-
-/** Import sources offered inside the right-hand panel, in reading order. */
-const importSources = computed(() => [
-    {
-        label: formatMessage(messages.importFromCodex),
-        hint: '~/.codex/config.toml',
-        action: importFromCodexConfig,
-    },
-    {
-        label: formatMessage(messages.importFromOpenClaw),
-        hint: '~/.openclaw/claude.json',
-        action: importFromOpenClaw,
-    },
-    {
-        label: formatMessage(messages.importFromGemini),
-        hint: '~/.gemini/settings.json',
-        action: importFromGemini,
-    },
-    {
-        label: formatMessage(messages.importFromCcSwitch),
-        hint: '~/.config/claude-code-proxy/config.json',
-        action: importFromCcSwitch,
-    },
-])
-
-function cancelCustomProviderForm() {
-    customProviderForm.value = null
-    importPending.value = null
-    importModelsInput.value = ''
-    keyRevealed.value = false
-    pasteImportText.value = ''
-    customViewMode.value = null
-    selectedId.value = 'all'
-}
-
-const protocolOptions = [
-    { value: 'openai', label: 'OpenAI-compatible' },
-    { value: 'anthropic', label: 'Anthropic' },
-    { value: 'google', label: 'Google' },
-    { value: 'ollama', label: 'Ollama' },
-    { value: 'azure', label: 'Azure' },
-    { value: 'azure-ai', label: 'Azure AI' },
-    { value: 'bedrock', label: 'Bedrock' },
-    { value: 'cloudflare', label: 'Cloudflare' },
-    { value: 'huggingface', label: 'Hugging Face' },
-    { value: 'router', label: 'Router' },
-] as const
-
-async function saveCustomProvider() {
-    const form = customProviderForm.value
-    const config = selectedConfig.value
-    if (!form) return
-    const name = form.name.trim()
-    const models = form.modelIds
-        .split(',')
-        .map((value) => value.trim())
-        .filter(Boolean)
-        .map((model_id) => ({ model_id }))
-    if (config && !config.is_custom) {
-        // Update the currently selected catalog provider in place.
-        busy.value = true
-        try {
-            await updateAIProvider({
-                provider_id: config.provider_id,
-                custom_name: name || null,
-                enabled: config.enabled,
-                endpoint: form.endpoint.trim(),
-                settings: config.settings,
-            })
-            if (form.apiKey.trim()) {
-                await setAIProviderKey(config.provider_id, form.apiKey.trim())
-            }
-            for (const model of models) {
-                await updateAIModel({
-                    provider_id: config.provider_id,
-                    model_id: model.model_id,
-                    display_name: model.model_id,
-                    enabled: true,
-                })
-            }
-            await reloadState()
-            customProviderForm.value = null
-            customViewMode.value = null
-        } catch (error) {
-            handleError(error)
-        } finally {
-            busy.value = false
-        }
-        return
-    }
-    busy.value = true
-    try {
-        const created = await createAICustomProvider({
-            name,
-            protocol: form.protocol,
-            endpoint: form.endpoint.trim(),
-            api_key: form.apiKey.trim() || undefined,
-            models,
-        })
-        customProviderForm.value = null
-        customViewMode.value = null
-        await reloadState()
-        selectProvider(created.provider_id)
-    } catch (error) {
-        handleError(error)
-    } finally {
-        busy.value = false
-    }
-}
-
-interface ImportedProvider {
-    name: string
-    protocol: AIProtocol
-    endpoint: string
-    apiKey?: string
-    models: string[]
-}
-
-function normalizeKey(key?: string) {
-    return key?.trim() || ''
-}
-
-function endpointMatches(provider: AIProviderConfig, endpoint: string) {
-    const normalize = (value: string) => value.trim().replace(/\/+$/, '').toLowerCase()
-    return normalize(provider.endpoint) === normalize(endpoint)
-}
-
-interface ImportPending {
-    candidate: ImportedProvider
-    source: ImportSource
-    /** Editable copy of the key so the input stays two-way without mutating candidates. */
-    apiKeyEditable: string
-}
-const importPending = ref<ImportPending | null>(null)
-const importModelsInput = ref('')
-const keyRevealed = ref(false)
-
-function openImportReview(item: { candidate: ImportedProvider; source: ImportSource }) {
-    keyRevealed.value = false
-    importPending.value = {
-        ...item,
-        apiKeyEditable: item.candidate.apiKey ?? '',
-    }
-    importModelsInput.value = item.candidate.models.join(', ')
-    startImportView()
-}
-
-async function confirmImport() {
-    const pending = importPending.value
-    if (!pending) return
-    pending.candidate.apiKey = pending.apiKeyEditable.trim() || undefined
-    pending.candidate.models = importModelsInput.value
-        .split(',')
-        .map((value) => value.trim())
-        .filter(Boolean)
-    await importFromCandidate(pending.candidate, pending.source)
-}
-
-async function importFromCandidate(
-    candidate: ImportedProvider,
-    source: ImportSource,
-): Promise<void> {
-    const key = normalizeKey(candidate.apiKey)
-    const matching = state.value.providers.find(
-        (provider) =>
-            !provider.is_custom &&
-            endpointMatches(provider, candidate.endpoint) &&
-            (!key || provider.has_api_key),
-    )
-    // Fallback: match a previously-imported custom provider with the same endpoint.
-    const customMatch =
-        matching ??
-        state.value.providers.find(
-            (provider) =>
-                provider.is_custom &&
-                endpointMatches(provider, candidate.endpoint) &&
-                provider.custom_name === candidate.name,
-        )
-    busy.value = true
-    try {
-        let targetId: string
-        if (matching || customMatch) {
-            targetId = (matching ?? customMatch)!.provider_id
-            if (key && !(matching ?? customMatch)!.has_api_key) {
-                await setAIProviderKey(targetId, key)
-            }
-        } else {
-            const created = await createAICustomProvider({
-                name: candidate.name,
-                protocol: candidate.protocol,
-                endpoint: candidate.endpoint,
-                api_key: key || undefined,
-            })
-            targetId = created.provider_id
-        }
-        const target = (await getAIState()).providers.find(
-            (provider) => provider.provider_id === targetId,
-        )
-        const existingModelIds = new Set((target?.models ?? []).map((model) => model.id))
-        for (const modelId of candidate.models) {
-            if (existingModelIds.has(modelId)) continue
-            await updateAIModel({
-                provider_id: targetId,
-                model_id: modelId,
-                display_name: modelId,
-                enabled: true,
-            })
-        }
-        void source
-        await reloadState()
-        customViewMode.value = null
-        importPending.value = null
-        pasteImportText.value = ''
-        selectProvider(targetId)
-    } catch (error) {
-        handleError(error)
-    } finally {
-        busy.value = false
-    }
-}
-
-function parseOpenAiCompatiblePaste(raw: string): ImportedProvider[] {
-    // Expect lines of "name<TAB>endpoint<TAB>key<TAB>model1,model2" or a JSON array.
-    const trimmed = raw.trim()
-    if (!trimmed) return []
-    if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
-        try {
-            const parsed: unknown = JSON.parse(trimmed)
-            const entries = Array.isArray(parsed) ? parsed : [parsed]
-            return entries
-                .filter(
-                    (entry): entry is Record<string, unknown> =>
-                        typeof entry === 'object' && entry !== null,
-                )
-                .map((entry) => ({
-                    name: String(entry.name ?? entry.label ?? 'Imported provider'),
-                    protocol: (String(entry.protocol ?? 'openai') as AIProtocol) || 'openai',
-                    endpoint: String(entry.endpoint ?? entry.base_url ?? ''),
-                    apiKey: entry.api_key ? String(entry.api_key) : undefined,
-                    models: Array.isArray(entry.models)
-                        ? entry.models.map(String)
-                        : entry.model
-                          ? [String(entry.model)]
-                          : [],
-                }))
-                .filter((entry) => entry.endpoint || entry.models.length)
-        } catch {
-            return []
-        }
-    }
-    return trimmed
-        .split('\n')
-        .map((line) => line.trim())
-        .filter(Boolean)
-        .map((line) => {
-            const parts = line.split(/\t/).map((value) => value.trim())
-            if (parts.length >= 3) {
-                const [name, endpoint, apiKey, models] = parts
-                return {
-                    name: name || 'Imported provider',
-                    protocol: 'openai' as AIProtocol,
-                    endpoint,
-                    apiKey: apiKey || undefined,
-                    models: (models || '')
-                        .split(',')
-                        .map((value) => value.trim())
-                        .filter(Boolean),
-                }
-            }
-            // Fallback: "endpoint model1,model2"
-            const [endpoint, modelPart] = line.split(' ')
-            const models = (modelPart || '')
-                .split(',')
-                .map((value) => value.trim())
-                .filter(Boolean)
-            return {
-                name: 'Imported provider',
-                protocol: 'openai' as AIProtocol,
-                endpoint: endpoint || '',
-                apiKey: undefined,
-                models,
-            }
-        })
-        .filter((entry) => entry.endpoint || entry.models.length)
-}
-
-async function readAgentToolConfig(relativePath: string): Promise<string | null> {
-    // $HOME is in scope for the fs plugin.
-    try {
-        const text = await readTextFile(`$HOME/${relativePath}`)
-        return text
-    } catch {
-        return null
-    }
-}
-
-async function importFromCodexConfig() {
-    const raw = await readAgentToolConfig('.codex/config.toml')
-    if (raw === null) {
-        handleError(new Error(formatMessage(messages.importNotfound)))
-        return
-    }
-    // Minimal TOML parse for [model_providers.X] base_url / env_key + model.
-    const providerBlocks: { name: string; baseUrl?: string; envKey?: string }[] = []
-    let current: { name: string; baseUrl?: string; envKey?: string } | null = null
-    for (const line of raw.split('\n')) {
-        const header = line.match(/^\[model_providers\.([A-Za-z0-9_-]+)\]/)
-        if (header) {
-            current = { name: header[1] }
-            providerBlocks.push(current)
-            continue
-        }
-        if (!current) continue
-        const baseMatch = line.match(/base_url\s*=\s*"([^"]+)"/)
-        if (baseMatch) current.baseUrl = baseMatch[1]
-        const envMatch = line.match(/env_key\s*=\s*"([^"]+)"/)
-        if (envMatch) current.envKey = envMatch[1]
-    }
-    const candidates: ImportedProvider[] = providerBlocks
-        .filter((block) => block.baseUrl)
-        .map((block) => ({
-            name: block.name,
-            protocol: 'openai',
-            endpoint: block.baseUrl!,
-            apiKey: undefined,
-            models: [],
-        }))
-    if (!candidates.length) {
-        handleError(new Error('Codex config has no providers'))
-        return
-    }
-    openImportReview({ candidate: candidates[0], source: 'codex' })
-}
-
-async function importFromOpenClaw() {
-    const raw = await readAgentToolConfig('.openclaw/claude.json')
-    if (raw === null) {
-        handleError(new Error(formatMessage(messages.importNotfound)))
-        return
-    }
-    try {
-        const parsed = JSON.parse(raw) as Record<string, unknown>
-        const env = (parsed.env ?? {}) as Record<string, string>
-        const baseUrl = env.ANTHROPIC_BASE_URL || ''
-        const apiKey = env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN || ''
-        const candidate: ImportedProvider = {
-            name: 'Claude (OpenClaw)',
-            protocol: 'anthropic',
-            endpoint: baseUrl || 'https://api.anthropic.com',
-            apiKey: apiKey || undefined,
-            models: [],
-        }
-        openImportReview({ candidate, source: 'openclaw' })
-    } catch {
-        handleError(new Error('Invalid OpenClaw config'))
-    }
-}
-
-async function importFromGemini() {
-    const raw = await readAgentToolConfig('.gemini/settings.json')
-    if (raw === null) {
-        handleError(new Error(formatMessage(messages.importNotfound)))
-        return
-    }
-    try {
-        const parsed = JSON.parse(raw) as Record<string, unknown>
-        const candidate: ImportedProvider = {
-            name: 'Gemini CLI',
-            protocol: 'google',
-            endpoint: String(parsed.baseUrl ?? 'https://generativelanguage.googleapis.com'),
-            apiKey: parsed.apiKey ? String(parsed.apiKey) : undefined,
-            models: [],
-        }
-        openImportReview({ candidate, source: 'gemini' })
-    } catch {
-        handleError(new Error('Invalid Gemini config'))
-    }
-}
-
-async function importFromCcSwitch() {
-    const raw = await readAgentToolConfig('.config/claude-code-proxy/config.json')
-    if (raw === null) {
-        handleError(new Error(formatMessage(messages.importNotfound)))
-        return
-    }
-    try {
-        const parsed = JSON.parse(raw) as Record<string, unknown>
-        const candidate: ImportedProvider = {
-            name: 'Claude (ccswitch)',
-            protocol: 'anthropic',
-            endpoint: String(parsed.baseUrl ?? 'https://api.anthropic.com'),
-            apiKey: parsed.apiKey ? String(parsed.apiKey) : undefined,
-            models: [],
-        }
-        openImportReview({ candidate, source: 'ccswitch' })
-    } catch {
-        handleError(new Error('Invalid ccswitch config'))
-    }
-}
-
-async function importPasted() {
-    const candidates = parseOpenAiCompatiblePaste(pasteImportText.value)
-    if (!candidates.length) return
-    openImportReview({ candidate: candidates[0], source: 'paste' })
-}
 
 const bedrockAuthMode = computed({
     get: () => {
@@ -953,8 +376,6 @@ function selectProvider(id: string) {
     status.value = ''
     oauthInfo.value = null
     oauthStatus.value = null
-    customProviderForm.value = null
-    customViewMode.value = null
     selectedTestModel.value =
         state.value.providers
             .find((provider) => provider.provider_id === id)
@@ -987,12 +408,13 @@ async function openSponsoredWebsite() {
     }
 }
 
-async function setMasterEnabled(enabled: boolean) {
+async function setMasterEnabled(enabled: boolean | undefined) {
+    const next = enabled ?? false
     const previous = state.value.settings.enabled
-    state.value.settings.enabled = enabled
+    state.value.settings.enabled = next
     masterBusy.value = true
     try {
-        await updateAISettings(enabled)
+        await updateAISettings(next)
     } catch (error) {
         state.value.settings.enabled = previous
         handleError(error)
@@ -1023,16 +445,17 @@ async function saveProvider() {
     }
 }
 
-async function setProviderEnabled(enabled: boolean) {
+async function setProviderEnabled(enabled: boolean | undefined) {
     if (!selectedConfig.value) return
     await setProviderEnabledById(selectedConfig.value.provider_id, enabled)
 }
 
-async function setProviderEnabledById(providerId: string, enabled: boolean) {
+async function setProviderEnabledById(providerId: string, enabled: boolean | undefined) {
+    const next = enabled ?? false
     const config = state.value.providers.find((provider) => provider.provider_id === providerId)
     if (!config) return
     const previous = config.enabled
-    config.enabled = enabled
+    config.enabled = next
     busy.value = true
     try {
         await updateAIProvider({
@@ -1166,21 +589,22 @@ async function openOAuthAuthorization() {
     }
 }
 
-async function setModelEnabled(modelId: string, enabled: boolean) {
+async function setModelEnabled(modelId: string, enabled: boolean | undefined) {
+    const next = enabled ?? false
     const config = selectedConfig.value
     const model = config?.models.find((item) => item.id === modelId)
     if (!config || !model) return
-    model.enabled = enabled
+    model.enabled = next
     try {
         await updateAIModel({
             provider_id: config.provider_id,
             model_id: model.id,
             display_name: model.name,
-            enabled,
+            enabled: next,
         })
-        if (enabled && !selectedTestModel.value) selectedTestModel.value = model.id
+        if (next && !selectedTestModel.value) selectedTestModel.value = model.id
     } catch (error) {
-        model.enabled = !enabled
+        model.enabled = !next
         handleError(error)
     }
 }
@@ -1444,14 +868,6 @@ onMounted(async () => {
                     {{ formatMessage(messages.noProviders) }}
                 </p>
             </div>
-            <div class="ai-provider-add-actions flex flex-col gap-1.5">
-                <Button type="quiet" :icon="PlusIcon" block @click="startCustomProviderForm()">
-                    {{ formatMessage(messages.addCustomProvider) }}
-                </Button>
-                <Button type="quiet" :icon="PlugIcon" block @click="startImportView()">
-                    {{ formatMessage(messages.importFrom) }}
-                </Button>
-            </div>
             <div class="ai-master-switch">
                 <label
                     for="ai-master-switch"
@@ -1469,8 +885,8 @@ onMounted(async () => {
             </div>
         </aside>
 
-        <section v-if="!customViewMode && selectedId === 'all'" class="ai-provider-overview">
-            <Admonition type="info">
+        <section v-if="selectedId === 'all'" class="ai-provider-overview">
+            <Admonition v-if="!translationHintDismissed" type="info">
                 <div class="flex flex-col gap-2">
                     <strong class="text-[var(--color-text-primary)]">
                         {{ formatMessage(messages.lookingForTranslation) }}
@@ -1478,9 +894,12 @@ onMounted(async () => {
                     <span class="text-sm text-[var(--color-text-tertiary)]">
                         {{ formatMessage(messages.lookingForTranslationDescription) }}
                     </span>
-                    <div>
+                    <div class="flex flex-wrap gap-2">
                         <Button type="outlined" @click="openLanguageTranslationSettings">
                             {{ formatMessage(messages.openLanguageTranslation) }}
+                        </Button>
+                        <Button type="quiet" @click="translationHintDismissed = true">
+                            {{ formatMessage(messages.dismissTranslationHint) }}
                         </Button>
                     </div>
                 </div>
@@ -1674,240 +1093,7 @@ onMounted(async () => {
             </div>
         </section>
 
-        <section v-else-if="customViewMode === 'custom'" class="ai-provider-custom-form">
-            <div
-                class="mb-4 rounded-lg border border-[var(--color-stroke-primary)] bg-[var(--color-bg-secondary)] p-4"
-            >
-                <h4 class="m-0 mb-3 text-sm font-semibold">
-                    {{ formatMessage(messages.customProviderTitle) }}
-                </h4>
-                <div class="grid grid-cols-1 gap-3 lg:grid-cols-2">
-                    <label class="flex flex-col gap-1.5 text-sm font-semibold">
-                        {{ formatMessage(messages.customProviderName) }}
-                        <StyledInput
-                            v-model="customProviderForm!.name"
-                            placeholder="My provider"
-                            wrapper-class="w-full"
-                        />
-                    </label>
-                    <label class="flex flex-col gap-1.5 text-sm font-semibold">
-                        {{ formatMessage(messages.customProviderProtocol) }}
-                        <Combobox
-                            v-model="customProviderForm!.protocol"
-                            :options="protocolOptions"
-                        />
-                    </label>
-                    <label class="flex flex-col gap-1.5 text-sm font-semibold lg:col-span-2">
-                        {{ formatMessage(messages.providerEndpoint) }}
-                        <StyledInput
-                            v-model="customProviderForm!.endpoint"
-                            type="url"
-                            placeholder="https://api.example.com/v1"
-                            wrapper-class="w-full"
-                        />
-                    </label>
-                    <label class="flex flex-col gap-1.5 text-sm font-semibold">
-                        {{ formatMessage(messages.apiKey) }}
-                        <StyledInput
-                            v-model="customProviderForm!.apiKey"
-                            :icon="KeyIcon"
-                            type="password"
-                            autocomplete="off"
-                            wrapper-class="w-full"
-                        />
-                    </label>
-                    <label class="flex flex-col gap-1.5 text-sm font-semibold">
-                        {{ formatMessage(messages.customProviderModels) }}
-                        <StyledInput
-                            v-model="customProviderForm!.modelIds"
-                            placeholder="gpt-4o, gpt-4o-mini"
-                            wrapper-class="w-full"
-                        />
-                    </label>
-                </div>
-                <div class="mt-3 flex gap-2">
-                    <Button type="base" :disabled="busy" @click="saveCustomProvider()">
-                        <CheckIcon />{{ formatMessage(messages.saveCustomProvider) }}
-                    </Button>
-                    <Button type="outlined" @click="cancelCustomProviderForm()">
-                        {{ formatMessage(messages.cancel) }}
-                    </Button>
-                </div>
-            </div>
-        </section>
-
-        <section v-else-if="customViewMode === 'import'" class="ai-paste-import-form">
-            <div
-                class="rounded-lg border border-[var(--color-stroke-primary)] bg-[var(--color-bg-secondary)] p-4"
-            >
-                <template v-if="!importPending">
-                    <h4 class="m-0 mb-1 text-sm font-semibold">
-                        {{ formatMessage(messages.importFrom) }}
-                    </h4>
-                    <p class="m-0 mb-3 text-xs text-[var(--color-text-tertiary)]">
-                        {{ formatMessage(messages.importSourceHint) }}
-                    </p>
-                    <div class="flex flex-col gap-2">
-                        <button
-                            v-for="source in importSources"
-                            :key="source.label"
-                            type="button"
-                            class="flex items-center gap-3 rounded-lg border border-[var(--color-stroke-primary)] bg-[var(--color-bg-tertiary)] px-3 py-2.5 text-left transition hover:border-[var(--color-brand)] hover:bg-[var(--color-bg-secondary)] disabled:opacity-50"
-                            :disabled="busy"
-                            @click="source.action()"
-                        >
-                            <span
-                                class="grid size-8 shrink-0 place-items-center rounded-md bg-[var(--color-bg-secondary)] text-[var(--color-brand)]"
-                            >
-                                <PlugIcon class="size-4" />
-                            </span>
-                            <span class="min-w-0 flex-1">
-                                <span
-                                    class="block truncate text-sm font-semibold text-[var(--color-text-primary)]"
-                                >
-                                    {{ source.label }}
-                                </span>
-                                <span
-                                    class="block truncate text-xs text-[var(--color-text-tertiary)]"
-                                >
-                                    {{ source.hint }}
-                                </span>
-                            </span>
-                            <ChevronRightIcon
-                                class="size-4 shrink-0 text-[var(--color-text-tertiary)]"
-                            />
-                        </button>
-                    </div>
-
-                    <div class="mt-4 border-t border-[var(--color-stroke-primary)] pt-3">
-                        <h5 class="m-0 mb-1 text-sm font-semibold">
-                            {{ formatMessage(messages.importPaste) }}
-                        </h5>
-                        <p class="m-0 mb-2 text-xs text-[var(--color-text-tertiary)]">
-                            {{ formatMessage(messages.pastePlaceholder) }}
-                        </p>
-                        <label class="flex flex-col gap-1.5 text-sm font-semibold">
-                            <textarea
-                                v-model="pasteImportText"
-                                :placeholder="formatMessage(messages.pastePlaceholder)"
-                                rows="5"
-                                class="w-full rounded-lg border border-[var(--color-stroke-primary)] bg-[var(--color-bg-tertiary)] p-2 font-mono text-xs"
-                            />
-                        </label>
-                        <div class="mt-3 flex gap-2">
-                            <Button
-                                type="base"
-                                :disabled="busy || !pasteImportText.trim()"
-                                @click="importPasted()"
-                            >
-                                <CheckIcon />{{ formatMessage(messages.importFrom) }}
-                            </Button>
-                            <Button type="outlined" @click="cancelCustomProviderForm()">
-                                {{ formatMessage(messages.cancel) }}
-                            </Button>
-                        </div>
-                    </div>
-                </template>
-
-                <div v-else class="flex flex-col gap-3">
-                    <div class="flex items-center justify-between gap-2">
-                        <h4 class="m-0 text-sm font-semibold">
-                            {{ formatMessage(messages.importFrom) }}
-                        </h4>
-                        <span
-                            class="rounded-full border border-[var(--color-stroke-primary)] bg-[var(--color-bg-tertiary)] px-2 py-0.5 text-[11px] font-semibold text-[var(--color-text-tertiary)]"
-                        >
-                            {{ importPending.source }}
-                        </span>
-                    </div>
-
-                    <div
-                        class="flex items-center gap-2.5 rounded-lg border border-[var(--color-stroke-primary)] bg-[var(--color-bg-tertiary)] px-3 py-2.5"
-                    >
-                        <AIIcon
-                            kind="provider-avatar"
-                            :value="importPending.candidate.protocol"
-                            :size="32"
-                        />
-                        <div class="min-w-0 flex-1">
-                            <p
-                                class="m-0 truncate text-sm font-semibold text-[var(--color-text-primary)]"
-                            >
-                                {{ importPending.candidate.name || 'Unnamed provider' }}
-                            </p>
-                            <p class="m-0 truncate text-xs text-[var(--color-text-tertiary)]">
-                                {{ importPending.candidate.endpoint }}
-                            </p>
-                        </div>
-                        <span
-                            class="shrink-0 text-xs font-semibold text-[var(--color-text-tertiary)]"
-                        >
-                            {{ importPending.candidate.protocol }}
-                        </span>
-                    </div>
-
-                    <div class="grid grid-cols-1 gap-3 lg:grid-cols-2">
-                        <label class="flex flex-col gap-1.5 text-sm font-semibold">
-                            {{ formatMessage(messages.customProviderName) }}
-                            <StyledInput
-                                v-model="importPending!.candidate.name"
-                                placeholder="My provider"
-                                wrapper-class="w-full"
-                            />
-                        </label>
-                        <label class="flex flex-col gap-1.5 text-sm font-semibold lg:col-span-2">
-                            {{ formatMessage(messages.providerEndpoint) }}
-                            <StyledInput
-                                v-model="importPending!.candidate.endpoint"
-                                type="url"
-                                placeholder="https://api.example.com/v1"
-                                wrapper-class="w-full"
-                            />
-                        </label>
-                        <label class="flex flex-col gap-1.5 text-sm font-semibold lg:col-span-2">
-                            <span class="flex items-center justify-between">
-                                {{ formatMessage(messages.apiKey) }}
-                                <button
-                                    type="button"
-                                    class="text-xs font-normal text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)]"
-                                    @click="keyRevealed = !keyRevealed"
-                                >
-                                    {{ keyRevealed ? 'Hide' : 'Show' }}
-                                </button>
-                            </span>
-                            <StyledInput
-                                v-model="importPending!.apiKeyEditable"
-                                :icon="KeyIcon"
-                                :type="keyRevealed ? 'text' : 'password'"
-                                autocomplete="off"
-                                wrapper-class="w-full"
-                            />
-                        </label>
-                        <label class="flex flex-col gap-1.5 text-sm font-semibold">
-                            {{ formatMessage(messages.customProviderModels) }}
-                            <StyledInput
-                                v-model="importModelsInput"
-                                placeholder="gpt-4o, claude-sonnet-4"
-                                wrapper-class="w-full"
-                            />
-                        </label>
-                    </div>
-                    <div class="mt-1 flex flex-wrap gap-2">
-                        <Button type="base" :disabled="busy" @click="confirmImport()">
-                            <CheckIcon />{{ formatMessage(messages.saveCustomProvider) }}
-                        </Button>
-                        <Button type="outlined" @click="cancelCustomProviderForm()">
-                            {{ formatMessage(messages.cancel) }}
-                        </Button>
-                    </div>
-                </div>
-            </div>
-        </section>
-
-        <section
-            v-else-if="!customViewMode && selectedDefinition && selectedConfig"
-            class="ai-provider-detail"
-        >
+        <section v-else-if="selectedDefinition && selectedConfig" class="ai-provider-detail">
             <header class="ai-provider-detail-header">
                 <div class="flex min-w-0 items-center gap-3">
                     <AIIcon kind="provider-avatar" :value="selectedDefinition.id" :size="40" />
@@ -1945,67 +1131,6 @@ onMounted(async () => {
             </header>
 
             <div class="ai-provider-detail-scroll">
-                <div
-                    v-if="customProviderForm"
-                    class="ai-provider-custom-form mb-4 rounded-lg border border-[var(--color-stroke-primary)] bg-[var(--color-bg-secondary)] p-4"
-                >
-                    <h4 class="m-0 mb-3 text-sm font-semibold">
-                        {{ formatMessage(messages.customProviderTitle) }}
-                    </h4>
-                    <div class="grid grid-cols-1 gap-3 lg:grid-cols-2">
-                        <label class="flex flex-col gap-1.5 text-sm font-semibold">
-                            {{ formatMessage(messages.customProviderName) }}
-                            <StyledInput
-                                v-model="customProviderForm.name"
-                                placeholder="My provider"
-                                wrapper-class="w-full"
-                            />
-                        </label>
-                        <label class="flex flex-col gap-1.5 text-sm font-semibold">
-                            {{ formatMessage(messages.customProviderProtocol) }}
-                            <Combobox
-                                v-model="customProviderForm.protocol"
-                                :options="protocolOptions"
-                            />
-                        </label>
-                        <label class="flex flex-col gap-1.5 text-sm font-semibold lg:col-span-2">
-                            {{ formatMessage(messages.providerEndpoint) }}
-                            <StyledInput
-                                v-model="customProviderForm.endpoint"
-                                type="url"
-                                placeholder="https://api.example.com/v1"
-                                wrapper-class="w-full"
-                            />
-                        </label>
-                        <label class="flex flex-col gap-1.5 text-sm font-semibold">
-                            {{ formatMessage(messages.apiKey) }}
-                            <StyledInput
-                                v-model="customProviderForm.apiKey"
-                                :icon="KeyIcon"
-                                type="password"
-                                autocomplete="off"
-                                wrapper-class="w-full"
-                            />
-                        </label>
-                        <label class="flex flex-col gap-1.5 text-sm font-semibold">
-                            {{ formatMessage(messages.customProviderModels) }}
-                            <StyledInput
-                                v-model="customProviderForm.modelIds"
-                                placeholder="gpt-4o, gpt-4o-mini"
-                                wrapper-class="w-full"
-                            />
-                        </label>
-                    </div>
-                    <div class="mt-3 flex gap-2">
-                        <Button type="base" :disabled="busy" @click="saveCustomProvider()">
-                            <CheckIcon />{{ formatMessage(messages.saveCustomProvider) }}
-                        </Button>
-                        <Button type="outlined" @click="cancelCustomProviderForm()">
-                            {{ formatMessage(messages.cancel) }}
-                        </Button>
-                    </div>
-                </div>
-
                 <div
                     v-if="
                         !['bedrock', 'vertexai'].includes(selectedDefinition.id) ||
@@ -2371,12 +1496,6 @@ onMounted(async () => {
                                     class="m-0 truncate text-sm font-semibold text-[var(--color-text-primary)]"
                                 >
                                     {{ model.name || model.id }}
-                                    <span
-                                        v-if="model.id === defaultModel"
-                                        class="ml-2 inline-block rounded border border-[var(--color-stroke-primary)] bg-[var(--color-bg-tertiary)] px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[var(--color-text-tertiary)]"
-                                    >
-                                        {{ formatMessage(messages.defaultModelBadge) }}
-                                    </span>
                                 </p>
                                 <p
                                     class="m-0 mt-0.5 truncate text-xs text-[var(--color-text-tertiary)]"
@@ -2435,18 +1554,6 @@ onMounted(async () => {
                     >
                         {{ formatMessage(messages.testModel) }}
                         <Combobox v-model="selectedTestModel" :options="modelOptions" />
-                    </label>
-                    <label
-                        class="flex min-w-48 flex-1 flex-col gap-1.5 text-sm font-semibold text-[var(--color-text-primary)]"
-                    >
-                        {{ formatMessage(messages.defaultModel) }}
-                        <Combobox
-                            v-model="defaultModel"
-                            :options="[
-                                { value: '', label: formatMessage(messages.defaultModelAuto) },
-                                ...modelOptions,
-                            ]"
-                        />
                     </label>
                     <Button type="base" :disabled="busy" @click="saveProvider">
                         <CheckIcon />{{ formatMessage(messages.saveProvider) }}
@@ -2545,9 +1652,9 @@ onMounted(async () => {
 
 .ai-provider-item.selected {
     /* The same pair the settings sidebar uses for its active category, so the
-	   two selection surfaces agree. Deliberately a brand token rather than a
-	   surface: a selected item should stay emphasised over the background
-	   image instead of fading with the panel behind it. */
+                two selection surfaces agree. Deliberately a brand token rather than a
+                surface: a selected item should stay emphasised over the background
+                image instead of fading with the panel behind it. */
     background: var(--color-button-bg-selected);
     color: var(--color-button-text-selected);
 }
@@ -2562,46 +1669,6 @@ onMounted(async () => {
     padding: var(--gap-md) var(--gap-lg);
     border-top: 1px solid
         var(--settings-divider, color-mix(in srgb, var(--surface-4) 55%, transparent));
-}
-
-.ai-provider-add-actions {
-    flex: none;
-    padding: var(--gap-sm) var(--gap-md) 0;
-    border-top: 1px solid
-        var(--settings-divider, color-mix(in srgb, var(--surface-4) 55%, transparent));
-}
-
-.ai-provider-custom-form,
-.ai-paste-import-form {
-    display: flex;
-    height: 100%;
-    min-width: 0;
-    flex-direction: column;
-    overflow-y: auto;
-    padding: var(--gap-xl);
-    box-sizing: border-box;
-    scrollbar-gutter: stable;
-    animation: ai-panel-in 180ms ease both;
-}
-
-.ai-provider-overview,
-.ai-provider-detail {
-    animation: ai-panel-in 180ms ease both;
-}
-
-@keyframes ai-panel-in {
-    from {
-        opacity: 0;
-        transform: translateY(0.25rem);
-    }
-    to {
-        opacity: 1;
-        transform: translateY(0);
-    }
-}
-
-.ai-provider-custom-form textarea {
-    resize: vertical;
 }
 
 .ai-provider-overview {
@@ -2657,8 +1724,8 @@ onMounted(async () => {
     border: 1px solid var(--surface-4);
     border-radius: var(--radius-md);
     /* One rung above the settings content panel this sits on, matching
-	   `SettingsSection`; at `surface-2` the card would match the panel exactly
-	   and disappear. */
+                `SettingsSection`; at `surface-2` the card would match the panel exactly
+                and disappear. */
     background: var(--surface-3);
     transition:
         border-color 150ms ease,

@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 use super::sources::{self, ArchiveSource, Snapshot};
 use super::{Observation, Origin, is_plain_label, mod_translation_key};
 use crate::state::State;
@@ -5,24 +9,20 @@ use crate::util::io;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-#[allow(dead_code)]
 type ArchiveKeys = BTreeMap<String, Arc<str>>;
 
-#[allow(dead_code)]
 struct SnapshotIndex {
     snapshot: Snapshot,
     keys: BTreeMap<String, (usize, Arc<str>)>,
 }
 
 #[derive(Default)]
-#[allow(dead_code)]
 pub(super) struct OriginResolver {
     archives: HashMap<String, Arc<ArchiveKeys>>,
     snapshots: HashMap<String, SnapshotIndex>,
 }
 
 impl OriginResolver {
-    #[allow(dead_code)]
     pub(super) async fn index_snapshot(
         &mut self,
         state: &State,
@@ -46,7 +46,7 @@ impl OriginResolver {
                     }
                     Err(error) => {
                         tracing::warn!(hash = source.hash, %error,
-							"Game setting locales: origin archive unavailable");
+                            "Game setting locales: origin archive unavailable");
                         continue;
                     }
                 }
@@ -101,7 +101,6 @@ impl OriginResolver {
 }
 
 /// A complete key index also caches misses until the archive hash changes.
-#[allow(dead_code)]
 async fn load_archive_keys(
     state: &State,
     source: &ArchiveSource,
@@ -143,7 +142,7 @@ async fn load_archive_keys(
     .map_err(|error| super::input_error(error.to_string()))?;
     if let Err(error) = sources::write_json(&path, &keys).await {
         tracing::warn!(hash = source.hash, %error,
-			"Game setting locales: could not cache origin keys");
+            "Game setting locales: could not cache origin keys");
     }
     Ok(keys)
 }

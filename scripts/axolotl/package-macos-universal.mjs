@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import fs from 'node:fs'
 import path from 'node:path'
 import { parseArgs } from 'node:util'
@@ -23,7 +26,7 @@ const targets = ['aarch64-apple-darwin', 'x86_64-apple-darwin']
 const manifests = targets.map((target) => {
     const directory = path.join(input, target)
     const manifest = JSON.parse(fs.readFileSync(path.join(directory, 'axolotl-build.json'), 'utf8'))
-    const binary = requireFile(path.join(directory, 'WispLauncher'))
+    const binary = requireFile(path.join(directory, 'Axolotl Launcher'))
     run('lipo', [binary, '-verify_arch', target.startsWith('aarch64') ? 'arm64' : 'x86_64'])
     if (
         manifest.schema !== 1 ||
@@ -50,10 +53,10 @@ if (manifests.some((manifest) => manifest.resources !== resourceId)) {
 }
 const directory = path.join(root, 'target/universal-apple-darwin/release')
 fs.mkdirSync(directory, { recursive: true })
-const binary = path.join(directory, 'WispLauncher')
+const binary = path.join(directory, 'Axolotl Launcher')
 run('lipo', [
     '-create',
-    ...targets.map((target) => path.join(input, target, 'WispLauncher')),
+    ...targets.map((target) => path.join(input, target, 'Axolotl Launcher')),
     '-output',
     binary,
 ])

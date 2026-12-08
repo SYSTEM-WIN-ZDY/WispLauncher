@@ -156,6 +156,7 @@ function resolveLoader(value: unknown): InstanceLoader {
         'fabric',
         'quilt',
         'neoforge',
+        'neobric',
         'optifine',
         'lite_loader',
         'cleanroom',

@@ -116,6 +116,9 @@ pub fn assess_declared_compatibility(
             a.eq_ignore_ascii_case(b)
                 || a.eq_ignore_ascii_case("fabric")
                     && b.eq_ignore_ascii_case("quilt")
+                || b.eq_ignore_ascii_case("neobric")
+                    && (a.eq_ignore_ascii_case("fabric")
+                        || a.eq_ignore_ascii_case("neoforge"))
         })
     };
     let mut reasons = vec![];

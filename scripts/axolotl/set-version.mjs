@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 
@@ -33,4 +36,4 @@ for (const cargoPath of ['apps/app/Cargo.toml', 'packages/app-lib/Cargo.toml']) 
 // Refresh path-package versions while preserving locked third-party dependencies.
 execFileSync('cargo', ['update', '--workspace'], { stdio: 'inherit' })
 
-console.log(`Configured WispLauncher ${version}`)
+console.log(`Configured Axolotl Launcher ${version}`)

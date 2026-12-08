@@ -1,14 +1,14 @@
+<!-- SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors -->
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup lang="ts">
 import { PlusIcon } from '@modrinth/assets'
 import { Button, defineMessages, injectNotificationManager, NavTabs, useVIntl } from '@modrinth/ui'
-import { onUnmounted, shallowRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
-import allayImage from '@/assets/allay.png'
-import { useNetworkStatus } from '@/composables/useNetworkStatus'
-import { DIRECT_LINKS_CHANGED_EVENT } from '@/helpers/direct-link-sync'
-import { instance_groups_listener, instance_listener } from '@/helpers/events.js'
-import { list } from '@/helpers/instance'
+import { NewInstanceImage } from '@/assets/icons'
+import { useInstanceList } from '@/composables/instances/use-instance-list'
 import { useBreadcrumbs } from '@/store/breadcrumbs.js'
 
 const { handleError } = injectNotificationManager()
@@ -34,33 +34,15 @@ const messages = defineMessages({
 
 breadcrumbs.setRootContext({ name: formatMessage(messages.library), link: route.path })
 
-const instances = shallowRef(await list().catch(handleError))
-
-const refreshInstances = async () => {
-    instances.value = await list().catch(handleError)
-}
-
-window.addEventListener(DIRECT_LINKS_CHANGED_EVENT, refreshInstances)
-
-const { offline } = useNetworkStatus()
-
-const unlistenInstance = await instance_listener(async () => {
-    await refreshInstances()
-})
-const unlistenInstanceGroups = await instance_groups_listener(async () => {
-    await refreshInstances()
-})
-onUnmounted(() => {
-    unlistenInstance()
-    unlistenInstanceGroups()
-    window.removeEventListener(DIRECT_LINKS_CHANGED_EVENT, refreshInstances)
-})
+const { data: instances, load } = useInstanceList(handleError)
+if (!instances.value) await load().catch(() => {})
 </script>
 
 <template>
-    <div data-onboarding-id="library-content" class="p-6 flex flex-col gap-3">
+    <div class="p-6 flex flex-col gap-3">
         <h1 class="m-0 text-2xl hidden">{{ formatMessage(messages.library) }}</h1>
         <NavTabs
+            route-sync
             :links="[
                 { label: formatMessage(messages.allInstances), href: `/library` },
                 { label: formatMessage(messages.modpacks), href: `/library/modpacks` },
@@ -73,17 +55,15 @@ onUnmounted(() => {
         <template v-if="instances && instances.length > 0">
             <RouterView v-if="route.path.startsWith('/library')" :instances="instances" />
         </template>
-        <div v-else class="no-instance flex flex-col items-center justify-center h-full gap-3">
+        <div
+            v-else-if="instances"
+            class="no-instance flex flex-col items-center justify-center h-full gap-3"
+        >
             <div class="icon">
-                <img :src="allayImage" alt="" />
+                <NewInstanceImage />
             </div>
             <h3>{{ formatMessage(messages.noInstances) }}</h3>
-            <Button
-                type="colored"
-                color="brand"
-                data-onboarding-id="create-instance"
-                :disabled="offline"
-                @click="router.push('/create')"
+            <Button type="colored" color="brand" @click="router.push('/create')"
                 ><PlusIcon />
                 {{ formatMessage(messages.createInstance) }}
             </Button>
@@ -99,10 +79,9 @@ onUnmounted(() => {
     }
 
     .icon {
-        img {
+        svg {
             width: 10rem;
             height: 10rem;
-            object-fit: contain;
         }
     }
 }

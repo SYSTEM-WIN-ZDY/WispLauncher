@@ -1,15 +1,26 @@
+# SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+# SPDX-FileCopyrightText: 2026 Axolotl Team
+# SPDX-License-Identifier: GPL-3.0-only
+
 [package]
 name = "theseus_gui"
 # The actual version is set by the theseus-build workflow on tagging
-version = "0.0.1-beta1"
+version = "1.11.4"
 edition.workspace = true
 description = "Axolotl Launcher is a cross-platform Minecraft launcher"
 homepage = "https://www.ghs.red"
 license = "GPL-3.0-only"
 
+[package.metadata.cargo-machete]
+# Used in build.rs to compile cubiomes and generate Tauri code and permissions.
+ignored = ["cc", "tauri-build"]
+
 [dependencies]
 async_zip = { workspace = true, features = ["deflate", "tokio-fs"] }
+base64 = { workspace = true }
 bytes = { workspace = true }
+cap-fs-ext = { workspace = true }
+cap-std = { workspace = true }
 chrono = { workspace = true }
 daedalus = { workspace = true }
 dashmap = { workspace = true }
@@ -22,7 +33,12 @@ hyper = { workspace = true, features = ["server"] }
 hyper-util = { workspace = true }
 image = { workspace = true }
 keyring = { workspace = true }
+launcher-mcp = { workspace = true }
+launcher-observability = { workspace = true }
+launcher-observability-mcp = { workspace = true }
+launcher-tools = { workspace = true }
 libc = { workspace = true }
+minisign-verify = { workspace = true }
 native-dialog = { workspace = true }
 notify = { workspace = true }
 paste = { workspace = true }
@@ -52,6 +68,7 @@ trash = { workspace = true }
 url = { workspace = true }
 urlencoding = { workspace = true }
 uuid = { workspace = true, features = ["serde", "v4"] }
+webp-animation = { workspace = true }
 zip = { workspace = true }
 
 [dependencies.tauri]
@@ -63,6 +80,10 @@ features = [
   "tray-icon",
   "unstable"
 ]
+
+[dev-dependencies]
+png = { workspace = true }
+syn = { version = "2", features = ["full"] }
 
 [build-dependencies]
 cc = { workspace = true }
@@ -107,10 +128,13 @@ workspace = true
 features = [
   "Foundation",
   "UI_ViewManagement",
+  "Win32_Foundation",
   "Win32_Graphics_Dwm",
   "Win32_Storage_EnhancedStorage",
+  "Win32_Storage_FileSystem",
   "Win32_System_Com",
   "Win32_System_Com_StructuredStorage",
+  "Win32_System_Threading",
   "Win32_System_Variant",
   "Win32_UI_Shell",
   "Win32_UI_Shell_PropertiesSystem",

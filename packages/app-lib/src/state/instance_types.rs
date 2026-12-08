@@ -83,6 +83,7 @@ pub enum ModLoader {
     Quilt,
     #[serde(rename = "neoforge", alias = "neo_forge", alias = "neo")]
     NeoForge,
+    Neobric,
     #[serde(rename = "optifine", alias = "opti_fine")]
     OptiFine,
     Cleanroom,
@@ -99,6 +100,7 @@ impl ModLoader {
             Self::Fabric => "fabric",
             Self::Quilt => "quilt",
             Self::NeoForge => "neoforge",
+            Self::Neobric => "neobric",
             Self::OptiFine => "optifine",
             Self::Cleanroom => "cleanroom",
             Self::LiteLoader => "lite_loader",
@@ -114,6 +116,7 @@ impl ModLoader {
             Self::Fabric => "fabric",
             Self::Quilt => "quilt",
             Self::NeoForge => "neo",
+            Self::Neobric => "neobric",
             // OptiFine has no Daedalus metadata; versions resolve through
             // launcher::optifine instead of the meta server.
             Self::OptiFine => "optifine",
@@ -131,6 +134,7 @@ impl ModLoader {
             "fabric" => Ok(Self::Fabric),
             "quilt" => Ok(Self::Quilt),
             "neoforge" | "neo_forge" | "neo" => Ok(Self::NeoForge),
+            "neobric" => Ok(Self::Neobric),
             "optifine" | "opti_fine" => Ok(Self::OptiFine),
             "cleanroom" => Ok(Self::Cleanroom),
             "lite_loader" | "liteloader" => Ok(Self::LiteLoader),

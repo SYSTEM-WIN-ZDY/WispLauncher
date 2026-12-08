@@ -34,6 +34,7 @@ interface LoaderSection {
 const MAIN_LOADERS: LoaderSection[] = [
     { key: 'fabric', apiName: 'fabric' },
     { key: 'neoforge', apiName: 'neo' },
+    { key: 'neobric', apiName: 'neobric' },
     { key: 'forge', apiName: 'forge' },
     { key: 'quilt', apiName: 'quilt' },
     { key: 'optifine', apiName: 'optifine' },
@@ -50,6 +51,7 @@ const OTHER_LOADERS: LoaderSection[] = [
 const LOADER_ICON_KEYS: Record<string, string> = {
     fabric: 'fabric',
     neoforge: 'neoforge',
+    neobric: 'neoforge',
     forge: 'forge',
     quilt: 'quilt',
     optifine: 'optifine',
@@ -63,6 +65,7 @@ const LOADER_ICON_KEYS: Record<string, string> = {
 const LOADER_ICON_TINTS: Record<string, string> = {
     fabric: 'text-[#00a5eb]',
     neoforge: 'text-[#9f67e0]',
+    neobric: 'text-[#e8a33d]',
     forge: 'text-[#e8a33d]',
     optifine: 'text-[#4a90d9]',
     cleanroom: 'text-[#5eaf45]',

@@ -1,6 +1,6 @@
-# Wisp 发布流水线（Codeberg Woodpecker CI）
+# Wisp 发布流水线（GitHub Woodpecker CI）
 
-这套流水线在 Codeberg 上用 [Woodpecker CI](https://docs.codeberg.org/ci/) 编译 WispLauncher 安装程序并发布到 Codeberg Releases。
+这套流水线在 GitHub 上用 [Woodpecker CI](https://docs.codeberg.org/ci/) 编译 WispLauncher 安装程序并发布到 GitHub Releases。
 
 ## 触发方式
 
@@ -17,7 +17,7 @@ git push origin v0.0.1-beta1
 
 | 文件 | 平台 | 状态 | 需要的 agent |
 |------|------|------|--------------|
-| `release.yaml` | Linux x64 | **默认启用** | Codeberg 官方 `linux/amd64` |
+| `release.yaml` | Linux x64 | **默认启用** | GitHub 官方 `linux/amd64` |
 | `release-linux-arm64.yaml` | Linux arm64 | 默认禁用 | 自托管 `linux/arm64` |
 | `release-windows.yaml` | Windows x64（NSIS 安装程序） | 默认禁用 | linux/amd64（交叉编译） |
 | `release-macos.yaml` | macOS universal（.app/.dmg） | 默认禁用 | 自托管 `darwin/arm64` + `darwin/amd64` |
@@ -68,7 +68,7 @@ tauri signer generate --ci --password '<密码>' -w <输出路径>/tauri
 ### 签名在什么阶段发生
 
 - 打包 Windows NSIS 时，Tauri 读取 `TAURI_SIGNING_PRIVATE_KEY`（**私钥内容字符串，不是文件路径**）为 `*-setup.nsis.zip` 签出 `.zip.sig`；Linux `.AppImage.tar.gz`、macOS `.app.tar.gz` 同理。
-- `codeberg-release.mjs` 从 Release 资产里找 `.sig`，写进 `latest.json` 的 `platforms.<target>.signature`。
+- `github-release.mjs` 从 Release 资产里找 `.sig`，写进 `latest.json` 的 `platforms.<target>.signature`。
 - 交叉编译时若只设了 `TAURI_SIGNING_PRIVATE_KEY_PATH` 而没设 `TAURI_SIGNING_PRIVATE_KEY`，Tauri 会报 "A public key has been found, but no private key"。
 
 ## 启用其他平台
@@ -81,7 +81,7 @@ tauri signer generate --ci --password '<密码>' -w <输出路径>/tauri
 | Windows x64 | `ENABLE_WINDOWS` |
 | macOS | `ENABLE_MACOS` |
 
-Linux x64 和 Windows x64（交叉编译）用 Codeberg 官方 linux/amd64 runner 即可。Linux arm64 和 macOS 需要带匹配 `platform` 标签的自托管 agent（如 `platform=linux/arm64`、`platform=darwin/arm64`）。各平台工具链：
+Linux x64 和 Windows x64（交叉编译）用 GitHub 官方 linux/amd64 runner 即可。Linux arm64 和 macOS 需要带匹配 `platform` 标签的自托管 agent（如 `platform=linux/arm64`、`platform=darwin/arm64`）。各平台工具链：
 
 - **Linux x64**：`libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils rpm` + Rust 1.95 + Node/pnpm + JDK 17
 - **Windows x64（Linux 交叉编译）**：`gcc-mingw-w64-x86-64` + `nsis` + Rust target `x86_64-pc-windows-gnu` + Node/pnpm + JDK 17
@@ -90,9 +90,9 @@ Linux x64 和 Windows x64（交叉编译）用 Codeberg 官方 linux/amd64 runne
 
 ## 发布流程
 
-每个平台构建后调用 `scripts/axolotl/codeberg-release.mjs publish`：
+每个平台构建后调用 `scripts/axolotl/github-release.mjs publish`：
 
-1. 复用/创建同 tag 的 Codeberg Release（幂等，可多平台增量上传）
+1. 复用/创建同 tag 的 GitHub Release（幂等，可多平台增量上传）
 2. 上传该平台的产物到 Release；跳过已存在的资产
 3. 从 Release 当前全量资产重新生成 Tauri updater `latest.json`（v1 兼容格式）
    - 只为带 `.sig` 的更新归档生成 platform 项，缺失的平台自动省略
@@ -102,16 +102,16 @@ Linux x64 和 Windows x64（交叉编译）用 Codeberg 官方 linux/amd64 runne
 updater 端点（`apps/app/tauri-release.conf.json:16`）指向：
 
 ```
-https://codeberg.org/SYSTEM-WIN-ZDY/Wisp/raw/branch/main/latest.json
+https://raw.githubusercontent.com/SYSTEM-WIN-ZDY/WispLauncher/main/latest.json
 ```
 
-`latest.json` 里的资产 URL 指向 Codeberg Release 下载链接，与签名公钥（`tauri-release.conf.json:15`）配套。
+`latest.json` 里的资产 URL 指向 GitHub Release 下载链接，与签名公钥（`tauri-release.conf.json:15`）配套。
 
 ## 本地验证
 
 ```sh
 # 验证发布脚本的 manifest 生成（不发请求）
-node scripts/axolotl/codeberg-release.mjs publish v0.0.1-beta1 <assets-dir> --dry-run
+node scripts/axolotl/github-release.mjs publish v0.0.1-beta1 <assets-dir> --dry-run
 
 # 校验流水线 YAML
 node --input-type=module -e 'import fs from "node:fs"; import YAML from "yaml"; for (const f of fs.readdirSync(".woodpecker").filter(x=>x.endsWith(".yaml"))) YAML.parse(fs.readFileSync(".woodpecker/"+f,"utf8")); console.log("ok")'

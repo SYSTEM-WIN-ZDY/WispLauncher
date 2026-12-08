@@ -18,6 +18,8 @@ pub const CURRENT_FORGE_FORMAT_VERSION: usize = 3;
 pub const CURRENT_QUILT_FORMAT_VERSION: usize = 2;
 /// The latest version of the format the neoforge model structs deserialize to
 pub const CURRENT_NEOFORGE_FORMAT_VERSION: usize = 1;
+/// The latest version of the Neobric loader manifest format.
+pub const CURRENT_NEBRIC_FORMAT_VERSION: usize = 1;
 /// Current OptiFine manifest cache format.
 pub const CURRENT_OPTIFINE_FORMAT_VERSION: usize = 1;
 /// Current Cleanroom manifest cache format.
@@ -108,6 +110,7 @@ fn current_loader_manifest_format_version(loader: &str) -> usize {
         "forge" => CURRENT_FORGE_FORMAT_VERSION,
         "quilt" => CURRENT_QUILT_FORMAT_VERSION,
         "neo" => CURRENT_NEOFORGE_FORMAT_VERSION,
+        "neobric" => CURRENT_NEBRIC_FORMAT_VERSION,
         "optifine" => CURRENT_OPTIFINE_FORMAT_VERSION,
         "cleanroom" => CURRENT_CLEANROOM_FORMAT_VERSION,
         "lite_loader" => CURRENT_LITELOADER_FORMAT_VERSION,

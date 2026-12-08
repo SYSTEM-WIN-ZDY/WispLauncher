@@ -60,7 +60,7 @@ const messages = defineMessages({
     },
     qqChannelDescription: {
         id: 'axolotl-site.community.qq-channel-description',
-        defaultMessage: 'Official announcements, release updates, and channel events.',
+        defaultMessage: 'Community updates, release news, and channel events.',
     },
     qqChannelJoin: {
         id: 'axolotl-site.community.qq-channel-join',

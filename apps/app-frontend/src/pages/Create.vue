@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup lang="ts">
 import { FolderOpenIcon, LeftArrowIcon, SparklesIcon } from '@modrinth/assets'
 import { BigOptionButton, Button, defineMessages, useVIntl } from '@modrinth/ui'
@@ -57,7 +60,11 @@ const messages = defineMessages({
 const navigateBack = () => router.push('/library')
 
 function handleStartFresh() {
-    void router.push('/create/version')
+    showModal?.({
+        skipSetupType: true,
+        initialMode: 'custom',
+        onBack: () => router.push('/create'),
+    })
 }
 
 function handleImportExisting() {
@@ -81,9 +88,8 @@ function handleImportExisting() {
                 </p>
             </div>
 
-            <div data-onboarding-id="creation-methods" class="flex flex-col gap-4 sm:flex-row">
+            <div class="flex flex-col gap-4 sm:flex-row">
                 <BigOptionButton
-                    data-onboarding-id="creation-method-custom"
                     :icon="SparklesIcon"
                     :title="formatMessage(messages.newTitle)"
                     :description="formatMessage(messages.newDescription)"
@@ -92,7 +98,6 @@ function handleImportExisting() {
                 />
 
                 <BigOptionButton
-                    data-onboarding-id="creation-method-import"
                     :icon="FolderOpenIcon"
                     :title="formatMessage(messages.importTitle)"
                     :description="formatMessage(messages.importDescription)"

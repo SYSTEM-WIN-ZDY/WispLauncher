@@ -1,10 +1,4 @@
 {
-  "app.resources.operation.dependency-analysis-failed": {
-    "message": "依賴分析失敗，可能會導致實例運作不正常"
-  },
-  "app.account.signed-in-as": {
-    "message": "登入身分："
-  },
   "app.action-bar.downloading-java": {
     "message": "正在下載 Java {version}"
   },
@@ -122,8 +116,8 @@
   "app.action-bar.install.summary.file-download-failed": {
     "message": "無法下載 {file}"
   },
-  "app.action-bar.install.summary.instance-not-found": {
-    "message": "找不到實例"
+  "app.action-bar.install.summary.instance-setup-failed": {
+    "message": "無法準備實例"
   },
   "app.action-bar.install.summary.invalid-file-path": {
     "message": "檔案路徑無效"
@@ -462,13 +456,22 @@
     "message": "隱藏至系統匣"
   },
   "app.appearance-settings.close-behavior.title": {
-    "message": "選擇關閉 WispLauncher 的方式"
+    "message": "選擇關閉 Axolotl Launcher 的方式"
   },
   "app.appearance-settings.color-theme.description": {
-    "message": "請選擇你偏好的 WispLauncher 色彩主題。"
+    "message": "請選擇你偏好的 Axolotl Launcher 色彩主題。"
   },
   "app.appearance-settings.color-theme.title": {
     "message": "色彩主題"
+  },
+  "app.appearance-settings.custom-background.adjust": {
+    "message": "調整背景裁切"
+  },
+  "app.appearance-settings.custom-background.animated-unsupported": {
+    "message": "此圖片格式不支援用作啟動器背景。"
+  },
+  "app.appearance-settings.custom-background.backend-unavailable": {
+    "message": "AVIF 與 MP4 背景需要 FFmpeg 支援，目前尚未提供。"
   },
   "app.appearance-settings.custom-background.blur": {
     "message": "背景模糊"
@@ -478,6 +481,24 @@
   },
   "app.appearance-settings.custom-background.choose": {
     "message": "選擇圖片"
+  },
+  "app.appearance-settings.custom-background.conversion-failed": {
+    "message": "動畫背景轉換失敗。"
+  },
+  "app.appearance-settings.custom-background.converting": {
+    "message": "正在轉換動畫背景…"
+  },
+  "app.appearance-settings.custom-background.converting-hint": {
+    "message": "較長的動畫可能需要幾秒鐘，請稍候。"
+  },
+  "app.appearance-settings.custom-background.crop-aspect-window": {
+    "message": "目前視窗"
+  },
+  "app.appearance-settings.custom-background.crop-confirm": {
+    "message": "用作背景"
+  },
+  "app.appearance-settings.custom-background.crop-title": {
+    "message": "裁剪啟動器背景"
   },
   "app.appearance-settings.custom-background.description": {
     "message": "選擇自訂圖片，並調整它與啟動器介面的融合效果。"
@@ -491,6 +512,24 @@
   "app.appearance-settings.custom-background.opacity-description": {
     "message": "調整背景圖片透過介面顯示的強度。"
   },
+  "app.appearance-settings.custom-background.picker-all-files": {
+    "message": "所有檔案"
+  },
+  "app.appearance-settings.custom-background.picker-media": {
+    "message": "圖片或影片"
+  },
+  "app.appearance-settings.custom-background.preview-close": {
+    "message": "關閉預覽"
+  },
+  "app.appearance-settings.custom-background.preview-expand": {
+    "message": "展開預覽"
+  },
+  "app.appearance-settings.custom-background.preview-pin": {
+    "message": "固定展開"
+  },
+  "app.appearance-settings.custom-background.preview-unpin": {
+    "message": "取消固定"
+  },
   "app.appearance-settings.custom-background.remove": {
     "message": "移除"
   },
@@ -499,6 +538,9 @@
   },
   "app.appearance-settings.custom-background.title": {
     "message": "啟動器背景"
+  },
+  "app.appearance-settings.custom-background.too-large": {
+    "message": "圖片過大，無法用作啟動器背景。"
   },
   "app.appearance-settings.default-landing-page.description": {
     "message": "變更啟動器開啟時的頁面。"
@@ -526,6 +568,9 @@
   },
   "app.appearance-settings.home-layout.minimal": {
     "message": "極簡"
+  },
+  "app.appearance-settings.home-layout.minimal-hint": {
+    "message": "極簡模式顯示哪些內容，可在首頁右下角的「自訂極簡模式」裡調整。"
   },
   "app.appearance-settings.home-layout.standard": {
     "message": "資訊"
@@ -557,6 +602,15 @@
   "app.appearance-settings.page-transitions.title": {
     "message": "頁面切換過渡動畫"
   },
+  "app.appearance-settings.sections.advanced-interface": {
+    "message": "進階介面"
+  },
+  "app.appearance-settings.sections.content-behavior": {
+    "message": "內容行為"
+  },
+  "app.appearance-settings.sections.home-navigation": {
+    "message": "首頁與導覽"
+  },
   "app.appearance-settings.select-option": {
     "message": "選擇選項"
   },
@@ -577,6 +631,15 @@
   },
   "app.appearance-settings.skip-non-essential-warnings.title": {
     "message": "跳過非必要的警告"
+  },
+  "app.appearance-settings.theme-suite.description": {
+    "message": "匯入主題套件以自訂顏色、字型、背景和啟動器頁面，也可以自行調整顏色。"
+  },
+  "app.appearance-settings.theme-suite.manage": {
+    "message": "管理主題套件"
+  },
+  "app.appearance-settings.theme-suite.title": {
+    "message": "主題套件"
   },
   "app.appearance-settings.toggle-sidebar.description": {
     "message": "啟用切換側邊欄的功能。"
@@ -616,9 +679,6 @@
   },
   "app.auth-servers.unreachable.header": {
     "message": "無法連線到驗證伺服器"
-  },
-  "app.auth.sign-in-browser": {
-    "message": "請在剛才開啟的瀏覽器視窗中登入以繼續操作。"
   },
   "app.browse.add": {
     "message": "新增"
@@ -761,9 +821,6 @@
   "app.browse.server-instance-content-warning": {
     "message": "加入內容可能會導致加入伺服器時發生相容性問題。當你更新伺服器實例內容時，任何新增的內容也會遺失。"
   },
-  "app.browse.server.installing": {
-    "message": "安裝中"
-  },
   "app.browse.source.all": {
     "message": "所有來源"
   },
@@ -786,7 +843,7 @@
     "message": "記住我的選擇"
   },
   "app.close-launcher.title": {
-    "message": "選擇關閉 WispLauncher 的方式"
+    "message": "選擇關閉 Axolotl Launcher 的方式"
   },
   "app.close-launcher.tray": {
     "message": "隱藏至系統匣"
@@ -979,12 +1036,6 @@
   },
   "app.content-selection.target-changed": {
     "message": "所選內容屬於另一個例項。請切換回該例項或先清空選擇。"
-  },
-  "app.content.add-from-file": {
-    "message": "從檔案新增"
-  },
-  "app.content.install-content": {
-    "message": "安裝內容"
   },
   "app.crash-analysis.ai.settings.enabled": {
     "message": "啟用 AI 解釋"
@@ -1424,6 +1475,15 @@
   "app.downloads.skip-missing-files": {
     "message": "略過"
   },
+  "app.downloads.slow-downloads.description": {
+    "message": "可以前往 <settings-link>下載設定</settings-link> 開啟強制多執行緒下載功能，可能會幫助提升你的下載速度。"
+  },
+  "app.downloads.slow-downloads.dismiss": {
+    "message": "不再提示"
+  },
+  "app.downloads.slow-downloads.title": {
+    "message": "下載緩慢？"
+  },
   "app.downloads.source.alternate": {
     "message": "備用來源"
   },
@@ -1665,7 +1725,7 @@
     "message": "除錯資訊"
   },
   "app.error.directory-description": {
-    "message": "WispLauncher 無法遷移至所選目錄。請聯絡支援團隊以取得協助，或取消目錄變更。"
+    "message": "Axolotl Launcher 無法遷移至所選目錄。請聯絡支援團隊以取得協助，或取消目錄變更。"
   },
   "app.error.directory-title": {
     "message": "無法變更應用程式目錄"
@@ -1683,7 +1743,7 @@
     "message": "與 Microsoft、Xbox 或 Minecraft 服務的連線被拒絕。這些服務可能被 hosts 檔案封鎖，請參考支援文章進行修復。"
   },
   "app.error.loader-description": {
-    "message": "WispLauncher 無法找到此實例所需的載入器版本。"
+    "message": "Axolotl Launcher 無法找到此實例所需的載入器版本。"
   },
   "app.error.loader-fix": {
     "message": "請使用下方按鈕修復此實例。"
@@ -1701,7 +1761,7 @@
     "message": "登入 Minecraft"
   },
   "app.error.network-description": {
-    "message": "WispLauncher 連線 Microsoft 服務時遇到問題，這通常是網路連線不佳造成的。請重試；如果問題持續存在，請參考支援文章。"
+    "message": "Axolotl Launcher 連線 Microsoft 服務時遇到問題，這通常是網路連線不佳造成的。請重試；如果問題持續存在，請參考支援文章。"
   },
   "app.error.network-issues": {
     "message": "網路問題"
@@ -1722,7 +1782,7 @@
     "message": "正在使用 PC Game Pass、從基岩版轉移，或剛剛購買遊戲？"
   },
   "app.error.permissions-description": {
-    "message": "WispLauncher 無法寫入所選目錄。請調整目錄權限後重試，或取消目錄變更。"
+    "message": "Axolotl Launcher 無法寫入所選目錄。請調整目錄權限後重試，或取消目錄變更。"
   },
   "app.error.permissions-title": {
     "message": "變更目錄權限"
@@ -1740,7 +1800,7 @@
     "message": "空間不足"
   },
   "app.error.state-description": {
-    "message": "WispLauncher 未能正確載入，可能有檔案損毀或缺少必要檔案。"
+    "message": "Axolotl Launcher 未能正確載入，可能有檔案損毀或缺少必要檔案。"
   },
   "app.error.state-fix-internet": {
     "message": "檢查網路連線，然後重新啟動應用程式。"
@@ -1752,7 +1812,7 @@
     "message": "重新下載並安裝應用程式。"
   },
   "app.error.state-title": {
-    "message": "WispLauncher 初始化失敗"
+    "message": "Axolotl Launcher 初始化失敗"
   },
   "app.error.support-article": {
     "message": "支援文章"
@@ -1790,6 +1850,42 @@
   "app.home.breadcrumb": {
     "message": "首頁"
   },
+  "app.home.calendar.day-instances": {
+    "message": "{name} 等 {total} 個"
+  },
+  "app.home.calendar.insight-days": {
+    "message": "{count, plural, other {# 天}}"
+  },
+  "app.home.calendar.insight-longest": {
+    "message": "最長一天"
+  },
+  "app.home.calendar.insight-streak": {
+    "message": "最長連續"
+  },
+  "app.home.calendar.insight-top": {
+    "message": "最常玩"
+  },
+  "app.home.calendar.legend": {
+    "message": "每天的遊玩時長，從少到多"
+  },
+  "app.home.calendar.legend-less": {
+    "message": "少"
+  },
+  "app.home.calendar.legend-more": {
+    "message": "多"
+  },
+  "app.home.calendar.month-empty": {
+    "message": "本月還沒有遊玩記錄"
+  },
+  "app.home.calendar.month-empty-hint": {
+    "message": "每次遊玩都會按天記在日曆上。"
+  },
+  "app.home.calendar.month-hours-short": {
+    "message": "本月 {hours} 小時"
+  },
+  "app.home.calendar.month-total": {
+    "message": "本月 {duration}"
+  },
   "app.home.calendar.next": {
     "message": "下個月"
   },
@@ -1805,23 +1901,44 @@
   "app.home.calendar.previous": {
     "message": "上個月"
   },
+  "app.home.calendar.stat-days": {
+    "message": "{count, plural, other {天有遊玩}}"
+  },
+  "app.home.calendar.stat-hours": {
+    "message": "{count, plural, other {小時}}"
+  },
   "app.home.calendar.stop": {
     "message": "停止"
   },
   "app.home.calendar.this-month": {
     "message": "回到本月"
   },
+  "app.home.calendar.this-week": {
+    "message": "本週"
+  },
   "app.home.calendar.title": {
     "message": "日曆"
   },
+  "app.home.challenge.difficulty": {
+    "message": "難度：{level}"
+  },
   "app.home.challenge.easy": {
     "message": "簡單"
+  },
+  "app.home.challenge.empty-hint": {
+    "message": "這一局就給自己定個小目標吧。"
+  },
+  "app.home.challenge.empty-title": {
+    "message": "今天沒有挑戰"
   },
   "app.home.challenge.hard": {
     "message": "困難"
   },
   "app.home.challenge.medium": {
     "message": "中等"
+  },
+  "app.home.challenge.number": {
+    "message": "第 {number} 號"
   },
   "app.home.challenge.shuffle": {
     "message": "換一個"
@@ -1934,14 +2051,32 @@
   "app.home.greeting.with-player": {
     "message": "{name}，{greeting}"
   },
+  "app.home.insights.daily-average": {
+    "message": "日均 {duration}"
+  },
   "app.home.insights.empty": {
     "message": "開始遊玩後，這裡會顯示你的統計。"
+  },
+  "app.home.insights.empty-title": {
+    "message": "還沒有遊玩記錄"
+  },
+  "app.home.insights.error-title": {
+    "message": "遊玩記錄載入失敗"
+  },
+  "app.home.insights.ghost-legend": {
+    "message": "虛線柱為上週"
+  },
+  "app.home.insights.last-week": {
+    "message": "上週 {duration}"
   },
   "app.home.insights.streak": {
     "message": "已連續遊玩 {days} 天"
   },
   "app.home.insights.this-week": {
     "message": "本週遊玩 {duration}"
+  },
+  "app.home.insights.this-week-label": {
+    "message": "本週"
   },
   "app.home.insights.this-week-less": {
     "message": "本週遊玩 {duration}（比上週少 {percent}%）"
@@ -1955,6 +2090,18 @@
   "app.home.insights.title": {
     "message": "遊玩洞察"
   },
+  "app.home.insights.unit-hours": {
+    "message": "{count, plural, other {小時}}"
+  },
+  "app.home.insights.unit-minutes": {
+    "message": "{count, plural, other {分鐘}}"
+  },
+  "app.home.insights.vs-last-week": {
+    "message": "較上週"
+  },
+  "app.home.insights.week-empty": {
+    "message": "本週還沒玩"
+  },
   "app.home.insights.week-top": {
     "message": "本週常玩：{name}"
   },
@@ -1964,20 +2111,68 @@
   "app.home.instances.empty": {
     "message": "還沒有實例"
   },
-  "app.home.instances.pin": {
-    "message": "固定到首頁"
-  },
   "app.home.instances.pinned": {
     "message": "固定的實例"
   },
   "app.home.instances.pinned-empty": {
     "message": "在實例卡片菜單或實例庫中選擇「固定到首頁」，實例就會顯示在這裡。"
   },
-  "app.home.instances.unpin": {
-    "message": "取消固定"
+  "app.home.instances.pinned-empty-title": {
+    "message": "還沒有固定的實例"
   },
   "app.home.instances.view-all": {
     "message": "查看全部實例"
+  },
+  "app.home.launch.all-instances": {
+    "message": "全部實例"
+  },
+  "app.home.launch.browse-modpacks": {
+    "message": "瀏覽模組包"
+  },
+  "app.home.launch.choose-hint": {
+    "message": "選一個首頁要啟動的實例，之後隨時可以換。"
+  },
+  "app.home.launch.continue": {
+    "message": "繼續遊玩"
+  },
+  "app.home.launch.create-or-import": {
+    "message": "建立或匯入實例"
+  },
+  "app.home.launch.fresh-hint": {
+    "message": "從零建立、從其他啟動器匯入，或者從一個模組包開始。"
+  },
+  "app.home.launch.home-instance": {
+    "message": "主頁實例"
+  },
+  "app.home.launch.last-world": {
+    "message": "上次進入：{name}"
+  },
+  "app.home.launch.not-installed": {
+    "message": "未安裝"
+  },
+  "app.home.launch.quick-pick": {
+    "message": "快速選擇"
+  },
+  "app.home.launch.recent": {
+    "message": "最近遊玩"
+  },
+  "app.home.launch.recent-short": {
+    "message": "最近"
+  },
+  "app.home.launch.running": {
+    "message": "執行中"
+  },
+  "app.home.launch.status-error": {
+    "message": "無法取得執行狀態"
+  },
+  "app.home.launch.switch": {
+    "message": "切換實例"
+  },
+  "app.home.launch.switch-to": {
+    "message": "切換到 {name}"
+  },
+  "app.home.launch.total-played": {
+    "message": "累計 {duration}"
   },
   "app.home.layout.switch-to-information": {
     "message": "切換到資訊首頁"
@@ -1988,11 +2183,41 @@
   "app.home.layout.toggle": {
     "message": "極簡首頁"
   },
+  "app.home.minimal.arrangement": {
+    "message": "排列"
+  },
+  "app.home.minimal.arrangement.bar": {
+    "message": "橫條"
+  },
+  "app.home.minimal.arrangement.row": {
+    "message": "左右"
+  },
+  "app.home.minimal.arrangement.stacked": {
+    "message": "上下置中"
+  },
   "app.home.minimal.change-instance": {
     "message": "更換首頁實例"
   },
   "app.home.minimal.choose-instance": {
     "message": "選擇實例"
+  },
+  "app.home.minimal.customize": {
+    "message": "自訂極簡模式"
+  },
+  "app.home.minimal.customize.close": {
+    "message": "關閉"
+  },
+  "app.home.minimal.density": {
+    "message": "間距"
+  },
+  "app.home.minimal.density.comfortable": {
+    "message": "寬鬆"
+  },
+  "app.home.minimal.density.compact": {
+    "message": "緊湊"
+  },
+  "app.home.minimal.layout": {
+    "message": "版面"
   },
   "app.home.minimal.picker.no-instances": {
     "message": "沒有可用例項"
@@ -2009,14 +2234,77 @@
   "app.home.minimal.picker.title": {
     "message": "選擇首頁實例"
   },
+  "app.home.minimal.position": {
+    "message": "垂直位置"
+  },
+  "app.home.minimal.position.center": {
+    "message": "置中"
+  },
+  "app.home.minimal.position.upper": {
+    "message": "偏上"
+  },
+  "app.home.minimal.preset": {
+    "message": "樣式"
+  },
+  "app.home.minimal.preset.classic": {
+    "message": "經典"
+  },
+  "app.home.minimal.preset.custom": {
+    "message": "自訂"
+  },
+  "app.home.minimal.preset.pure": {
+    "message": "純淨"
+  },
+  "app.home.minimal.preset.standard": {
+    "message": "標準"
+  },
+  "app.home.minimal.show": {
+    "message": "顯示"
+  },
+  "app.home.minimal.show.date": {
+    "message": "日期"
+  },
+  "app.home.minimal.show.greeting": {
+    "message": "問候語"
+  },
+  "app.home.minimal.show.meta": {
+    "message": "資訊標籤"
+  },
+  "app.home.minimal.show.status": {
+    "message": "狀態列"
+  },
+  "app.home.minimal.show.switch": {
+    "message": "「切換實例」按鈕"
+  },
+  "app.home.minimal.surface": {
+    "message": "底板"
+  },
+  "app.home.minimal.surface.card": {
+    "message": "卡片"
+  },
+  "app.home.minimal.surface.plain": {
+    "message": "無"
+  },
+  "app.home.news.empty-title": {
+    "message": "暫時沒有新聞"
+  },
+  "app.home.news.error-title": {
+    "message": "新聞載入失敗"
+  },
   "app.home.news.open-article": {
     "message": "在 minecraft.net 上閱讀"
+  },
+  "app.home.news.open-site": {
+    "message": "打開 minecraft.net"
   },
   "app.home.news.title": {
     "message": "Minecraft 新聞"
   },
   "app.home.playtime.hours-minutes": {
     "message": "{hours} 小時 {minutes} 分鐘"
+  },
+  "app.home.playtime.hours-short": {
+    "message": "{hours} 小時"
   },
   "app.home.playtime.minutes": {
     "message": "{minutes} 分鐘"
@@ -2030,14 +2318,26 @@
   "app.home.playtime.sessions": {
     "message": "成功啟動 {count} 次"
   },
-  "app.home.recent.empty": {
-    "message": "還沒有最近活動。"
+  "app.home.recent.empty-hint": {
+    "message": "玩過的世界、伺服器和實例會出現在這裡。"
+  },
+  "app.home.recent.empty-title": {
+    "message": "還沒有最近的項目"
   },
   "app.home.recent.title": {
     "message": "從最近的項目開始"
   },
+  "app.home.row.shortcut-created": {
+    "message": "已建立捷徑"
+  },
+  "app.home.servers.add": {
+    "message": "新增伺服器"
+  },
   "app.home.servers.empty": {
     "message": "將伺服器標記為收藏後，就會固定在這裡。"
+  },
+  "app.home.servers.empty-title": {
+    "message": "還沒有固定的伺服器"
   },
   "app.home.servers.join": {
     "message": "加入伺服器"
@@ -2054,12 +2354,6 @@
   "app.home.servers.players-online": {
     "message": "{online}/{max} 人在線"
   },
-  "app.home.servers.stop": {
-    "message": "停止"
-  },
-  "app.home.servers.unpin": {
-    "message": "取消固定"
-  },
   "app.home.shortcut.kind.instance": {
     "message": "例項"
   },
@@ -2068,6 +2362,9 @@
   },
   "app.home.shortcut.kind.world": {
     "message": "世界"
+  },
+  "app.home.shortcut.missing-hint": {
+    "message": "它可能已被刪除或移動。換一個目標，或移除這個小元件。"
   },
   "app.home.shortcut.server.offline": {
     "message": "伺服器離線"
@@ -2078,8 +2375,20 @@
   "app.home.widgets.add": {
     "message": "新增小元件"
   },
+  "app.home.widgets.add-another": {
+    "message": "再新增一個"
+  },
   "app.home.widgets.add-title": {
     "message": "新增小元件"
+  },
+  "app.home.widgets.add-to-home": {
+    "message": "新增到主頁"
+  },
+  "app.home.widgets.added-count": {
+    "message": "{count, plural, =1 {已新增} other {已新增 ×#}}"
+  },
+  "app.home.widgets.added-toast": {
+    "message": "已將「{name}」新增到主頁"
   },
   "app.home.widgets.back": {
     "message": "返回"
@@ -2090,11 +2399,32 @@
   "app.home.widgets.calendar-description": {
     "message": "快速檢視本月日期與遊玩記錄。"
   },
+  "app.home.widgets.categories": {
+    "message": "小元件分類"
+  },
+  "app.home.widgets.category.activity": {
+    "message": "遊玩資料"
+  },
+  "app.home.widgets.category.all": {
+    "message": "全部"
+  },
+  "app.home.widgets.category.collections": {
+    "message": "收藏內容"
+  },
+  "app.home.widgets.category.shortcuts": {
+    "message": "捷徑"
+  },
+  "app.home.widgets.category.start": {
+    "message": "啟動"
+  },
   "app.home.widgets.choose-instance": {
     "message": "選擇例項"
   },
   "app.home.widgets.choose-server": {
     "message": "選擇伺服器"
+  },
+  "app.home.widgets.choose-target": {
+    "message": "選擇它要開啟的內容"
   },
   "app.home.widgets.choose-world": {
     "message": "選擇世界"
@@ -2104,6 +2434,9 @@
   },
   "app.home.widgets.done": {
     "message": "完成編輯"
+  },
+  "app.home.widgets.done-adding": {
+    "message": "完成"
   },
   "app.home.widgets.drag": {
     "message": "拖動小元件"
@@ -2117,20 +2450,17 @@
   "app.home.widgets.greeting-description": {
     "message": "隨一天中的時間變化的個性化歡迎語。"
   },
-  "app.home.widgets.group.collections": {
-    "message": "收藏內容集合"
-  },
-  "app.home.widgets.group.overview": {
-    "message": "概覽"
-  },
-  "app.home.widgets.group.shortcuts": {
-    "message": "單項快捷入口"
-  },
   "app.home.widgets.instance": {
     "message": "單個例項入口"
   },
   "app.home.widgets.instance-description": {
     "message": "選擇一個例項，建立獨立的快速啟動入口。"
+  },
+  "app.home.widgets.launch": {
+    "message": "啟動"
+  },
+  "app.home.widgets.launch-description": {
+    "message": "一鍵啟動主頁實例，或切換到其他實例。"
   },
   "app.home.widgets.layout.switch-to-free": {
     "message": "切換到自由小元件佈局"
@@ -2144,6 +2474,12 @@
   "app.home.widgets.loading": {
     "message": "正在載入……"
   },
+  "app.home.widgets.more": {
+    "message": "還有 {count} 個"
+  },
+  "app.home.widgets.more-label": {
+    "message": "檢視放不下的 {count} 項"
+  },
   "app.home.widgets.move-earlier": {
     "message": "向前移動"
   },
@@ -2152,6 +2488,9 @@
   },
   "app.home.widgets.no-results": {
     "message": "沒有匹配項"
+  },
+  "app.home.widgets.no-widgets": {
+    "message": "沒有符合的小元件"
   },
   "app.home.widgets.options": {
     "message": "小元件選項"
@@ -2173,6 +2512,9 @@
   },
   "app.home.widgets.pinned-worlds-description": {
     "message": "自動彙總所有收藏的單人世界。"
+  },
+  "app.home.widgets.quick-add": {
+    "message": "新增「{name}」"
   },
   "app.home.widgets.recent": {
     "message": "最近遊玩"
@@ -2198,6 +2540,9 @@
   "app.home.widgets.search": {
     "message": "搜尋"
   },
+  "app.home.widgets.search-widgets": {
+    "message": "搜尋小元件"
+  },
   "app.home.widgets.server": {
     "message": "單個伺服器入口"
   },
@@ -2207,8 +2552,14 @@
   "app.home.widgets.size": {
     "message": "尺寸 {size}"
   },
+  "app.home.widgets.size-label": {
+    "message": "尺寸"
+  },
   "app.home.widgets.unavailable": {
     "message": "內容已不可用"
+  },
+  "app.home.widgets.undo": {
+    "message": "復原"
   },
   "app.home.widgets.world": {
     "message": "單個世界入口"
@@ -2216,11 +2567,26 @@
   "app.home.widgets.world-description": {
     "message": "選擇一個世界，建立獨立的快速遊玩入口。"
   },
+  "app.home.worlds.browse": {
+    "message": "開啟世界列表"
+  },
   "app.home.worlds.empty": {
     "message": "將世界標記為收藏後，就會固定在這裡。"
   },
+  "app.home.worlds.empty-title": {
+    "message": "還沒有固定的世界"
+  },
   "app.home.worlds.pinned": {
     "message": "固定的世界"
+  },
+  "app.install.missing-java.body": {
+    "message": "因未找到可用的 Java {version}，本次安裝無法繼續。你可以前往 Java 設定安裝或配置 Java {version}，完成後再重新安裝。"
+  },
+  "app.install.missing-java.open-settings": {
+    "message": "前往 Java 設定"
+  },
+  "app.install.missing-java.title": {
+    "message": "安裝此實例需要 Java {version}"
   },
   "app.install.phase.downloading_content": {
     "message": "正在下載內容"
@@ -2329,6 +2695,123 @@
   },
   "app.instance.create-shortcut": {
     "message": "建立捷徑"
+  },
+  "app.instance.dependencies.all-sources": {
+    "message": "所有來源"
+  },
+  "app.instance.dependencies.all-statuses": {
+    "message": "所有狀態"
+  },
+  "app.instance.dependencies.all-types": {
+    "message": "所有類型"
+  },
+  "app.instance.dependencies.cycle": {
+    "message": "循環依賴"
+  },
+  "app.instance.dependencies.cycle-reference": {
+    "message": "循環依賴在此繼續"
+  },
+  "app.instance.dependencies.direct-dependencies": {
+    "message": "直接依賴"
+  },
+  "app.instance.dependencies.direct-dependents": {
+    "message": "直接依賴方"
+  },
+  "app.instance.dependencies.disabled": {
+    "message": "已停用"
+  },
+  "app.instance.dependencies.file": {
+    "message": "檔案 {file}"
+  },
+  "app.instance.dependencies.graph-direction": {
+    "message": "箭頭從依賴方指向它使用的內容。"
+  },
+  "app.instance.dependencies.graph-hint": {
+    "message": "拖曳畫布以瀏覽關係；拖曳卡片可調整配置。"
+  },
+  "app.instance.dependencies.graph-view": {
+    "message": "關係圖"
+  },
+  "app.instance.dependencies.header": {
+    "message": "依賴關係"
+  },
+  "app.instance.dependencies.isolated-summary": {
+    "message": "{count, number} 個孤立項目未顯示在關係圖中。"
+  },
+  "app.instance.dependencies.local-discovered": {
+    "message": "本機發現"
+  },
+  "app.instance.dependencies.missing": {
+    "message": "遺失"
+  },
+  "app.instance.dependencies.no-content": {
+    "message": "沒有可分析的內容。"
+  },
+  "app.instance.dependencies.no-dependencies": {
+    "message": "找不到依賴關係。"
+  },
+  "app.instance.dependencies.no-graph-relations": {
+    "message": "目前篩選條件下沒有可顯示的關係。"
+  },
+  "app.instance.dependencies.no-matches": {
+    "message": "沒有依賴項符合這些篩選條件。"
+  },
+  "app.instance.dependencies.only-related": {
+    "message": "只顯示相關內容"
+  },
+  "app.instance.dependencies.orphaned": {
+    "message": "孤立依賴"
+  },
+  "app.instance.dependencies.pack-managed": {
+    "message": "由模組包管理"
+  },
+  "app.instance.dependencies.reference": {
+    "message": "在其他位置被引用"
+  },
+  "app.instance.dependencies.required-by": {
+    "message": "依賴方"
+  },
+  "app.instance.dependencies.requires": {
+    "message": "依賴項"
+  },
+  "app.instance.dependencies.reset-zoom": {
+    "message": "重設關係圖檢視"
+  },
+  "app.instance.dependencies.search": {
+    "message": "搜尋依賴項……"
+  },
+  "app.instance.dependencies.show-isolated": {
+    "message": "顯示孤立內容"
+  },
+  "app.instance.dependencies.source": {
+    "message": "來源"
+  },
+  "app.instance.dependencies.stats": {
+    "message": "{nodes, number} 個項目，{edges, number} 個關係"
+  },
+  "app.instance.dependencies.status": {
+    "message": "狀態"
+  },
+  "app.instance.dependencies.tree-view": {
+    "message": "依賴樹"
+  },
+  "app.instance.dependencies.unresolved": {
+    "message": "未解析"
+  },
+  "app.instance.dependencies.unresolved-label": {
+    "message": "依賴詳細資料無法使用。"
+  },
+  "app.instance.dependencies.user-added": {
+    "message": "使用者新增"
+  },
+  "app.instance.dependencies.version": {
+    "message": "版本 {version}"
+  },
+  "app.instance.dependencies.zoom-in": {
+    "message": "放大"
+  },
+  "app.instance.dependencies.zoom-out": {
+    "message": "縮小"
   },
   "app.instance.disable-selected": {
     "message": "停用所選項"
@@ -2777,6 +3260,9 @@
   "app.instance.never-played": {
     "message": "從未遊玩"
   },
+  "app.instance.not-found": {
+    "message": "此實例已不存在。"
+  },
   "app.instance.offline-installed-only": {
     "message": "離線模式只能啟動已經完整下載的實例。"
   },
@@ -2891,8 +3377,38 @@
   "app.instances.add-content": {
     "message": "新增內容"
   },
+  "app.instances.batch-edit-groups.add": {
+    "message": "新增"
+  },
+  "app.instances.batch-edit-groups.add-to-group-title": {
+    "message": "新增實例到「{groupName}」"
+  },
+  "app.instances.batch-edit-groups.added": {
+    "message": "已新增"
+  },
+  "app.instances.batch-edit-groups.cancel": {
+    "message": "取消"
+  },
+  "app.instances.batch-edit-groups.create": {
+    "message": "建立分組"
+  },
+  "app.instances.batch-edit-groups.group-name": {
+    "message": "分組名稱"
+  },
+  "app.instances.batch-edit-groups.group-name-placeholder": {
+    "message": "輸入分組名稱"
+  },
   "app.instances.batch-edit-groups.header": {
     "message": "建立分組"
+  },
+  "app.instances.batch-edit-groups.no-instances-found": {
+    "message": "未找到實例"
+  },
+  "app.instances.batch-edit-groups.save-changes": {
+    "message": "儲存"
+  },
+  "app.instances.batch-edit-groups.search-instance": {
+    "message": "搜尋實例"
   },
   "app.instances.copy-path": {
     "message": "複製路徑"
@@ -2909,6 +3425,27 @@
   "app.instances.group-by": {
     "message": "分組方式"
   },
+  "app.instances.group.add-to-group": {
+    "message": "新增到分組"
+  },
+  "app.instances.group.collapse": {
+    "message": "折疊分組"
+  },
+  "app.instances.group.delete-description": {
+    "message": "此分組中的實例將被取消分組。"
+  },
+  "app.instances.group.delete-group": {
+    "message": "刪除分組"
+  },
+  "app.instances.group.edit-name": {
+    "message": "編輯分組名稱"
+  },
+  "app.instances.group.empty": {
+    "message": "拖放實例到此處添加。"
+  },
+  "app.instances.group.expand": {
+    "message": "展開分組"
+  },
   "app.instances.group.game-version": {
     "message": "遊戲版本"
   },
@@ -2918,47 +3455,11 @@
   "app.instances.group.loader": {
     "message": "載入器"
   },
-  "app.instances.group.none": {
-    "message": "無"
-  },
-  "app.instances.group.ungrouped": {
-    "message": "無分組"
-  },
-  "app.instances.group.pinned": {
-    "message": "已置頂"
-  },
-  "app.instances.group.empty": {
-    "message": "拖放實例到此處添加。"
-  },
-  "app.instances.group.edit-name": {
-    "message": "編輯分組名稱"
-  },
-  "app.instances.group.delete-group": {
-    "message": "刪除分組"
-  },
-  "app.instances.group.delete-description": {
-    "message": "此分組中的實例將被取消分組。"
-  },
-  "app.instances.group.move-up": {
-    "message": "上移分組"
-  },
   "app.instances.group.move-down": {
     "message": "下移分組"
   },
-  "app.instances.group.add-to-group": {
-    "message": "新增到分組"
-  },
-  "app.instances.group.new-instance": {
-    "message": "新建實例"
-  },
-  "app.instances.group.collapse": {
-    "message": "折疊分組"
-  },
-  "app.instances.group.expand": {
-    "message": "展開分組"
-  },
-  "app.instances.group.rename-group": {
-    "message": "重新命名分組"
+  "app.instances.group.move-up": {
+    "message": "上移分組"
   },
   "app.instances.group.name-empty": {
     "message": "分組名稱不能為空。"
@@ -2966,53 +3467,20 @@
   "app.instances.group.name-too-long": {
     "message": "分組名稱不能超過 {maxLength} 個字元。"
   },
-  "app.instances.batch-edit-groups.add-to-group-title": {
-    "message": "新增實例到「{groupName}」"
+  "app.instances.group.new-instance": {
+    "message": "新建實例"
   },
-  "app.instances.batch-edit-groups.group-name": {
-    "message": "分組名稱"
+  "app.instances.group.none": {
+    "message": "無"
   },
-  "app.instances.batch-edit-groups.group-name-placeholder": {
-    "message": "輸入分組名稱"
+  "app.instances.group.pinned": {
+    "message": "已置頂"
   },
-  "app.instances.batch-edit-groups.search-instance": {
-    "message": "搜尋實例"
+  "app.instances.group.rename-group": {
+    "message": "重新命名分組"
   },
-  "app.instances.batch-edit-groups.no-instances-found": {
-    "message": "未找到實例"
-  },
-  "app.instances.batch-edit-groups.add": {
-    "message": "新增"
-  },
-  "app.instances.batch-edit-groups.added": {
-    "message": "已新增"
-  },
-  "app.instances.batch-edit-groups.cancel": {
-    "message": "取消"
-  },
-  "app.instances.batch-edit-groups.create": {
-    "message": "建立分組"
-  },
-  "app.instances.batch-edit-groups.save-changes": {
-    "message": "儲存"
-  },
-  "app.library.group.new": {
-    "message": "新建分組"
-  },
-  "app.library.selection.new-group": {
-    "message": "新建分組"
-  },
-  "app.library.selection.remove-from-group": {
-    "message": "移出分組"
-  },
-  "app.library.context-menu.pin-instance": {
-    "message": "置頂實例"
-  },
-  "app.library.context-menu.unpin-instance": {
-    "message": "取消置頂"
-  },
-  "app.library.context-menu.remove-from-group": {
-    "message": "移出分組"
+  "app.instances.group.ungrouped": {
+    "message": "無分組"
   },
   "app.instances.pin-to-home": {
     "message": "固定到首頁"
@@ -3029,44 +3497,44 @@
   "app.instances.selected-count": {
     "message": "已選擇 {count} 個"
   },
+  "app.instances.sort-by": {
+    "message": "排序方式"
+  },
   "app.instances.sort.date-created": {
     "message": "建立日期"
   },
   "app.instances.sort.date-modified": {
     "message": "修改日期"
   },
+  "app.instances.sort.direction.asc-alphabetical": {
+    "message": "A–Z 正序"
+  },
+  "app.instances.sort.direction.asc-date": {
+    "message": "最早的在前"
+  },
+  "app.instances.sort.direction.asc-recency": {
+    "message": "最早遊玩在前"
+  },
+  "app.instances.sort.direction.asc-version": {
+    "message": "舊版本在前"
+  },
+  "app.instances.sort.direction.desc-alphabetical": {
+    "message": "Z–A 倒序"
+  },
+  "app.instances.sort.direction.desc-date": {
+    "message": "最新的在前"
+  },
+  "app.instances.sort.direction.desc-recency": {
+    "message": "最近遊玩在前"
+  },
+  "app.instances.sort.direction.desc-version": {
+    "message": "新版本在前"
+  },
   "app.instances.sort.last-played": {
     "message": "上次遊玩"
   },
   "app.instances.sort.name": {
     "message": "名稱"
-  },
-  "app.instances.sort-by": {
-    "message": "排序方式"
-  },
-  "app.instances.sort.direction.asc-alphabetical": {
-    "message": "A–Z 正序"
-  },
-  "app.instances.sort.direction.desc-alphabetical": {
-    "message": "Z–A 倒序"
-  },
-  "app.instances.sort.direction.asc-version": {
-    "message": "舊版本在前"
-  },
-  "app.instances.sort.direction.desc-version": {
-    "message": "新版本在前"
-  },
-  "app.instances.sort.direction.asc-recency": {
-    "message": "最早遊玩在前"
-  },
-  "app.instances.sort.direction.desc-recency": {
-    "message": "最近遊玩在前"
-  },
-  "app.instances.sort.direction.asc-date": {
-    "message": "最早的在前"
-  },
-  "app.instances.sort.direction.desc-date": {
-    "message": "最新的在前"
   },
   "app.instances.unpin-from-home": {
     "message": "取消固定"
@@ -3148,27 +3616,6 @@
   },
   "app.java-arguments.presets.use": {
     "message": "使用預設"
-  },
-  "app.java-download-confirmation.body": {
-    "message": "未找到相容的 Java {version} 安裝。你可以立即下載，也可以稍後設置 Java；其他遊戲資源仍會繼續下載。"
-  },
-  "app.java-download-confirmation.download": {
-    "message": "下載 Java"
-  },
-  "app.java-download-confirmation.later-description": {
-    "message": "稍後配置 Java {version} 後，請修復實例以完成安裝。"
-  },
-  "app.java-download-confirmation.postponed-body": {
-    "message": "實例將繼續完成安裝。啟動前請先配置 Java {version}。"
-  },
-  "app.java-download-confirmation.postponed-title": {
-    "message": "Java 設置已推遲"
-  },
-  "app.java-download-confirmation.set-up-later": {
-    "message": "稍後設置"
-  },
-  "app.java-download-confirmation.title": {
-    "message": "下載 Java {version}？"
   },
   "app.java.already-installed": {
     "message": "已安裝"
@@ -3389,27 +3836,6 @@
   "app.lab.gradient-text.title": {
     "message": "漸變文字生成器"
   },
-  "app.lab.skin-editor.description": {
-    "message": "在本機建立和編輯 Minecraft 玩家外觀。"
-  },
-  "app.lab.skin-editor.export-skin": {
-    "message": "Minecraft 外觀 PNG"
-  },
-  "app.lab.skin-editor.load-error-description": {
-    "message": "嵌入式編輯器未能完成載入，請再試一次。"
-  },
-  "app.lab.skin-editor.load-error-title": {
-    "message": "無法載入外觀編輯器"
-  },
-  "app.lab.skin-editor.loading": {
-    "message": "正在載入外觀編輯器"
-  },
-  "app.lab.skin-editor.retry": {
-    "message": "再試一次"
-  },
-  "app.lab.skin-editor.title": {
-    "message": "外觀編輯器"
-  },
   "app.lab.mod-translation.active-count": {
     "message": "{count} 個任務進行中"
   },
@@ -3594,7 +4020,7 @@
     "message": "紅石"
   },
   "app.lab.recipe-generator.copyright.disclaimer-body": {
-    "message": "Minecraft 素材版權歸 Mojang Studios / Microsoft 所有，僅用於識別相容的遊戲內容。WispLauncher 與 Mojang Studios 或 Microsoft 無關聯，也未獲得其認可。"
+    "message": "Minecraft 素材版權歸 Mojang Studios / Microsoft 所有，僅用於識別相容的遊戲內容。Axolotl Launcher 與 Mojang Studios 或 Microsoft 無關聯，也未獲得其認可。"
   },
   "app.lab.recipe-generator.copyright.disclaimer-heading": {
     "message": "非官方工具"
@@ -4374,13 +4800,13 @@
     "message": "複製 /tp"
   },
   "app.lab.seed-map.copyright.disclaimer-body": {
-    "message": "Minecraft 是 Mojang Synergies AB 的商標。WispLauncher 與 Mojang 或 MinecraftSearch 均無隸屬關係，也未獲得其認可。"
+    "message": "Minecraft 是 Mojang Synergies AB 的商標。Axolotl Launcher 與 Mojang 或 MinecraftSearch 均無隸屬關係，也未獲得其認可。"
   },
   "app.lab.seed-map.copyright.disclaimer-heading": {
     "message": "非官方工具"
   },
   "app.lab.seed-map.copyright.engine-body": {
-    "message": "群系、地形、出生點與結構數據由 xpple/cubiomes 和 Wisp 原生集成在本地生成。該引擎基於 Cubitect/cubiomes，版權所有 (c) 2020 Cubitect，並依據 MIT 許可證提供。"
+    "message": "群系、地形、出生點與結構數據由 xpple/cubiomes 和 Axolotl 原生集成在本地生成。該引擎基於 Cubitect/cubiomes，版權所有 (c) 2020 Cubitect，並依據 MIT 許可證提供。"
   },
   "app.lab.seed-map.copyright.engine-heading": {
     "message": "本地地圖引擎"
@@ -4757,6 +5183,81 @@
   "app.lab.seed-map.zoom-to-show": {
     "message": "放大以顯示{layer}"
   },
+  "app.lab.skin-editor.description": {
+    "message": "在本機建立和編輯 Minecraft 玩家外觀。"
+  },
+  "app.lab.skin-editor.discard-draft-failed": {
+    "message": "無法刪除恢復草稿。請留在目前頁面後重試。"
+  },
+  "app.lab.skin-editor.export-skin": {
+    "message": "Minecraft 外觀 PNG"
+  },
+  "app.lab.skin-editor.load-error-description": {
+    "message": "嵌入式編輯器未能完成載入，請再試一次。"
+  },
+  "app.lab.skin-editor.load-error-title": {
+    "message": "無法載入外觀編輯器"
+  },
+  "app.lab.skin-editor.loading": {
+    "message": "正在載入外觀編輯器"
+  },
+  "app.lab.skin-editor.recovery.body": {
+    "message": "恢復草稿儲存於 {date}。"
+  },
+  "app.lab.skin-editor.recovery.continue": {
+    "message": "繼續"
+  },
+  "app.lab.skin-editor.recovery.start-new": {
+    "message": "新建"
+  },
+  "app.lab.skin-editor.recovery.title": {
+    "message": "要繼續上次的外觀嗎？"
+  },
+  "app.lab.skin-editor.retry": {
+    "message": "再試一次"
+  },
+  "app.lab.skin-editor.settings.auto-save": {
+    "message": "自動儲存恢復草稿"
+  },
+  "app.lab.skin-editor.settings.auto-save-description": {
+    "message": "恢復草稿僅儲存在本裝置，與匯出的 PNG 檔案相互獨立。"
+  },
+  "app.lab.skin-editor.settings.interval": {
+    "message": "儲存間隔（秒）"
+  },
+  "app.lab.skin-editor.settings.interval-description": {
+    "message": "請輸入 5 到 600 秒之間的數值。"
+  },
+  "app.lab.skin-editor.settings.title": {
+    "message": "編輯器設定"
+  },
+  "app.lab.skin-editor.settings.tooltip": {
+    "message": "外觀編輯器設定"
+  },
+  "app.lab.skin-editor.settings.warn-before-leave": {
+    "message": "離開前提醒未儲存的變更"
+  },
+  "app.lab.skin-editor.settings.warn-before-leave-description": {
+    "message": "關閉自動儲存時，為保護你的作品，此提醒會始終啟用。"
+  },
+  "app.lab.skin-editor.title": {
+    "message": "外觀編輯器"
+  },
+  "app.lab.skin-editor.unsaved.body": {
+    "message": "離開前儲存外觀，或放棄目前的變更。"
+  },
+  "app.lab.skin-editor.unsaved.discard": {
+    "message": "放棄"
+  },
+  "app.lab.skin-editor.unsaved.save": {
+    "message": "儲存 PNG"
+  },
+  "app.lab.skin-editor.unsaved.stay": {
+    "message": "留下"
+  },
+  "app.lab.skin-editor.unsaved.title": {
+    "message": "外觀尚未儲存"
+  },
   "app.lab.title": {
     "message": "實驗室"
   },
@@ -4766,11 +5267,29 @@
   "app.lab.tool-count-plural": {
     "message": "{count} 個工具"
   },
+  "app.library.context-menu.pin-instance": {
+    "message": "置頂實例"
+  },
+  "app.library.context-menu.remove-from-group": {
+    "message": "移出分組"
+  },
+  "app.library.context-menu.unpin-instance": {
+    "message": "取消置頂"
+  },
   "app.library.create-instance": {
     "message": "建立新實例"
   },
+  "app.library.group.new": {
+    "message": "新建分組"
+  },
   "app.library.no-instances": {
     "message": "未找到實例"
+  },
+  "app.library.selection.new-group": {
+    "message": "新建分組"
+  },
+  "app.library.selection.remove-from-group": {
+    "message": "移出分組"
   },
   "app.library.tabs.all-instances": {
     "message": "全部實例"
@@ -4798,6 +5317,9 @@
   },
   "app.library.view.cards": {
     "message": "例項庫卡片"
+  },
+  "app.library.view.list": {
+    "message": "詳細列表"
   },
   "app.library.view.standard": {
     "message": "標準網格"
@@ -5042,15 +5564,6 @@
   "app.minecraft.playing-as": {
     "message": "當前遊玩帳號："
   },
-  "app.modpack.change-version": {
-    "message": "變更模組包版本"
-  },
-  "app.modpack.version-name": {
-    "message": "名稱"
-  },
-  "app.modpack.version-supports": {
-    "message": "支援"
-  },
   "app.multiplayer.back": {
     "message": "返回"
   },
@@ -5099,14 +5612,14 @@
   "app.multiplayer.guest-label": {
     "message": "訪客"
   },
-  "app.multiplayer.hongshi.binary-missing": {
-    "message": "首次建立房間時將自動安裝紅石聯機 2 核心。"
-  },
   "app.multiplayer.hongshi.cached": {
     "message": "（快取）"
   },
+  "app.multiplayer.hongshi.cancel": {
+    "message": "取消"
+  },
   "app.multiplayer.hongshi.closed": {
-    "message": "紅石聯機 2 房間已關閉。重新建立後會獲得新的聯機地址。"
+    "message": "紅石聯機 2.1 房間已關閉。重新建立後會獲得新的聯機地址。"
   },
   "app.multiplayer.hongshi.create": {
     "message": "建立公網房間"
@@ -5117,14 +5630,17 @@
   "app.multiplayer.hongshi.detected-port": {
     "message": "{instance} — 埠 {port}"
   },
-  "app.multiplayer.hongshi.cancel": {
-    "message": "取消"
+  "app.multiplayer.hongshi.error.invalid-port": {
+    "message": "請輸入 1 到 65535 之間的本地埠。"
   },
-  "app.multiplayer.hongshi.no-nodes": {
-    "message": "目前沒有已發布的中轉節點，請重新整理列表後重試。"
+  "app.multiplayer.hongshi.error.kernel-exit": {
+    "message": "紅石聯機 2.1 核心意外退出，請重新建立房間或開啟日誌。"
   },
-  "app.multiplayer.hongshi.error.build-unavailable": {
-    "message": "適用於當前裝置的紅石聯機 2 核心暫未發布，請稍後重試。"
+  "app.multiplayer.hongshi.error.kernel-output": {
+    "message": "紅石聯機 2.1 核心回傳了無效地址或輸出，請開啟日誌查看詳情。"
+  },
+  "app.multiplayer.hongshi.error.kernel-start": {
+    "message": "紅石聯機 2.1 核心未能建立房間，請重試或開啟日誌。"
   },
   "app.multiplayer.hongshi.error.node-list": {
     "message": "無法取得中轉節點，請檢查網路並重新整理列表。"
@@ -5132,23 +5648,8 @@
   "app.multiplayer.hongshi.error.node-unavailable": {
     "message": "中轉節點未能建立房間，請重新整理節點列表或選擇其他節點。"
   },
-  "app.multiplayer.hongshi.error.invalid-port": {
-    "message": "請輸入 1 到 65535 之間的本地埠。"
-  },
-  "app.multiplayer.hongshi.error.install": {
-    "message": "無法安裝紅石聯機 2 核心，請檢查網路後重試。"
-  },
-  "app.multiplayer.hongshi.error.kernel-start": {
-    "message": "紅石聯機 2 核心未能建立房間，請重試或開啟日誌。"
-  },
-  "app.multiplayer.hongshi.error.kernel-exit": {
-    "message": "紅石聯機 2 核心意外退出，請重新建立房間或開啟日誌。"
-  },
-  "app.multiplayer.hongshi.error.kernel-output": {
-    "message": "紅石聯機 2 核心回傳了無效地址或輸出，請開啟日誌查看詳情。"
-  },
   "app.multiplayer.hongshi.error.unknown": {
-    "message": "無法建立紅石聯機 2 房間，請重試或開啟日誌。"
+    "message": "無法建立紅石聯機 2.1 房間，請重試或開啟日誌。"
   },
   "app.multiplayer.hongshi.local-port": {
     "message": "本地 Minecraft 埠"
@@ -5156,17 +5657,23 @@
   "app.multiplayer.hongshi.manual-port": {
     "message": "手動輸入埠"
   },
+  "app.multiplayer.hongshi.no-nodes": {
+    "message": "目前沒有已發布的中轉節點。請重新整理清單或輸入自訂中繼位址。"
+  },
   "app.multiplayer.hongshi.node": {
     "message": "中轉節點"
   },
   "app.multiplayer.hongshi.node-auto": {
     "message": "自動優選 — 最低延遲"
   },
+  "app.multiplayer.hongshi.node-custom": {
+    "message": "自訂中繼"
+  },
   "app.multiplayer.hongshi.node-label": {
     "message": "{name} — {latency} 毫秒{cached}"
   },
   "app.multiplayer.hongshi.open-logs": {
-    "message": "開啟紅石聯機 2 日誌"
+    "message": "開啟紅石聯機 2.1 日誌"
   },
   "app.multiplayer.hongshi.port-changed": {
     "message": "Minecraft 已開放新的區域網埠，請重啟隧道後再分享地址。"
@@ -5178,10 +5685,13 @@
     "message": "公網地址"
   },
   "app.multiplayer.hongshi.public-address-hint": {
-    "message": "好友可直接在 Minecraft 中輸入此地址，無需執行紅石聯機 2 核心。"
+    "message": "好友可直接在 Minecraft 中輸入此位址，無需紅石聯機 2.1。"
   },
   "app.multiplayer.hongshi.refresh-nodes": {
     "message": "重新整理節點"
+  },
+  "app.multiplayer.hongshi.relay-address": {
+    "message": "中繼位址"
   },
   "app.multiplayer.hongshi.restart": {
     "message": "重啟隧道"
@@ -5193,7 +5703,7 @@
     "message": "不可用"
   },
   "app.multiplayer.hongshi.unsupported": {
-    "message": "紅石聯機 2 暫不支援當前作業系統或處理器架構。"
+    "message": "紅石聯機 2.1 暫不支援目前的作業系統或處理器架構。"
   },
   "app.multiplayer.host": {
     "message": "創建房間"
@@ -5247,7 +5757,7 @@
     "message": "由 Terracotta | 陶瓦聯機 強力驅動"
   },
   "app.multiplayer.provider.hongshi": {
-    "message": "紅石聯機 2"
+    "message": "紅石聯機 2.1"
   },
   "app.multiplayer.provider.terracotta": {
     "message": "陶瓦聯機"
@@ -5387,302 +5897,278 @@
   "app.navigation.worlds": {
     "message": "世界"
   },
+  "app.network.offline.description": {
+    "message": "請檢查你的網路狀況，例如：Wi-Fi 是否開啟、網路線是否接好、飛航模式開關狀態或代理軟體設定。"
+  },
+  "app.network.offline.disconnected": {
+    "message": "已中斷連線"
+  },
+  "app.network.offline.retry": {
+    "message": "重試"
+  },
+  "app.network.offline.settings": {
+    "message": "網路連線設定"
+  },
+  "app.network.offline.settings-failed": {
+    "message": "無法開啟網路設定，請從系統設定中開啟。"
+  },
+  "app.network.offline.title": {
+    "message": "無法連線"
+  },
   "app.notification.export-error-logs": {
     "message": "導出錯誤日誌"
   },
   "app.notification.warning": {
     "message": "警告"
   },
-  "app.onboarding.account.description": {
-    "message": "想登錄、切換帳號或看看個人資料，隨時來這裡。沒人打卡。"
+  "app.oobe.account.add": {
+    "message": "新增"
   },
-  "app.onboarding.account.title": {
-    "message": "帳號，隨你安排"
+  "app.oobe.account.add-another": {
+    "message": "再新增一個帳號"
   },
-  "app.onboarding.action.click-create": {
-    "message": "點擊創建新實例，繼續"
+  "app.oobe.account.add-title": {
+    "message": "新增帳號"
   },
-  "app.onboarding.action.click-creation-method": {
-    "message": "選一條路，繼續"
+  "app.oobe.account.added": {
+    "message": "此裝置上的帳號"
   },
-  "app.onboarding.action.click-discover": {
-    "message": "點擊發現內容，繼續"
+  "app.oobe.account.description": {
+    "message": "新增你用來玩 Minecraft 的帳號。"
   },
-  "app.onboarding.action.click-downloads": {
-    "message": "點擊下載，繼續"
+  "app.oobe.account.label": {
+    "message": "帳號"
   },
-  "app.onboarding.action.click-favorites": {
-    "message": "點選收藏夾，繼續"
+  "app.oobe.account.microsoft": {
+    "message": "Microsoft 帳號"
   },
-  "app.onboarding.action.click-lab": {
-    "message": "點擊實驗室，繼續"
+  "app.oobe.account.microsoft-detail": {
+    "message": "使用擁有 Minecraft: Java 版的帳號登入。"
   },
-  "app.onboarding.action.click-library": {
-    "message": "點擊實例庫，繼續"
+  "app.oobe.account.offline": {
+    "message": "離線帳號"
   },
-  "app.onboarding.action.click-settings": {
-    "message": "點擊設置，繼續"
+  "app.oobe.account.offline-detail": {
+    "message": "只需一個玩家名稱，只能進入允許離線玩家的伺服器。"
   },
-  "app.onboarding.action.click-skins": {
-    "message": "點擊皮膚選擇器，繼續"
+  "app.oobe.account.offline-restricted": {
+    "message": "請先在此裝置上登入 Microsoft 帳號。"
   },
-  "app.onboarding.action.click-tab": {
-    "message": "點擊這個標籤，繼續"
+  "app.oobe.account.recommended": {
+    "message": "推薦"
   },
-  "app.onboarding.action.continue-area": {
-    "message": "點擊任意位置，接著說"
+  "app.oobe.account.third-party": {
+    "message": "第三方帳號"
   },
-  "app.onboarding.action.finish-area": {
-    "message": "點擊任意位置，收工"
+  "app.oobe.account.third-party-detail": {
+    "message": "LittleSkin 或其他 Yggdrasil 外掛登入服務。"
   },
-  "app.onboarding.action.open-gradient-text": {
-    "message": "打開漸變文字生成器，繼續"
+  "app.oobe.account.title": {
+    "message": "是誰正在使用啟動器？"
   },
-  "app.onboarding.action.open-recipe-generator": {
-    "message": "開啟配方生成器，繼續"
+  "app.oobe.action.back": {
+    "message": "上一步"
   },
-  "app.onboarding.action.open-schematic-workshop": {
-    "message": "開啟投影工坊，繼續"
+  "app.oobe.action.finish": {
+    "message": "完成"
   },
-  "app.onboarding.action.open-seed-map": {
-    "message": "打開種子地圖，繼續"
+  "app.oobe.action.next": {
+    "message": "下一步"
   },
-  "app.onboarding.action.return-lab": {
-    "message": "點擊實驗室，查看另一個項目"
+  "app.oobe.action.skip": {
+    "message": "略過"
   },
-  "app.onboarding.action.skip": {
-    "message": "先不逛了"
+  "app.oobe.appearance.home.minimal": {
+    "message": "極簡"
   },
-  "app.onboarding.action.start": {
-    "message": "帶我逛逛"
+  "app.oobe.appearance.home.minimal-detail": {
+    "message": "只有一個實例和「開始遊戲」按鈕。"
   },
-  "app.onboarding.ai.description": {
-    "message": "統一連線文字模型供應商、選擇要使用的模型，也可在這裡一鍵關閉所有 AI 功能。"
+  "app.oobe.appearance.home.standard": {
+    "message": "資訊"
   },
-  "app.onboarding.ai.title": {
-    "message": "連線你的 AI 供應商"
+  "app.oobe.appearance.home.standard-detail": {
+    "message": "問候語，以及顯示實例、新聞等內容的小工具。"
   },
-  "app.onboarding.appearance.description": {
-    "message": "Theme, accent, background, and window behavior. Make this launcher look familiar."
+  "app.oobe.appearance.home.title": {
+    "message": "首頁"
   },
-  "app.onboarding.appearance.title": {
-    "message": "調成你的順眼樣子"
+  "app.oobe.appearance.label": {
+    "message": "外觀"
   },
-  "app.onboarding.browse.description": {
-    "message": "用類型、搜索和篩選快速收斂範圍，項目頁把版本、更新日誌、圖庫和安裝選擇都放在一個地方。"
+  "app.oobe.appearance.later": {
+    "message": "之後可隨時在設定中變更：色彩主題位於「介面與外觀」，首頁位於「首頁與導航」。"
   },
-  "app.onboarding.browse.title": {
-    "message": "搜索，不靠玄學"
+  "app.oobe.appearance.save-failed": {
+    "message": "此選項未能儲存，在重新啟動前仍然有效。"
   },
-  "app.onboarding.create.description": {
-    "message": "Start from scratch, grab a modpack, or bring in an existing instance. Your call."
+  "app.oobe.appearance.theme.dark": {
+    "message": "深色"
   },
-  "app.onboarding.create.title": {
-    "message": "開個新檔"
+  "app.oobe.appearance.theme.light": {
+    "message": "淺色"
   },
-  "app.onboarding.creation-confirm.description": {
-    "message": "這裡會按你的選擇創建實例。我堅持不替你按確認。"
+  "app.oobe.appearance.theme.oled": {
+    "message": "OLED"
   },
-  "app.onboarding.creation-confirm.title": {
-    "message": "最後看一眼"
+  "app.oobe.appearance.theme.system": {
+    "message": "跟隨系統"
   },
-  "app.onboarding.creation-loader.description": {
-    "message": "Vanilla、Fabric、Forge、NeoForge 和它們的朋友們，按內容需要來選。"
+  "app.oobe.appearance.theme.title": {
+    "message": "色彩主題"
   },
-  "app.onboarding.creation-loader.title": {
-    "message": "選個引擎"
+  "app.oobe.appearance.title": {
+    "message": "選擇你喜歡的樣式。"
   },
-  "app.onboarding.creation-name.description": {
-    "message": "給它取個讓未來的你一眼認出的名字。"
+  "app.oobe.dialog-label": {
+    "message": "設定 Axolotl Launcher"
   },
-  "app.onboarding.creation-name.title": {
-    "message": "取個好記的名字"
+  "app.oobe.java.add.action": {
+    "message": "新增"
   },
-  "app.onboarding.creation-version.description": {
-    "message": "選定這個實例的 Minecraft 版本。相容性喜歡具體答案。"
+  "app.oobe.java.add.added": {
+    "message": "已新增 Java {version}，現在用作 Java {major}。"
   },
-  "app.onboarding.creation-version.title": {
-    "message": "定下遊戲版本"
+  "app.oobe.java.add.description": {
+    "message": "填入 java 執行檔的路徑，或瀏覽選擇。"
   },
-  "app.onboarding.creation.description": {
-    "message": "Custom setup, modpack, or import. The choices are yours; I am just here for the subtitles."
+  "app.oobe.java.add.invalid": {
+    "message": "無法從這個路徑啟動 Java。"
   },
-  "app.onboarding.creation.title": {
-    "message": "選條路"
+  "app.oobe.java.add.placeholder": {
+    "message": "/path/to/java"
   },
-  "app.onboarding.defaults.description": {
-    "message": "新實例會繼承這些選擇，省得你每次重做作業。"
+  "app.oobe.java.add.title": {
+    "message": "填入已有的 Java"
   },
-  "app.onboarding.defaults.title": {
-    "message": "少做點重複勞動"
+  "app.oobe.java.description": {
+    "message": "Minecraft 需要 Java 才能執行。可以使用已有的 Java，也可以下載一個。"
   },
-  "app.onboarding.discover.description": {
-    "message": "整合包、模組、插件、資源包、光影：這才是值得掉進去的坑。"
+  "app.oobe.java.download.description": {
+    "message": "選擇發行版和版本。下載期間可以繼續設定。"
   },
-  "app.onboarding.discover.title": {
-    "message": "找點新鮮的"
+  "app.oobe.java.download.done": {
+    "message": "Java 已下載。"
   },
-  "app.onboarding.downloads-page.description": {
-    "message": "進行中的任務、歷史、報錯、重試、取消和診斷資訊都會在這留下記錄。"
+  "app.oobe.java.download.downloading": {
+    "message": "正在下載 Java…"
   },
-  "app.onboarding.downloads-page.title": {
-    "message": "沒有東西會失蹤"
+  "app.oobe.java.download.title": {
+    "message": "下載 Java"
   },
-  "app.onboarding.downloads.description": {
-    "message": "安裝和內容下載都會在這裡報到，不會神秘消失。"
+  "app.oobe.java.found.description": {
+    "message": "為每個 Java 版本選擇要使用的那一個。"
   },
-  "app.onboarding.downloads.title": {
-    "message": "下載指揮室"
+  "app.oobe.java.found.title": {
+    "message": "在此裝置上找到"
   },
-  "app.onboarding.favorites.description": {
-    "message": "開啟收藏夾，回看儲存的模組、資源包、資料包和光影包。啟動器會重新整理專案詳情；隨後你可以選擇例項，並把不同來源的內容加入同一個安裝購物車。"
+  "app.oobe.java.label": {
+    "message": "Java"
   },
-  "app.onboarding.favorites.title": {
-    "message": "留個清單"
+  "app.oobe.java.none-found": {
+    "message": "沒有在此裝置上找到 Java。"
   },
-  "app.onboarding.home-customize.description": {
-    "message": "使用右下角的編輯控制元件新增、調整和配置小元件。編輯時可在自動排滿的網格與保留空格的自由網格之間切換。"
+  "app.oobe.java.title": {
+    "message": "選擇或下載 Java。"
   },
-  "app.onboarding.home-customize.title": {
-    "message": "按你的方式排列"
+  "app.oobe.language.description": {
+    "message": "選擇後啟動器會立即切換。"
   },
-  "app.onboarding.home-layout.description": {
-    "message": "隨時使用這個懸浮按鈕，在資訊首頁和極簡首頁之間切換。"
+  "app.oobe.language.label": {
+    "message": "語言"
   },
-  "app.onboarding.home-layout.title": {
-    "message": "切換資訊密度"
+  "app.oobe.language.list-label": {
+    "message": "啟動器語言"
   },
-  "app.onboarding.home-widgets.description": {
-    "message": "資訊主頁由最近活動、遊玩時間、例項、世界和伺服器小元件組成。視窗或賬號側邊欄變化時，網格會自動重排。"
+  "app.oobe.language.save-failed": {
+    "message": "語言未能儲存，請換一個選項或重試。"
   },
-  "app.onboarding.home-widgets.title": {
-    "message": "你的主頁，你的佈局"
+  "app.oobe.language.system": {
+    "message": "跟隨此裝置"
   },
-  "app.onboarding.instance-actions.description": {
-    "message": "從實例頁頭部啟動、停止、修復、配置、導出或打開這個實例。"
+  "app.oobe.language.system-detail": {
+    "message": "目前為{language}"
   },
-  "app.onboarding.instance-actions.title": {
-    "message": "主操作台"
+  "app.oobe.language.title": {
+    "message": "選擇啟動器語言。"
   },
-  "app.onboarding.instance-tabs.description": {
-    "message": "內容、文件、截圖、世界和日誌都在這些標籤裡。亂中有序。"
+  "app.oobe.migration.add-folder": {
+    "message": "新增 .minecraft 資料夾"
   },
-  "app.onboarding.instance-tabs.title": {
-    "message": "剩下的工作台"
+  "app.oobe.migration.description": {
+    "message": "把現有的實例和 .minecraft 資料夾一併帶過來。"
   },
-  "app.onboarding.java.description": {
-    "message": "啟動 Minecraft 的 Java 運行環境在這。技術活，但它很聽話。"
+  "app.oobe.migration.detected.title": {
+    "message": "在此裝置上找到"
   },
-  "app.onboarding.java.title": {
-    "message": "Java，在後台"
+  "app.oobe.migration.direct-hint": {
+    "message": "啟動器會直接管理其中的 {count, plural, other {# 個版本}}，不複製任何檔案。"
   },
-  "app.onboarding.lab-editor.description": {
-    "message": "編輯文本、選擇顏色、即時預覽，並複製適用於 Minecraft 配置的格式。"
+  "app.oobe.migration.folder-added": {
+    "message": "{count, plural, =0 {已新增} other {已新增，找到 # 個版本}}"
   },
-  "app.onboarding.lab-editor.title": {
-    "message": "在同一處編輯和複製"
+  "app.oobe.migration.folders.description": {
+    "message": "啟動器會直接管理其中的版本，不複製任何檔案。"
   },
-  "app.onboarding.lab-recipe-generator.description": {
-    "message": "選擇 Java 版本、填充配方槽位，然後在本地複製或匯出 JSON。"
+  "app.oobe.migration.folders.title": {
+    "message": "直接使用 .minecraft 資料夾"
   },
-  "app.onboarding.lab-recipe-generator.title": {
-    "message": "製作資料包配方"
+  "app.oobe.migration.generic": {
+    "message": "Minecraft 資料夾"
   },
-  "app.onboarding.lab-schematic.description": {
-    "message": "開啟本地 .litematic 或 .schem 檔案，也可以從已安裝例項中選擇。3D 工作區集中提供檢視、測量、圖層控制、材料統計和本地編輯。"
+  "app.oobe.migration.import-selected": {
+    "message": "{count, plural, =0 {匯入} other {匯入 # 個實例}}"
   },
-  "app.onboarding.lab-schematic.title": {
-    "message": "放置前先檢查建築"
+  "app.oobe.migration.import-started": {
+    "message": "正在匯入 {count, plural, other {# 個實例}}，你可以繼續下一步。"
   },
-  "app.onboarding.lab-seed-map.description": {
-    "message": "輸入種子或從實例載入，然後在本地地圖中查看群系、結構與礦物圖層。"
+  "app.oobe.migration.instance-count": {
+    "message": "{count, plural, other {# 個實例}}"
   },
-  "app.onboarding.lab-seed-map.title": {
-    "message": "載入世界前先找到它"
+  "app.oobe.migration.label": {
+    "message": "匯入"
   },
-  "app.onboarding.lab-tools.description": {
-    "message": "生成帶格式的漸變文字，或用本地種子地圖探索 Java 世界。"
+  "app.oobe.migration.method": {
+    "message": "匯入方式"
   },
-  "app.onboarding.lab-tools.title": {
-    "message": "首批兩個項目"
+  "app.oobe.migration.method.direct": {
+    "message": "直接使用"
   },
-  "app.onboarding.lab.description": {
-    "message": "實驗室將本地 Minecraft 工具放進啟動器，無需打開其他網站或註冊額外帳號。"
+  "app.oobe.migration.method.import": {
+    "message": "匯入"
   },
-  "app.onboarding.lab.title": {
-    "message": "內建的實用工具"
+  "app.oobe.migration.more-options": {
+    "message": "更多匯入方式"
   },
-  "app.onboarding.language.description": {
-    "message": "在這裡選擇啟動器語言和管理翻譯。不需要翻譯腔。"
+  "app.oobe.migration.none-found": {
+    "message": "沒有在此裝置上找到其他啟動器。"
   },
-  "app.onboarding.language.title": {
-    "message": "說你的語言"
+  "app.oobe.migration.scanning": {
+    "message": "正在尋找其他啟動器…"
   },
-  "app.onboarding.library-page.description": {
-    "message": "按整合包、伺服器或自訂配置篩選，再打開任意實例管理。"
+  "app.oobe.migration.select-folder": {
+    "message": "選擇 .minecraft 資料夾"
   },
-  "app.onboarding.library-page.title": {
-    "message": "各就各位"
+  "app.oobe.migration.title": {
+    "message": "要從其他啟動器內匯入資料嗎？"
   },
-  "app.onboarding.library.description": {
-    "message": "實例會把版本、載入器、內容和存檔分開。不會意外燉成一鍋模組湯。"
+  "app.oobe.migration.use-folder": {
+    "message": "使用此資料夾"
   },
-  "app.onboarding.library.title": {
-    "message": "你的啟動書架"
+  "app.oobe.progress": {
+    "message": "設定進度"
   },
-  "app.onboarding.mascot-alt": {
-    "message": "引導吉祥物"
+  "app.oobe.welcome.label": {
+    "message": "歡迎"
   },
-  "app.onboarding.privacy.description": {
-    "message": "匿名遙測、Discord 活動狀態與 Minecraft 日誌分析服務都可以在這裡調整。"
+  "app.oobe.welcome.ready": {
+    "message": "一切就緒。點擊任意位置進入啟動器。"
   },
-  "app.onboarding.privacy.title": {
-    "message": "你的資料，由你決定"
+  "app.oobe.welcome.start": {
+    "message": "開始使用"
   },
-  "app.onboarding.resources.description": {
-    "message": "調節下載、儲存和啟動器資源。給風扇一點尊嚴。"
-  },
-  "app.onboarding.resources.title": {
-    "message": "別把電腦烤熟"
-  },
-  "app.onboarding.settings.description": {
-    "message": "外觀、語言、翻譯、Java、儲存和更新這些有用開關，都在這裡。"
-  },
-  "app.onboarding.settings.title": {
-    "message": "按你的方式使用"
-  },
-  "app.onboarding.skins-page.description": {
-    "message": "在這裡添加、預覽、排序和應用皮膚。現在不登錄也完全沒關係。"
-  },
-  "app.onboarding.skins-page.title": {
-    "message": "你的皮膚抽屜"
-  },
-  "app.onboarding.skins.description": {
-    "message": "把 Minecraft 皮膚放在一起管理。想登錄的時候再登錄。"
-  },
-  "app.onboarding.skins.title": {
-    "message": "換個造型吧"
-  },
-  "app.onboarding.translation.description": {
-    "message": "瀏覽時直接翻譯 Modrinth 項目的標題、摘要和介紹。保留原文、雙語同屏，或者讓譯文站 C 位，都由你決定。"
-  },
-  "app.onboarding.translation.title": {
-    "message": "翻譯，是 Wisp 的拿手活"
-  },
-  "app.onboarding.updates.description": {
-    "message": "決定 Wisp 何時檢查更新，以及是否替你安裝。"
-  },
-  "app.onboarding.updates.title": {
-    "message": "保持在線"
-  },
-  "app.onboarding.welcome.description": {
-    "message": "實例、內容、世界和下載，現在都有了同一個家。正式開玩之前，先快速逛一圈。"
-  },
-  "app.onboarding.welcome.footer": {
-    "message": "你的最後一款啟動器"
-  },
-  "app.onboarding.welcome.title": {
-    "message": "一切就緒"
+  "app.oobe.welcome.title": {
+    "message": "歡迎使用！"
   },
   "app.privacy-consent.continue": {
     "message": "儲存並繼續"
@@ -5694,7 +6180,7 @@
     "message": "Discord 執行時顯示你當前使用啟動器或遊玩的狀態。"
   },
   "app.privacy-consent.intro": {
-    "message": "選擇 Wisp 可以傳送或展示的內容。確認前不會傳送任何遙測。"
+    "message": "選擇 Axolotl 可以傳送或展示的內容。確認前不會傳送任何遙測。"
   },
   "app.privacy-consent.privacy-policy": {
     "message": "閱讀隱私政策"
@@ -5732,26 +6218,11 @@
   "app.project.install-context.install-content-to-instance": {
     "message": "將內容安裝至實例"
   },
-  "app.project.modpack-server.created-description": {
-    "message": "{name} 已就緒。請在多人遊戲中配置並啟動。"
-  },
-  "app.project.modpack-server.created-title": {
-    "message": "伺服器已建立"
-  },
-  "app.project.modpack-server.open": {
-    "message": "開啟伺服器"
-  },
-  "app.project.modpack-server.start": {
-    "message": "開服"
-  },
   "app.project.mcarchive.install": {
     "message": "安裝"
   },
   "app.project.mcarchive.installed": {
     "message": "已安裝 {fileName}"
-  },
-  "app.project.mcarchive.loading": {
-    "message": "正在載入 MCArchive 專案..."
   },
   "app.project.mcarchive.manual.archive-filter": {
     "message": "Minecraft 壓縮檔"
@@ -5783,6 +6254,18 @@
   "app.project.mcarchive.versions": {
     "message": "版本"
   },
+  "app.project.modpack-server.created-description": {
+    "message": "{name} 已就緒。請在多人遊戲中配置並啟動。"
+  },
+  "app.project.modpack-server.created-title": {
+    "message": "伺服器已建立"
+  },
+  "app.project.modpack-server.open": {
+    "message": "開啟伺服器"
+  },
+  "app.project.modpack-server.start": {
+    "message": "開服"
+  },
   "app.project.open-in-mcmod": {
     "message": "在 MC 百科中打開"
   },
@@ -5791,9 +6274,6 @@
   },
   "app.project.planet-minecraft.installed": {
     "message": "已安裝 {fileName}"
-  },
-  "app.project.planet-minecraft.loading": {
-    "message": "正在載入 Planet Minecraft 專案..."
   },
   "app.project.planet-minecraft.manual.archive-filter": {
     "message": "Minecraft 壓縮檔"
@@ -5851,6 +6331,9 @@
   },
   "app.project.versions.start-server": {
     "message": "開服"
+  },
+  "app.resources.operation.dependency-analysis-failed": {
+    "message": "依賴分析失敗，可能會導致實例運作不正常"
   },
   "app.restarting": {
     "message": "正在重新啟動..."
@@ -5953,6 +6436,33 @@
   },
   "app.servers.loading": {
     "message": "載入中"
+  },
+  "app.servers.modpack.background-hint": {
+    "message": "您可以關閉此視窗，下載將在背景持續進行。"
+  },
+  "app.servers.modpack.current-file": {
+    "message": "正在安裝 {file}"
+  },
+  "app.servers.modpack.done": {
+    "message": "安裝完成"
+  },
+  "app.servers.modpack.download-in-background": {
+    "message": "背景下載"
+  },
+  "app.servers.modpack.downloading": {
+    "message": "正在下載整合包檔案..."
+  },
+  "app.servers.modpack.first-run-crashed": {
+    "message": "伺服器在首次啟動時當機。請檢查所選 Java 版本是否相容，然後重試。"
+  },
+  "app.servers.modpack.preparing": {
+    "message": "正在準備伺服器..."
+  },
+  "app.servers.modpack.unsupported-loader-description": {
+    "message": "此整合包使用 {loader}，但 Axolotl 目前僅支援原版、Fabric 與 Quilt 整合包伺服器端。{loader} 支援即將推出。"
+  },
+  "app.servers.modpack.unsupported-loader-title": {
+    "message": "{loader} 伺服器端暫不支援"
   },
   "app.servers.port.change": {
     "message": "修改連接埠"
@@ -6311,11 +6821,20 @@
   "app.servers.status.starting": {
     "message": "啟動中"
   },
+  "app.servers.type.fabric": {
+    "message": "Fabric"
+  },
+  "app.servers.type.forge": {
+    "message": "Forge"
+  },
+  "app.servers.type.paper": {
+    "message": "Paper"
+  },
+  "app.servers.type.vanilla": {
+    "message": "原版"
+  },
   "app.servers.wizard.background-hint": {
     "message": "您可以關閉此視窗，下載將在背景繼續進行。"
-  },
-  "app.servers.wizard.configure-heading": {
-    "message": "調整伺服器設定，或直接完成，稍後再編輯。"
   },
   "app.servers.wizard.configure-title": {
     "message": "設定"
@@ -6380,50 +6899,20 @@
   "app.servers.wizard.type-title": {
     "message": "伺服器端類型"
   },
-  "app.servers.type.vanilla": {
-    "message": "原版"
+  "app.settings.about.afdian": {
+    "message": "在愛發電贊助"
   },
-  "app.servers.type.fabric": {
-    "message": "Fabric"
-  },
-  "app.servers.type.paper": {
-    "message": "Paper"
-  },
-  "app.servers.type.forge": {
-    "message": "Forge"
-  },
-  "app.servers.modpack.downloading": {
-    "message": "正在下載整合包檔案..."
-  },
-  "app.servers.modpack.preparing": {
-    "message": "正在準備伺服器..."
-  },
-  "app.servers.modpack.done": {
-    "message": "安裝完成"
-  },
-  "app.servers.modpack.current-file": {
-    "message": "正在安裝 {file}"
-  },
-  "app.servers.modpack.background-hint": {
-    "message": "您可以關閉此視窗，下載將在背景持續進行。"
-  },
-  "app.servers.modpack.first-run-crashed": {
-    "message": "伺服器在首次啟動時當機。請檢查所選 Java 版本是否相容，然後重試。"
-  },
-  "app.servers.modpack.download-in-background": {
-    "message": "背景下載"
-  },
-  "app.servers.modpack.unsupported-loader-title": {
-    "message": "{loader} 伺服器端暫不支援"
-  },
-  "app.servers.modpack.unsupported-loader-description": {
-    "message": "此整合包使用 {loader}，但 Wisp 目前僅支援原版、Fabric 與 Quilt 整合包伺服器端。{loader} 支援即將推出。"
+  "app.settings.about.afdian-description": {
+    "message": "支持專案持續開發"
   },
   "app.settings.about.attribution": {
-    "message": "WispLauncher 是開源專案 Modrinth 程式碼庫的修改版本。"
+    "message": "Axolotl Launcher 是開源專案 Modrinth 程式碼庫的修改版本。"
   },
   "app.settings.about.community-support": {
     "message": "專案與社群"
+  },
+  "app.settings.about.contributors": {
+    "message": "貢獻者"
   },
   "app.settings.about.contributors-count": {
     "message": "{count} 位貢獻者"
@@ -6440,11 +6929,17 @@
   "app.settings.about.developer-tools": {
     "message": "開發工具"
   },
+  "app.settings.about.development-team": {
+    "message": "開發團隊"
+  },
   "app.settings.about.license-attribution": {
     "message": "授權條款與來源聲明"
   },
   "app.settings.about.not-affiliated": {
-    "message": "Modrinth 是 Rinth, Inc. 的商標。WispLauncher 與 Rinth, Inc. 無關聯，亦未獲得其認可。"
+    "message": "Modrinth 是 Rinth, Inc. 的商標。Axolotl Launcher 與 Rinth, Inc. 無關聯，亦未獲得其認可。"
+  },
+  "app.settings.about.original-source": {
+    "message": "Modrinth 原始碼"
   },
   "app.settings.about.preview-minecraft-crash-modal": {
     "message": "預覽 Minecraft 崩潰窗口"
@@ -6467,8 +6962,8 @@
   "app.settings.about.qq-group": {
     "message": "使用者 QQ 群組"
   },
-  "app.settings.about.replay-onboarding": {
-    "message": "重放導覽"
+  "app.settings.about.replay-oobe": {
+    "message": "重新進行初始設定"
   },
   "app.settings.about.report-issue": {
     "message": "問題與意見回饋"
@@ -6512,14 +7007,17 @@
   "app.settings.defaults.fullscreen-description": {
     "message": "啟動時覆寫 options.txt 檔案，使遊戲以全螢幕模式執行。"
   },
-  "app.settings.defaults.maximize-window": {
-    "message": "最大化視窗"
+  "app.settings.defaults.game-language.description": {
+    "message": "用於實例首次啟動。已遊玩過的實例會保留遊戲內語言。"
   },
-  "app.settings.defaults.maximize-window-description": {
-    "message": "啟動時最大化 Minecraft 視窗。"
+  "app.settings.defaults.game-language.follow-launcher": {
+    "message": "跟隨啟動器語言"
   },
-  "app.settings.defaults.maximize-window.unsupported": {
-    "message": "目前的作業系統暫不支援。"
+  "app.settings.defaults.game-language.search": {
+    "message": "Minecraft 遊戲語言 區域 語言 locale"
+  },
+  "app.settings.defaults.game-language.title": {
+    "message": "預設遊戲語言"
   },
   "app.settings.defaults.height": {
     "message": "高度"
@@ -6535,6 +7033,15 @@
   },
   "app.settings.defaults.java-arguments-placeholder": {
     "message": "輸入 Java 參數..."
+  },
+  "app.settings.defaults.maximize-window": {
+    "message": "最大化視窗"
+  },
+  "app.settings.defaults.maximize-window-description": {
+    "message": "啟動時最大化 Minecraft 視窗。"
+  },
+  "app.settings.defaults.maximize-window.unsupported": {
+    "message": "目前的作業系統暫不支援。"
   },
   "app.settings.defaults.memory": {
     "message": "分配記憶體"
@@ -6566,6 +7073,21 @@
   "app.settings.defaults.pre-launch-placeholder": {
     "message": "輸入啟動前指令..."
   },
+  "app.settings.defaults.sections.after-launch": {
+    "message": "啟動後行為"
+  },
+  "app.settings.defaults.sections.environment": {
+    "message": "環境變數"
+  },
+  "app.settings.defaults.sections.game-language": {
+    "message": "遊戲語言"
+  },
+  "app.settings.defaults.sections.launch-hooks": {
+    "message": "啟動掛鉤"
+  },
+  "app.settings.defaults.sections.window-behavior": {
+    "message": "視窗行為"
+  },
   "app.settings.defaults.width": {
     "message": "寬度"
   },
@@ -6587,11 +7109,65 @@
   "app.settings.developer-mode-enabled": {
     "message": "開發人員模式已啟用。"
   },
+  "app.settings.developer.feature-flags-section-title": {
+    "message": "功能旗標"
+  },
+  "app.settings.developer.simulate-offline": {
+    "message": "模擬斷線"
+  },
+  "app.settings.developer.simulate-offline-description": {
+    "message": "在目前工作階段顯示斷線頁面和連線狀態提示，關閉後恢復正常網路狀態。"
+  },
   "app.settings.downloading": {
     "message": "正在下載 v{version}"
   },
+  "app.settings.feature-flags.advanced-filters-collapsed": {
+    "message": "預設摺疊進階篩選"
+  },
+  "app.settings.feature-flags.always-show-app-controls": {
+    "message": "一律顯示應用程式控制項"
+  },
+  "app.settings.feature-flags.auto-install-dependencies": {
+    "message": "自動安裝相依項"
+  },
+  "app.settings.feature-flags.i18n-debug": {
+    "message": "翻譯偵錯"
+  },
+  "app.settings.feature-flags.page-path": {
+    "message": "頁面路徑"
+  },
+  "app.settings.feature-flags.page-transitions": {
+    "message": "頁面切換動畫"
+  },
+  "app.settings.feature-flags.project-background": {
+    "message": "專案背景"
+  },
   "app.settings.feature-flags.reset-to-default": {
     "message": "恢復預設值"
+  },
+  "app.settings.feature-flags.server-project-qa": {
+    "message": "伺服器專案問答"
+  },
+  "app.settings.feature-flags.server-ram-as-bytes-always-on": {
+    "message": "一律以位元組顯示伺服器記憶體"
+  },
+  "app.settings.feature-flags.show-instance-play-time": {
+    "message": "顯示實例遊玩時間"
+  },
+  "app.settings.feature-flags.show-version-environment-column": {
+    "message": "顯示版本環境欄"
+  },
+  "app.settings.feature-flags.skip-non-essential-warnings": {
+    "message": "略過非必要警告"
+  },
+  "app.settings.feature-flags.skip-unknown-pack-warning": {
+    "message": "略過未知整合包警告"
+  },
+  "app.settings.feature-flags.worlds-in-home": {
+    "message": "在首頁顯示世界"
+  },
+  "app.settings.feature-flags.worlds-tab": {
+    "message": "世界分頁"
   },
   "app.settings.groups.data-privacy": {
     "message": "資料與隱私"
@@ -6689,6 +7265,9 @@
   "app.settings.java.table.version": {
     "message": "版本"
   },
+  "app.settings.java.use-console-java": {
+    "message": "啟動 Minecraft 時使用 java 而不是 javaw"
+  },
   "app.settings.java.view-installed": {
     "message": "查看已安裝 Java"
   },
@@ -6701,11 +7280,17 @@
   "app.settings.privacy.discord-rpc-description": {
     "message": "在 Discord 中顯示你當前使用啟動器或遊玩的狀態。"
   },
+  "app.settings.privacy.section-title": {
+    "message": "隱私與資料分享"
+  },
   "app.settings.privacy.telemetry": {
     "message": "允許遙測"
   },
   "app.settings.privacy.telemetry-description": {
     "message": "傳送匿名每日活躍訊號和脫敏的啟動器錯誤報告。絕不上傳 Minecraft 日誌或賬戶憑據。"
+  },
+  "app.settings.resources.add-minecraft-directory": {
+    "message": "新增 .minecraft 目錄"
   },
   "app.settings.resources.app-cache": {
     "message": "應用程式快取"
@@ -6713,38 +7298,14 @@
   "app.settings.resources.app-directory": {
     "message": "應用程式目錄"
   },
-  "app.settings.resources.wisp-data-directory": {
-    "message": "Wisp 資料目錄"
-  },
   "app.settings.resources.app-directory-description": {
     "message": "啟動器用於儲存全部遊戲檔案的目錄。變更後將在重新啟動啟動器後生效。"
   },
   "app.settings.resources.app-directory-description-portable": {
     "message": "正在以便攜模式運行，所有數據已固定在程序目錄下，無法修改。"
   },
-  "app.settings.resources.minecraft-directories": {
-    "message": "Minecraft 目錄"
-  },
-  "app.settings.resources.minecraft-directories-description": {
-    "message": "新增一或多個供實例使用的外部 .minecraft 資料夾。這些資料夾會與 Wisp 資料分開保存。"
-  },
-  "app.settings.resources.minecraft-directory-mode": {
-    "message": "遊戲目錄模式"
-  },
-  "app.settings.resources.minecraft-directory-mode.isolated": {
-    "message": "版本隔離"
-  },
-  "app.settings.resources.minecraft-directory-mode.shared": {
-    "message": "共用 .minecraft 目錄"
-  },
-  "app.settings.resources.add-minecraft-directory": {
-    "message": "新增 .minecraft 目錄"
-  },
-  "app.settings.resources.select-minecraft-directory": {
-    "message": "選擇 .minecraft 目錄"
-  },
-  "app.settings.resources.remove-minecraft-directory": {
-    "message": "移除 .minecraft 目錄"
+  "app.settings.resources.axolotl-data-directory": {
+    "message": "Axolotl 資料目錄"
   },
   "app.settings.resources.concurrency.manual": {
     "message": "手動"
@@ -6753,7 +7314,7 @@
     "message": "CurseForge 服務"
   },
   "app.settings.resources.curseforge-mirror-description": {
-    "message": "CurseForge 檔案下載。"
+    "message": "CurseForge 搜尋、專案與檔案查詢和檔案下載。CurseForge 失敗或未設定 API Key 時改用 MCIM 鏡像；檔案一律先從官方 CDN 下載。"
   },
   "app.settings.resources.curseforge-restriction-bypass": {
     "message": "自動下載受限的 CurseForge 檔案"
@@ -6782,17 +7343,50 @@
   "app.settings.resources.download-mirrors-description": {
     "message": "為每項服務選擇下載來源。當鏡像來源請求失敗時，將自動退回至官方來源。"
   },
+  "app.settings.resources.experimental": {
+    "message": "實驗性"
+  },
+  "app.settings.resources.force-multiconnection": {
+    "message": "強制多連線下載"
+  },
+  "app.settings.resources.force-multiconnection-description": {
+    "message": "使用更積極的下載邏輯，可能會改善你的下載速度。當你遇到問題時，請考慮啟用這個選項。"
+  },
+  "app.settings.resources.forced-connection-limit": {
+    "message": "實驗性連線數上限"
+  },
+  "app.settings.resources.forced-connection-limit-custom": {
+    "message": "自訂"
+  },
+  "app.settings.resources.forced-connection-limit-description": {
+    "message": "依各檔案剩餘大小的比例分配連線，預設 72。手動下載額度較低時仍遵守該值。提高上限可能增加網路負載與重試。通常來說，上限越高下載速度越快。如果你認為下載速度不夠快，請酌情提升該值。如果起到反作用，請降低該值。"
+  },
   "app.settings.resources.maximum-downloads": {
     "message": "最大同時下載數"
   },
   "app.settings.resources.maximum-downloads-description": {
-    "message": "啟動器同時下載檔案的最大數量。網路連線較差時請降低此值；變更需要重新啟動應用程式後生效。"
+    "message": "自動模式會調整連線額度。強制多連線下載使用實驗性連線數上限；手動設定較低額度時遵守該值。手動調整會立即生效。"
   },
   "app.settings.resources.maximum-writes": {
     "message": "最大同時寫入數"
   },
   "app.settings.resources.maximum-writes-description": {
     "message": "啟動器同時寫入磁碟的最大檔案數。如果經常出現 I/O 錯誤，請降低此值；變更將在重新啟動應用程式後生效。"
+  },
+  "app.settings.resources.minecraft-directories": {
+    "message": "Minecraft 目錄"
+  },
+  "app.settings.resources.minecraft-directories-description": {
+    "message": "新增一或多個供實例使用的外部 .minecraft 資料夾。這些資料夾會與 Axolotl 資料分開保存。"
+  },
+  "app.settings.resources.minecraft-directory-mode": {
+    "message": "遊戲目錄模式"
+  },
+  "app.settings.resources.minecraft-directory-mode.isolated": {
+    "message": "版本隔離"
+  },
+  "app.settings.resources.minecraft-directory-mode.shared": {
+    "message": "共用 .minecraft 目錄"
   },
   "app.settings.resources.minecraft-file-source": {
     "message": "Minecraft 文件、載入器與 Java"
@@ -6822,7 +7416,7 @@
     "message": "Modrinth"
   },
   "app.settings.resources.modrinth-mirror-description": {
-    "message": "Modrinth 檔案下載。"
+    "message": "Modrinth 搜尋、專案與版本查詢和檔案下載。Modrinth 失敗或回應緩慢時改用 MCIM 鏡像；檔案一律先從官方 CDN 下載。"
   },
   "app.settings.resources.mojang-auth-service": {
     "message": "Mojang 認證服務"
@@ -6887,8 +7481,23 @@
   "app.settings.resources.proxy-username-placeholder": {
     "message": "使用者名稱（可選）"
   },
+  "app.settings.resources.remove-minecraft-directory": {
+    "message": "移除 .minecraft 目錄"
+  },
   "app.settings.resources.reset-import-directory": {
     "message": "使用系統 Downloads 資料夾"
+  },
+  "app.settings.resources.sections.data-storage": {
+    "message": "資料目錄與快取"
+  },
+  "app.settings.resources.sections.download-behavior": {
+    "message": "下載行為"
+  },
+  "app.settings.resources.sections.missing-content": {
+    "message": "缺少的內容"
+  },
+  "app.settings.resources.sections.network-authentication": {
+    "message": "網路驗證"
   },
   "app.settings.resources.select-directory": {
     "message": "選擇新的應用程式目錄"
@@ -6896,8 +7505,14 @@
   "app.settings.resources.select-import-directory": {
     "message": "選擇監控目錄"
   },
+  "app.settings.resources.select-minecraft-directory": {
+    "message": "選擇 .minecraft 目錄"
+  },
   "app.settings.resources.source.automatic": {
     "message": "自動（推薦）"
+  },
+  "app.settings.resources.source.mcim": {
+    "message": "優先 MCIM"
   },
   "app.settings.resources.source.mojang-mirror-preferred": {
     "message": "優先 Fallen Proxy"
@@ -7112,17 +7727,8 @@
   "app.settings.updates.channel.beta-description": {
     "message": "包含最新功能的新更新，但穩定性較低，更新頻率更快。"
   },
-  "app.settings.updates.channel.copy-database": {
-    "message": "複製資料庫"
-  },
-  "app.settings.updates.channel.copy-database-description": {
-    "message": "為避免出現問題，Beta 版將使用獨立的資料儲存，以免影響正式版的正常運作。這看起來是你第一次使用 Beta 版，是否要將穩定版的資料複製到 Beta 版？此操作無法自動還原。"
-  },
-  "app.settings.updates.channel.copy-database-title": {
-    "message": "將 Release 資料複製到 Beta？"
-  },
   "app.settings.updates.channel.description": {
-    "message": "選擇 Wisp 接收的啟動器版本。"
+    "message": "選擇 Axolotl 接收的啟動器版本。"
   },
   "app.settings.updates.channel.label": {
     "message": "管道"
@@ -7134,7 +7740,7 @@
     "message": "穩定且經過測試的新功能與修正，更新頻率較慢。"
   },
   "app.settings.updates.channel.restart-description": {
-    "message": "立即重新啟動 Wisp 以開始使用新的更新管道，或稍後手動重新啟動。"
+    "message": "立即重新啟動 Axolotl 以開始使用新的更新管道，或稍後手動重新啟動。"
   },
   "app.settings.updates.channel.restart-development-description": {
     "message": "手動重新啟動開發工作階段後，新的更新管道才會生效。"
@@ -7148,59 +7754,8 @@
   "app.settings.updates.channel.restart-title": {
     "message": "需要重新啟動"
   },
-  "app.settings.updates.channel.start-empty": {
-    "message": "從空白資料庫開始"
-  },
   "app.settings.updates.channel.title": {
     "message": "更新管道"
-  },
-  "app.settings.updates.database-isolation.active": {
-    "message": "正在使用"
-  },
-  "app.settings.updates.database-isolation.beta": {
-    "message": "Beta 資料庫"
-  },
-  "app.settings.updates.database-isolation.current-database": {
-    "message": "目前正在使用的資料庫"
-  },
-  "app.settings.updates.database-isolation.description": {
-    "message": "Release 和 Beta 使用彼此獨立的資料庫，因此測試 Beta 不會變更 Release 資料。"
-  },
-  "app.settings.updates.database-isolation.release": {
-    "message": "Release 資料庫"
-  },
-  "app.settings.updates.database-isolation.title": {
-    "message": "資料庫隔離"
-  },
-  "app.settings.updates.database-operation.active-target": {
-    "message": "無法覆寫目前正在使用的資料庫。請先重新啟動 Wisp 並切換更新管道。"
-  },
-  "app.settings.updates.database-operation.beta-to-release": {
-    "message": "從 Beta 複製到 Release"
-  },
-  "app.settings.updates.database-operation.cancel": {
-    "message": "取消"
-  },
-  "app.settings.updates.database-operation.confirm": {
-    "message": "覆寫資料庫"
-  },
-  "app.settings.updates.database-operation.confirm-description": {
-    "message": "這會用 {source} 資料庫的內容完整取代未使用的 {target} 資料庫。此操作無法復原。"
-  },
-  "app.settings.updates.database-operation.confirm-title": {
-    "message": "覆寫資料庫？"
-  },
-  "app.settings.updates.database-operation.failed": {
-    "message": "無法複製資料庫。請確認 Wisp 未在使用目標資料庫。"
-  },
-  "app.settings.updates.database-operation.label": {
-    "message": "資料庫操作"
-  },
-  "app.settings.updates.database-operation.release-to-beta": {
-    "message": "從 Release 複製到 Beta"
-  },
-  "app.settings.updates.database-operation.success": {
-    "message": "已成功將 {source} 複製到 {target}。"
   },
   "app.settings.updates.check": {
     "message": "檢查更新"
@@ -7213,15 +7768,6 @@
   },
   "app.settings.updates.current-version": {
     "message": "目前版本 {version}"
-  },
-  "app.settings.updates.latest-version": {
-    "message": "最新 {channel} 版本：{version}"
-  },
-  "app.settings.updates.latest-version-unavailable": {
-    "message": "最新版本暫時無法取得"
-  },
-  "app.settings.updates.latest-version-loading": {
-    "message": "正在取得"
   },
   "app.settings.updates.disabled": {
     "message": "此組建已停用更新功能。"
@@ -7237,6 +7783,15 @@
   },
   "app.settings.updates.immediate-fetch.beta-description": {
     "message": "Beta 更新一律立即可用。"
+  },
+  "app.settings.updates.latest-version": {
+    "message": "最新 {channel} 版本：{version}"
+  },
+  "app.settings.updates.latest-version-loading": {
+    "message": "正在取得"
+  },
+  "app.settings.updates.latest-version-unavailable": {
+    "message": "最新版本暫時無法取得"
   },
   "app.settings.updates.offline": {
     "message": "請連線至網際網路後再檢查更新。"
@@ -7260,7 +7815,7 @@
     "message": "只有透過加密簽章驗證的更新才會被安裝。"
   },
   "app.settings.updates.up-to-date": {
-    "message": "Wisp 已是最新版本。"
+    "message": "Axolotl 已是最新版本。"
   },
   "app.sidebar.collapse": {
     "message": "收起邊欄"
@@ -7318,6 +7873,12 @@
   },
   "app.skins.modal.edit-title": {
     "message": "編輯外觀"
+  },
+  "app.skins.modal.export-texture-button": {
+    "message": "匯出材質"
+  },
+  "app.skins.modal.export-texture-failed": {
+    "message": "匯出外觀材質失敗（HTTP {status}）。"
   },
   "app.skins.modal.make-edit-first-tooltip": {
     "message": "請先對外觀進行編輯！"
@@ -7403,14 +7964,14 @@
   "app.skins.section.tiny-takeover": {
     "message": "小鬼當家"
   },
-  "app.skins.sign-in.wisp-alt": {
-    "message": "WispLauncher"
+  "app.skins.sign-in.axolotl-alt": {
+    "message": "Axolotl Launcher"
   },
   "app.skins.sign-in.button": {
     "message": "登入"
   },
   "app.skins.sign-in.description": {
-    "message": "請登入你的 Minecraft 帳號以使用 WispLauncher 的外觀管理功能。"
+    "message": "請登入你的 Minecraft 帳號以使用 Axolotl Launcher 的外觀管理功能。"
   },
   "app.skins.sign-in.title": {
     "message": "請登入"
@@ -7436,12 +7997,6 @@
   "app.splash.updating-app-directory": {
     "message": "正在更新應用程式目錄……"
   },
-  "app.symlink-capability.unsupported": {
-    "message": "系統不支持軟連結。"
-  },
-  "app.symlink-capability.unsupported.title": {
-    "message": "軟連結不支持"
-  },
   "app.symlink-warning.delete.body": {
     "message": "刪除此實例只會移除啟動器條目。「{path}」中的原始檔案將保留。"
   },
@@ -7459,6 +8014,213 @@
   },
   "app.symlink-warning.write.header": {
     "message": "共享實例"
+  },
+  "app.theme-suite.activate": {
+    "message": "使用"
+  },
+  "app.theme-suite.active-badge": {
+    "message": "已啟用"
+  },
+  "app.theme-suite.archive-filter": {
+    "message": "主題套件壓縮檔"
+  },
+  "app.theme-suite.archive-hint": {
+    "message": "選擇要安裝的主題套件壓縮檔（.zip）。"
+  },
+  "app.theme-suite.archive-limit": {
+    "message": "壓縮檔最大為 {size}。"
+  },
+  "app.theme-suite.back": {
+    "message": "返回"
+  },
+  "app.theme-suite.background": {
+    "message": "背景"
+  },
+  "app.theme-suite.built-in-description": {
+    "message": "預設的 Axolotl 配色，跟隨所選的淺色、深色或 OLED 模式。"
+  },
+  "app.theme-suite.built-in-name": {
+    "message": "內建主題"
+  },
+  "app.theme-suite.capability-pages": {
+    "message": "頁面"
+  },
+  "app.theme-suite.capability-styles": {
+    "message": "樣式"
+  },
+  "app.theme-suite.capability-tokens": {
+    "message": "色彩權杖"
+  },
+  "app.theme-suite.change-archive": {
+    "message": "更換檔案"
+  },
+  "app.theme-suite.choose-archive": {
+    "message": "選擇檔案"
+  },
+  "app.theme-suite.close": {
+    "message": "關閉"
+  },
+  "app.theme-suite.colors-description": {
+    "message": "調整{theme}模式下的顏色。儲存後將切換到自訂顏色。"
+  },
+  "app.theme-suite.colors-preview": {
+    "message": "預覽"
+  },
+  "app.theme-suite.colors-preview-text": {
+    "message": "敏捷的棕色狐狸跳過了懶狗。"
+  },
+  "app.theme-suite.colors-title": {
+    "message": "自訂顏色"
+  },
+  "app.theme-suite.custom-colors": {
+    "message": "自訂顏色"
+  },
+  "app.theme-suite.custom-colors-description": {
+    "message": "自行選擇背景、面板和文字顏色。"
+  },
+  "app.theme-suite.description": {
+    "message": "選擇啟動器的外觀。主題套件可以自帶顏色、樣式和頁面。"
+  },
+  "app.theme-suite.done": {
+    "message": "完成"
+  },
+  "app.theme-suite.engine-label": {
+    "message": "需要 Axolotl {version}"
+  },
+  "app.theme-suite.export-snapshot": {
+    "message": "匯出快照"
+  },
+  "app.theme-suite.export-snapshot-done": {
+    "message": "外觀快照已匯出。"
+  },
+  "app.theme-suite.export-snapshot-failed": {
+    "message": "無法匯出快照：{error}"
+  },
+  "app.theme-suite.exporting-snapshot": {
+    "message": "正在匯出…"
+  },
+  "app.theme-suite.import-description": {
+    "message": "主題套件是包含 manifest.json 檔案的 .zip 壓縮檔，用於描述其顏色、樣式和頁面。"
+  },
+  "app.theme-suite.import-pack": {
+    "message": "匯入套件"
+  },
+  "app.theme-suite.import-title": {
+    "message": "匯入主題套件"
+  },
+  "app.theme-suite.install": {
+    "message": "安裝"
+  },
+  "app.theme-suite.install-failed": {
+    "message": "主題套件安裝失敗。"
+  },
+  "app.theme-suite.installed-title": {
+    "message": "已安裝的主題套件"
+  },
+  "app.theme-suite.installing": {
+    "message": "正在安裝…"
+  },
+  "app.theme-suite.invalid-archive": {
+    "message": "只能安裝包含有效 manifest.json 檔案的 .zip 壓縮檔。"
+  },
+  "app.theme-suite.load-failed": {
+    "message": "主題套件載入失敗。"
+  },
+  "app.theme-suite.loading": {
+    "message": "正在載入主題套件…"
+  },
+  "app.theme-suite.missing-pack-text": {
+    "message": "主題包「{packId}」已不再安裝，已改用內建主題。"
+  },
+  "app.theme-suite.missing-pack-title": {
+    "message": "主題包無法使用"
+  },
+  "app.theme-suite.no-archive-chosen": {
+    "message": "尚未選擇壓縮檔。"
+  },
+  "app.theme-suite.no-description": {
+    "message": "未提供描述。"
+  },
+  "app.theme-suite.no-packs": {
+    "message": "尚未安裝主題套件。匯入一個套件開始使用。"
+  },
+  "app.theme-suite.overview-description": {
+    "message": "選擇啟動器使用的顏色和樣式。"
+  },
+  "app.theme-suite.overview-title": {
+    "message": "主題來源"
+  },
+  "app.theme-suite.pack-permissions": {
+    "message": "權限"
+  },
+  "app.theme-suite.page.error": {
+    "message": "主題頁面載入失敗。"
+  },
+  "app.theme-suite.page.loading": {
+    "message": "正在載入主題頁面…"
+  },
+  "app.theme-suite.page.missing": {
+    "message": "該主題包或頁面尚未安裝。"
+  },
+  "app.theme-suite.page.title": {
+    "message": "主題包頁面"
+  },
+  "app.theme-suite.page.unavailable": {
+    "message": "主題頁面無法使用"
+  },
+  "app.theme-suite.permission-instances-logs": {
+    "message": "讀取實例日誌"
+  },
+  "app.theme-suite.permission-instances-read": {
+    "message": "讀取實例"
+  },
+  "app.theme-suite.permission-network": {
+    "message": "網路存取"
+  },
+  "app.theme-suite.permission-storage": {
+    "message": "本機儲存"
+  },
+  "app.theme-suite.preview-title": {
+    "message": "準備安裝"
+  },
+  "app.theme-suite.remove-pack": {
+    "message": "移除"
+  },
+  "app.theme-suite.remove-pack-cancel": {
+    "message": "保留套件"
+  },
+  "app.theme-suite.remove-pack-confirm": {
+    "message": "移除 {name}？此操作無法復原。"
+  },
+  "app.theme-suite.remove-pack-data": {
+    "message": "同時刪除套件儲存的資料"
+  },
+  "app.theme-suite.reset-colors": {
+    "message": "重設"
+  },
+  "app.theme-suite.save-colors": {
+    "message": "儲存"
+  },
+  "app.theme-suite.size-label": {
+    "message": "大小：{size}"
+  },
+  "app.theme-suite.surface": {
+    "message": "面板"
+  },
+  "app.theme-suite.text": {
+    "message": "文字"
+  },
+  "app.theme-suite.theme-dark": {
+    "message": "深色"
+  },
+  "app.theme-suite.theme-light": {
+    "message": "淺色"
+  },
+  "app.theme-suite.title": {
+    "message": "主題套件"
+  },
+  "app.theme-suite.version-label": {
+    "message": "版本 {version}"
   },
   "app.translation-settings.ai-model": {
     "message": "文字模型"
@@ -7511,6 +8273,9 @@
   "app.translation-settings.display-mode.translation-only": {
     "message": "僅譯文"
   },
+  "app.translation-settings.display-section-title": {
+    "message": "翻譯顯示"
+  },
   "app.translation-settings.google-ip-pool": {
     "message": "可用: {count}"
   },
@@ -7522,6 +8287,9 @@
   },
   "app.translation-settings.provider.ai": {
     "message": "AI 模型"
+  },
+  "app.translation-settings.provider.bili-index-translate": {
+    "message": "嗶哩嗶哩 Index 翻譯"
   },
   "app.translation-settings.provider.deepl": {
     "message": "DeepL 翻譯"
@@ -7632,16 +8400,16 @@
     "message": "此版本暫未內建更新公告，請前往官網查看完整更新日誌。"
   },
   "app.update-announcement.unknown-title": {
-    "message": "WispLauncher 已更新"
+    "message": "Axolotl Launcher 已更新"
   },
   "app.update-announcement.version": {
     "message": "版本 {version}"
   },
   "app.update-popup.body.download-complete": {
-    "message": "WispLauncher v{version} 已完成下載！立即重新載入以更新，或在關閉 WispLauncher 時自動更新。"
+    "message": "Axolotl Launcher v{version} 已完成下載！立即重新載入以更新，或在關閉 Axolotl Launcher 時自動更新。"
   },
   "app.update-popup.body.metered": {
-    "message": "WispLauncher v{version} 現已推出！由於你目前使用的是計量付費網路，我們並未自動下載更新。"
+    "message": "Axolotl Launcher v{version} 現已推出！由於你目前使用的是計量付費網路，我們並未自動下載更新。"
   },
   "app.update-popup.changelog": {
     "message": "更新日誌"
@@ -7671,7 +8439,7 @@
     "message": "正在安裝版本 {version}"
   },
   "app.warning.running-as-admin": {
-    "message": "Wisp 正在以系統管理員身分執行。此模式無法拖曳匯入檔案，請以一般權限重新啟動啟動器。"
+    "message": "Axolotl 正在以系統管理員身分執行。此模式無法拖曳匯入檔案，請以一般權限重新啟動啟動器。"
   },
   "app.world-editor.allow-commands.label": {
     "message": "允許作弊"
@@ -8118,7 +8886,7 @@
     "message": "光影包"
   },
   "drop.help.title": {
-    "message": "我可以拖入什麼到 Wisp？"
+    "message": "我可以拖入什麼到 Axolotl？"
   },
   "drop.help.worlds-desc": {
     "message": "拖放存檔文件夾來導入到實例。"
@@ -8128,90 +8896,6 @@
   },
   "drop.help.worlds-title": {
     "message": "存檔"
-  },
-  "friends.action.add-friend": {
-    "message": "新增好友"
-  },
-  "friends.action.view-friend-requests": {
-    "message": "{count} 個好友{count, plural, other {邀請}}"
-  },
-  "friends.add-friend.submit": {
-    "message": "送出好友邀請"
-  },
-  "friends.add-friend.title": {
-    "message": "新增好友"
-  },
-  "friends.add-friend.username.description": {
-    "message": "這可能與對方的 Minecraft 使用者名稱不同！"
-  },
-  "friends.add-friend.username.placeholder": {
-    "message": "輸入 Modrinth 使用者名稱..."
-  },
-  "friends.add-friend.username.title": {
-    "message": "你好友的 Modrinth 使用者名稱是什麼？"
-  },
-  "friends.add-friends-to-share": {
-    "message": "<link>新增好友</link>即可查看他們正在玩什麼！"
-  },
-  "friends.friend.cancel-request": {
-    "message": "取消請求"
-  },
-  "friends.friend.remove-friend": {
-    "message": "移除好友"
-  },
-  "friends.friend.request-sent": {
-    "message": "已送出好友邀請"
-  },
-  "friends.friend.view-profile": {
-    "message": "查看個人檔案"
-  },
-  "friends.heading": {
-    "message": "好友"
-  },
-  "friends.heading.active": {
-    "message": "活躍中"
-  },
-  "friends.heading.offline": {
-    "message": "離線"
-  },
-  "friends.heading.online": {
-    "message": "線上"
-  },
-  "friends.heading.pending": {
-    "message": "待處理"
-  },
-  "friends.no-friends-match": {
-    "message": "找不到相符「{query}」的好友"
-  },
-  "friends.requests.accept": {
-    "message": "接受"
-  },
-  "friends.requests.cancel": {
-    "message": "取消"
-  },
-  "friends.requests.ignore": {
-    "message": "略過"
-  },
-  "friends.requests.incoming": {
-    "message": "{username} 向你送出了好友邀請"
-  },
-  "friends.requests.none": {
-    "message": "暫無待處理的好友邀請 :C"
-  },
-  "friends.requests.outgoing": {
-    "message": "你向 {username} 送出了好友邀請"
-  },
-  "friends.requests.title": {
-    "message": "查看好友邀請"
-  },
-  "friends.search-friends-placeholder": {
-    "message": "搜尋好友..."
-  },
-  "friends.section.heading": {
-    "message": "{title} — {count}"
-  },
-  "friends.sign-in-to-add-friends": {
-    "message": "<link>登入 Modrinth 帳號</link>即可新增好友並查看他們正在玩什麼！"
   },
   "instance.add-server.add-and-play": {
     "message": "新增並遊玩"
@@ -8264,8 +8948,23 @@
   "instance.files.studio.delete": {
     "message": "移至回收站"
   },
-  "instance.files.studio.editor-loading": {
-    "message": "正在載入編輯器……"
+  "instance.files.studio.discard-image-confirm": {
+    "message": "捨棄"
+  },
+  "instance.files.studio.discard-image-description": {
+    "message": "圖片有尚未儲存的修改，開啟其他檔案會捨棄這些修改。"
+  },
+  "instance.files.studio.discard-image-keep": {
+    "message": "繼續編輯"
+  },
+  "instance.files.studio.discard-image-title": {
+    "message": "捨棄圖片編輯？"
+  },
+  "instance.files.studio.edit-conflict": {
+    "message": "此檔案在開啟後已被外部修改，編輯內容未儲存。"
+  },
+  "instance.files.studio.edit-deleted": {
+    "message": "此檔案在編輯儲存前已被刪除。"
   },
   "instance.files.studio.empty-description": {
     "message": "從資源管理器開啟檔案。"
@@ -8327,6 +9026,9 @@
   "instance.files.studio.not-text-file": {
     "message": "此檔案不是文字檔案，無法在 Studio 中開啟。"
   },
+  "instance.files.studio.open-in-schematic-workshop": {
+    "message": "使用「投影工坊」開啟"
+  },
   "instance.files.studio.open-in-system": {
     "message": "從系統中開啟"
   },
@@ -8338,6 +9040,33 @@
   },
   "instance.files.studio.paste": {
     "message": "貼上"
+  },
+  "instance.files.studio.preview-actual-size": {
+    "message": "實際大小"
+  },
+  "instance.files.studio.preview-edit": {
+    "message": "編輯"
+  },
+  "instance.files.studio.preview-failed": {
+    "message": "無法預覽此檔案。"
+  },
+  "instance.files.studio.preview-fit": {
+    "message": "符合視窗"
+  },
+  "instance.files.studio.preview-loading": {
+    "message": "正在載入預覽……"
+  },
+  "instance.files.studio.preview-save": {
+    "message": "儲存"
+  },
+  "instance.files.studio.preview-tools": {
+    "message": "圖片編輯工具"
+  },
+  "instance.files.studio.preview-zoom-in": {
+    "message": "放大"
+  },
+  "instance.files.studio.preview-zoom-out": {
+    "message": "縮小"
   },
   "instance.files.studio.save-failed": {
     "message": "無法儲存檔案"
@@ -8630,15 +9359,6 @@
   "instance.settings.tabs.window.fullscreen.description": {
     "message": "使遊戲啟動時進入全螢幕模式（透過 options.txt）。"
   },
-  "instance.settings.tabs.window.maximize-window": {
-    "message": "最大化視窗"
-  },
-  "instance.settings.tabs.window.maximize-window.description": {
-    "message": "啟動時最大化 Minecraft 視窗。"
-  },
-  "instance.settings.tabs.window.maximize-window.unsupported": {
-    "message": "目前的作業系統暫不支援。"
-  },
   "instance.settings.tabs.window.height": {
     "message": "高度"
   },
@@ -8647,6 +9367,15 @@
   },
   "instance.settings.tabs.window.height.enter": {
     "message": "輸入高度..."
+  },
+  "instance.settings.tabs.window.maximize-window": {
+    "message": "最大化視窗"
+  },
+  "instance.settings.tabs.window.maximize-window.description": {
+    "message": "啟動時最大化 Minecraft 視窗。"
+  },
+  "instance.settings.tabs.window.maximize-window.unsupported": {
+    "message": "目前的作業系統暫不支援。"
   },
   "instance.settings.tabs.window.width": {
     "message": "寬度"
@@ -9042,7 +9771,7 @@
     "message": "{count} 個精確選擇"
   },
   "instance.upgrade.customize.custom.description": {
-    "message": "為所選內容固定精確版本，其餘相依關係由 Wisp 求解。"
+    "message": "為所選內容固定精確版本，其餘相依關係由 Axolotl 求解。"
   },
   "instance.upgrade.customize.custom.discard-switch": {
     "message": "捨棄並切換"
@@ -9147,7 +9876,7 @@
     "message": "繼續前請處理自訂衝突。"
   },
   "instance.upgrade.customize.search-limit.body": {
-    "message": "Wisp 無法在搜尋上限內找到方案。請放寬一項自訂選擇。"
+    "message": "Axolotl 無法在搜尋上限內找到方案。請放寬一項自訂選擇。"
   },
   "instance.upgrade.customize.search-limit.title": {
     "message": "已達搜尋上限"
@@ -9701,6 +10430,9 @@
   "minecraft-account.copy-uuid": {
     "message": "複製 UUID"
   },
+  "minecraft-account.drag-to-reorder": {
+    "message": "拖曳以調整順序，或按住 Alt 使用方向鍵移動"
+  },
   "minecraft-account.label": {
     "message": "Minecraft 帳號"
   },
@@ -9901,392 +10633,5 @@
   },
   "unknown-pack-warning-modal.warning.title": {
     "message": "未知檔案警告"
-  },
-  "app.instance.dependencies.all-sources": {
-    "message": "所有來源"
-  },
-  "app.instance.dependencies.all-statuses": {
-    "message": "所有狀態"
-  },
-  "app.instance.dependencies.all-types": {
-    "message": "所有類型"
-  },
-  "app.instance.dependencies.cycle": {
-    "message": "循環依賴"
-  },
-  "app.instance.dependencies.cycle-reference": {
-    "message": "循環依賴在此繼續"
-  },
-  "app.instance.dependencies.direct-dependencies": {
-    "message": "直接依賴"
-  },
-  "app.instance.dependencies.direct-dependents": {
-    "message": "直接依賴方"
-  },
-  "app.instance.dependencies.disabled": {
-    "message": "已停用"
-  },
-  "app.instance.dependencies.file": {
-    "message": "檔案 {file}"
-  },
-  "app.instance.dependencies.graph-hint": {
-    "message": "拖曳畫布以瀏覽關係；拖曳卡片可調整配置。"
-  },
-  "app.instance.dependencies.graph-view": {
-    "message": "關係圖"
-  },
-  "app.instance.dependencies.header": {
-    "message": "依賴關係"
-  },
-  "app.instance.dependencies.isolated-summary": {
-    "message": "{count, number} 個孤立項目未顯示在關係圖中。"
-  },
-  "app.instance.dependencies.local-discovered": {
-    "message": "本機發現"
-  },
-  "app.instance.dependencies.missing": {
-    "message": "遺失"
-  },
-  "app.instance.dependencies.no-content": {
-    "message": "沒有可分析的內容。"
-  },
-  "app.instance.dependencies.no-dependencies": {
-    "message": "找不到依賴關係。"
-  },
-  "app.instance.dependencies.no-graph-relations": {
-    "message": "目前篩選條件下沒有可顯示的關係。"
-  },
-  "app.instance.dependencies.graph-direction": {
-    "message": "箭頭從依賴方指向它使用的內容。"
-  },
-  "app.instance.dependencies.no-matches": {
-    "message": "沒有依賴項符合這些篩選條件。"
-  },
-  "app.instance.dependencies.only-related": {
-    "message": "只顯示相關內容"
-  },
-  "app.instance.dependencies.orphaned": {
-    "message": "孤立依賴"
-  },
-  "app.instance.dependencies.pack-managed": {
-    "message": "由模組包管理"
-  },
-  "app.instance.dependencies.reference": {
-    "message": "在其他位置被引用"
-  },
-  "app.instance.dependencies.required-by": {
-    "message": "依賴方"
-  },
-  "app.instance.dependencies.requires": {
-    "message": "依賴項"
-  },
-  "app.instance.dependencies.reset-zoom": {
-    "message": "重設關係圖檢視"
-  },
-  "app.instance.dependencies.search": {
-    "message": "搜尋依賴項……"
-  },
-  "app.instance.dependencies.show-isolated": {
-    "message": "顯示孤立內容"
-  },
-  "app.instance.dependencies.source": {
-    "message": "來源"
-  },
-  "app.instance.dependencies.stats": {
-    "message": "{nodes, number} 個項目，{edges, number} 個關係"
-  },
-  "app.instance.dependencies.status": {
-    "message": "狀態"
-  },
-  "app.instance.dependencies.tree-view": {
-    "message": "依賴樹"
-  },
-  "app.instance.dependencies.unresolved": {
-    "message": "未解析"
-  },
-  "app.instance.dependencies.unresolved-label": {
-    "message": "依賴詳細資料無法使用。"
-  },
-  "app.instance.dependencies.user-added": {
-    "message": "使用者新增"
-  },
-  "app.instance.dependencies.version": {
-    "message": "版本 {version}"
-  },
-  "app.instance.dependencies.zoom-in": {
-    "message": "放大"
-  },
-  "app.instance.dependencies.zoom-out": {
-    "message": "縮小"
-  },
-  "app.appearance-settings.sections.advanced-interface": {
-    "message": "進階介面"
-  },
-  "app.appearance-settings.sections.content-behavior": {
-    "message": "內容行為"
-  },
-  "app.appearance-settings.sections.home-navigation": {
-    "message": "首頁與導覽"
-  },
-  "app.settings.defaults.sections.after-launch": {
-    "message": "啟動後行為"
-  },
-  "app.settings.defaults.sections.environment": {
-    "message": "環境變數"
-  },
-  "app.settings.defaults.sections.launch-hooks": {
-    "message": "啟動掛鉤"
-  },
-  "app.settings.defaults.sections.window-behavior": {
-    "message": "視窗行為"
-  },
-  "app.settings.developer.feature-flags-section-title": {
-    "message": "功能旗標"
-  },
-  "app.settings.privacy.section-title": {
-    "message": "隱私與資料分享"
-  },
-  "app.settings.resources.sections.data-storage": {
-    "message": "資料目錄與快取"
-  },
-  "app.settings.resources.sections.download-behavior": {
-    "message": "下載行為"
-  },
-  "app.settings.resources.sections.missing-content": {
-    "message": "缺少的內容"
-  },
-  "app.settings.resources.sections.network-authentication": {
-    "message": "網路驗證"
-  },
-  "app.translation-settings.display-section-title": {
-    "message": "翻譯顯示"
-  },
-  "app.settings.feature-flags.project-background": {
-    "message": "專案背景"
-  },
-  "app.settings.feature-flags.page-path": {
-    "message": "頁面路徑"
-  },
-  "app.settings.feature-flags.worlds-tab": {
-    "message": "世界分頁"
-  },
-  "app.settings.feature-flags.worlds-in-home": {
-    "message": "在首頁顯示世界"
-  },
-  "app.settings.feature-flags.server-project-qa": {
-    "message": "伺服器專案問答"
-  },
-  "app.settings.feature-flags.show-version-environment-column": {
-    "message": "顯示版本環境欄"
-  },
-  "app.settings.feature-flags.server-ram-as-bytes-always-on": {
-    "message": "一律以位元組顯示伺服器記憶體"
-  },
-  "app.settings.feature-flags.always-show-app-controls": {
-    "message": "一律顯示應用程式控制項"
-  },
-  "app.settings.feature-flags.skip-non-essential-warnings": {
-    "message": "略過非必要警告"
-  },
-  "app.settings.feature-flags.skip-unknown-pack-warning": {
-    "message": "略過未知整合包警告"
-  },
-  "app.settings.feature-flags.i18n-debug": {
-    "message": "翻譯偵錯"
-  },
-  "app.settings.feature-flags.show-instance-play-time": {
-    "message": "顯示實例遊玩時間"
-  },
-  "app.settings.feature-flags.page-transitions": {
-    "message": "頁面切換動畫"
-  },
-  "app.settings.feature-flags.advanced-filters-collapsed": {
-    "message": "預設摺疊進階篩選"
-  },
-  "app.settings.feature-flags.auto-install-dependencies": {
-    "message": "自動安裝相依項"
-  },
-  "app.mctier-consent.agree": {
-    "message": "同意並繼續"
-  },
-  "app.mctier-consent.decline": {
-    "message": "暫不"
-  },
-  "app.mctier-consent.intro": {
-    "message": "此功能使用公開的信令協定連線 MCTier 房間。請先在下方檢視相關說明。"
-  },
-  "app.mctier-consent.permissions": {
-    "message": "房間會與其他成員交換你的暱稱、連線識別碼和訊息。請遵守房間規則，只加入你信任的大廳。"
-  },
-  "app.mctier-consent.source": {
-    "message": "基於青雲製作_彭明航（MCTier Team）的 MCTier 專案。Wisp 獨立實作該協定，不包含 MCTier 原始碼。"
-  },
-  "app.mctier-consent.source-link": {
-    "message": "檢視 MCTier 專案"
-  },
-  "app.mctier-consent.title": {
-    "message": "MCTier 相容房間"
-  },
-  "app.mctier.accept": {
-    "message": "接受"
-  },
-  "app.mctier.chat-placeholder": {
-    "message": "傳送訊息"
-  },
-  "app.mctier.chat-title": {
-    "message": "房間聊天"
-  },
-  "app.mctier.connect": {
-    "message": "連線"
-  },
-  "app.mctier.consent-notice": {
-    "message": "連線房間前請檢視並接受 MCTier 聲明。"
-  },
-  "app.mctier.decline": {
-    "message": "拒絕"
-  },
-  "app.mctier.disable-screen": {
-    "message": "停止共用"
-  },
-  "app.mctier.disable-voice": {
-    "message": "離開語音"
-  },
-  "app.mctier.disconnect": {
-    "message": "中斷連線"
-  },
-  "app.mctier.download-easytier": {
-    "message": "下載 EasyTier"
-  },
-  "app.mctier.easytier-nodes": {
-    "message": "EasyTier 節點（每行一個）"
-  },
-  "app.mctier.easytier-version": {
-    "message": "版本"
-  },
-  "app.mctier.empty-chat": {
-    "message": "尚無訊息。"
-  },
-  "app.mctier.enable-screen": {
-    "message": "共用螢幕"
-  },
-  "app.mctier.enable-voice": {
-    "message": "加入語音"
-  },
-  "app.mctier.files-title": {
-    "message": "檔案共用"
-  },
-  "app.mctier.join-title": {
-    "message": "加入或建立房間"
-  },
-  "app.mctier.lobby-name": {
-    "message": "大廳名稱"
-  },
-  "app.mctier.lobby-password": {
-    "message": "大廳密碼（選填）"
-  },
-  "app.mctier.media-error": {
-    "message": "媒體錯誤"
-  },
-  "app.mctier.no-files": {
-    "message": "尚無接收的檔案。"
-  },
-  "app.mctier.player-name": {
-    "message": "玩家名稱"
-  },
-  "app.mctier.review-notice": {
-    "message": "檢視聲明"
-  },
-  "app.mctier.save": {
-    "message": "儲存"
-  },
-  "app.mctier.send": {
-    "message": "傳送"
-  },
-  "app.mctier.send-file": {
-    "message": "傳送檔案"
-  },
-  "app.mctier.server-url": {
-    "message": "信令伺服器"
-  },
-  "app.mctier.status-connected": {
-    "message": "已連線"
-  },
-  "app.mctier.status-connecting": {
-    "message": "連線中"
-  },
-  "app.mctier.status-disconnected": {
-    "message": "未連線"
-  },
-  "app.mctier.title": {
-    "message": "MCTier 相容房間"
-  },
-  "app.mctier.use-easytier": {
-    "message": "使用 EasyTier 虛擬網路"
-  },
-  "app.mctier.use-easytier-desc": {
-    "message": "先組建虛擬區域網路，讓玩家無需中央伺服器即可跨網路連線。"
-  },
-  "app.mctier.virtual-ip": {
-    "message": "虛擬 IP"
-  },
-  "app.mctier.virtual-ip-label": {
-    "message": "虛擬 IP"
-  },
-  "app.mctier.voice-title": {
-    "message": "語音頻道"
-  },
-  "app.mctier.direct-connect-title": {
-    "message": "IPv6 直連"
-  },
-  "app.mctier.my-invite-code": {
-    "message": "你的邀請碼（傳送給對方）"
-  },
-  "app.mctier.no-public-ipv6": {
-    "message": "未偵測到公网 IPv6 —— 目前網路無法使用邀請碼。"
-  },
-  "app.mctier.peer-invite-code": {
-    "message": "對方的邀請碼（選填）"
-  },
-  "app.mctier.strategy-label": {
-    "message": "連線方式"
-  },
-  "app.multiplayer.provider.mctier": {
-    "message": "MCTier 房間"
-  },
-  "app.ipv6.connect": {
-    "message": "用邀請碼連線"
-  },
-  "app.ipv6.disconnect": {
-    "message": "中斷連線"
-  },
-  "app.ipv6.my-code": {
-    "message": "你的邀請碼（傳送給對方）"
-  },
-  "app.ipv6.no-public": {
-    "message": "目前網路未偵測到公網 IPv6 —— 無法使用邀請碼。"
-  },
-  "app.ipv6.peer-code": {
-    "message": "對方的邀請碼"
-  },
-  "app.ipv6.status": {
-    "message": "狀態"
-  },
-  "app.ipv6.status-connected": {
-    "message": "已連線"
-  },
-  "app.ipv6.status-connecting": {
-    "message": "連線中"
-  },
-  "app.ipv6.status-disconnected": {
-    "message": "未連線"
-  },
-  "app.ipv6.title": {
-    "message": "IPv6 直連"
-  },
-  "app.ipv6.wisp-only": {
-    "message": "目前僅 WispLauncher 可用 —— 雙方都需使用 WispLauncher 才能以此方式連線。"
-  },
-  "app.multiplayer.provider.ipv6": {
-    "message": "IPv6 直連"
   }
 }

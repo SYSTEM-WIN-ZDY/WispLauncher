@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 export interface LoaderMetadataVersion {
     id: string
     stable: boolean
@@ -96,11 +99,9 @@ export function gameVersionSelectorText(
 export function loaderVersionSelectorText(
     loading: boolean,
     empty: boolean,
-    loadFailed: boolean,
     labels: {
         loading: string
         empty: string
-        loadFailed?: string
         placeholder: string
         searchPlaceholder: string
     },
@@ -108,13 +109,7 @@ export function loaderVersionSelectorText(
     if (loading) {
         return { placeholder: labels.loading, searchPlaceholder: labels.loading }
     }
-    if (loadFailed && labels.loadFailed) {
-        return {
-            placeholder: labels.loadFailed,
-            searchPlaceholder: labels.loadFailed,
-        }
-    }
-    if (loadFailed || empty) {
+    if (empty) {
         return { placeholder: labels.empty, searchPlaceholder: labels.empty }
     }
     return { placeholder: labels.placeholder, searchPlaceholder: labels.searchPlaceholder }

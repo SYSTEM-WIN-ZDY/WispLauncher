@@ -1,33 +1,21 @@
+<!-- SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors -->
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup lang="ts">
 import '@/assets/stylesheets/window-frame.css'
 
-import { AuthFeature, TauriModrinthClient, VerboseLoggingFeature } from '@modrinth/api-client'
+import { ModrinthApiError, TauriModrinthClient, VerboseLoggingFeature } from '@modrinth/api-client'
 import {
-    ChangeSkinIcon,
-    CompassIcon,
-    ExternalIcon,
-    FlaskConicalIcon,
     FolderOpenIcon,
-    HomeIcon,
-    ImagesIcon,
-    LibraryIcon,
-    LogInIcon,
-    LogOutIcon,
-    PlusIcon,
     RefreshCwIcon,
     RightArrowIcon,
     RotateCounterClockwiseIcon,
-    SettingsIcon,
-    SparklesIcon,
     SpinnerIcon,
-    UserIcon,
-    UsersIcon,
-    WorldIcon,
     XIcon,
 } from '@modrinth/assets'
 import {
     Admonition,
-    Avatar,
     BatchScanOverlay,
     BigOptionButton,
     bindingMatchesKeyboardEvent,
@@ -49,7 +37,6 @@ import {
     LoadingBar,
     NewModal,
     NotificationPanel,
-    OverflowMenu,
     PopupNotificationPanel,
     provideModalBehavior,
     provideModrinthClient,
@@ -64,20 +51,25 @@ import {
 } from '@modrinth/ui'
 import { useQueryClient } from '@tanstack/vue-query'
 import { getVersion } from '@tauri-apps/api/app'
-import { convertFileSrc, invoke } from '@tauri-apps/api/core'
+import { convertFileSrc } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { Effect, getCurrentWindow } from '@tauri-apps/api/window'
-import { fetch as tauriFetch } from '@tauri-apps/plugin-http'
 import { openUrl } from '@tauri-apps/plugin-opener'
 import { type as getOsType } from '@tauri-apps/plugin-os'
-import { saveWindowState, StateFlags } from '@tauri-apps/plugin-window-state'
-import { computed, nextTick, onMounted, onUnmounted, provide, ref, watch } from 'vue'
+import {
+    computed,
+    defineAsyncComponent,
+    nextTick,
+    onMounted,
+    onUnmounted,
+    provide,
+    ref,
+    watch,
+} from 'vue'
 import { type RouteLocationNormalizedLoaded, RouterView, useRoute, useRouter } from 'vue-router'
 
-import { getAnnouncementByVersion } from '@/announcements/catalog'
 import InstanceExportModal from '@/components/lab/recipe-generator/InstanceExportModal.vue'
 import AccountsCard from '@/components/ui/AccountsCard.vue'
-import UpdateAnnouncementModal from '@/components/ui/announcement/UpdateAnnouncementModal.vue'
 import AppActionBar from '@/components/ui/AppActionBar.vue'
 import AppTitlebar from '@/components/ui/AppTitlebar.vue'
 import ContentInstallPreviewModal from '@/components/ui/ContentInstallPreviewModal.vue'
@@ -86,33 +78,53 @@ import AddServerToInstanceModal from '@/components/ui/install_flow/AddServerToIn
 import UnknownPackWarningModal from '@/components/ui/install_flow/UnknownPackWarningModal.vue'
 import MinecraftAuthErrorModal from '@/components/ui/minecraft-auth-error-modal/MinecraftAuthErrorModal.vue'
 import MinecraftCrashModal from '@/components/ui/MinecraftCrashModal.vue'
-import AuthGrantFlowWaitModal from '@/components/ui/modal/AuthGrantFlowWaitModal.vue'
 import CurseForgeManualDownloadsModal from '@/components/ui/modal/CurseForgeManualDownloadsModal.vue'
 import InstanceIconPickerModal from '@/components/ui/modal/InstanceIconPickerModal.vue'
-import JavaDownloadConfirmationModal from '@/components/ui/modal/JavaDownloadConfirmationModal.vue'
+import MissingJavaModal from '@/components/ui/modal/MissingJavaModal.vue'
 import ModpackAlreadyInstalledModal from '@/components/ui/modal/ModpackAlreadyInstalledModal.vue'
 import ModpackInstallModal from '@/components/ui/modal/ModpackInstallModal.vue'
 import PrivacyConsentModal from '@/components/ui/modal/PrivacyConsentModal.vue'
+import {
+    CreateNavIcon,
+    DiscoverNavIcon,
+    HomeNavIcon,
+    LabNavIcon,
+    LibraryNavIcon,
+    MultiplayerNavIcon,
+    ScreenshotsNavIcon,
+    SettingsNavIcon,
+    SkinsNavIcon,
+    WorldsNavIcon,
+} from '@/components/ui/nav-icons'
 import NavButton from '@/components/ui/NavButton.vue'
 import NavRail from '@/components/ui/NavRail.vue'
+import NetworkPageBoundary from '@/components/ui/network/NetworkPageBoundary.vue'
+import NetworkStatusBar from '@/components/ui/network/NetworkStatusBar.vue'
 import OfflineAccountRestrictionModal from '@/components/ui/OfflineAccountRestrictionModal.vue'
-import OnboardingOverlay from '@/components/ui/onboarding/OnboardingOverlay.vue'
+import { createOobeController } from '@/components/ui/oobe/useOobe'
 import QuickInstanceSwitcher from '@/components/ui/QuickInstanceSwitcher.vue'
-import RemoteAnnouncements from '@/components/ui/RemoteAnnouncements.vue'
 import ResourceOperationPreviewModal from '@/components/ui/ResourceOperationPreviewModal.vue'
+import { themeSuiteMessages } from '@/components/ui/settings/theme-suite/messages'
 import SplashScreen from '@/components/ui/SplashScreen.vue'
+import UnsavedSelectionModal from '@/components/ui/UnsavedSelectionModal.vue'
 import WindowControls from '@/components/ui/WindowControls.vue'
+import { useInstanceListUpdates } from '@/composables/instances/use-instance-list'
 import { useCheckDisableMouseover } from '@/composables/macCssFix.js'
 import { isOfflineAccountRestrictedError } from '@/composables/useAntiPiracyStatus'
 import { useDropImport } from '@/composables/useDropImport'
 import { minecraftLaunchErrorKey } from '@/composables/useMinecraftLaunchError'
 import { setupMojangAuthMonitor, useMojangAuthStatus } from '@/composables/useMojangAuth'
 import { useNetworkStatus } from '@/composables/useNetworkStatus'
-import { config, getOfficialLabrinthBaseUrl, WispBrandConfig } from '@/config'
+import { AxolotlBrandConfig, config } from '@/config'
+import { startMcpUiBridge } from '@/features/mcp/interface'
+import McpConnectionOverlay from '@/features/mcp/McpConnectionOverlay.vue'
+import { startMcpStateSync } from '@/features/mcp/runtime'
 import { trackEvent } from '@/helpers/analytics'
-import { get_user, get_version } from '@/helpers/cache.js'
+import { openManualAppUpdate } from '@/helpers/app-update-download'
+import { createUpdateFailureConsumer } from '@/helpers/app-update-failure'
+import { get_version } from '@/helpers/cache.js'
 import { configureCurseForgeManualDownloadWatcher } from '@/helpers/curseforge'
-import { applySettingChanges } from '@/helpers/deep-link-settings.ts'
+import { applySettingChanges, type PrivilegedSettingChange } from '@/helpers/deep-link-settings.ts'
 import { resolveOpenRoute, resolveSettingsRoute } from '@/helpers/deep-links.ts'
 import {
     DIRECT_LINKS_SYNCED_EVENT,
@@ -120,19 +132,25 @@ import {
 } from '@/helpers/direct-link-sync'
 import { getMissingContentScannerSettings } from '@/helpers/downloads-scanner'
 import { classifyDroppedItem } from '@/helpers/drop'
+import { errorText } from '@/helpers/error-text'
 import {
     command_listener,
     drop_classify_progress_listener,
-    java_download_confirmation_listener,
     warning_listener,
 } from '@/helpers/events.js'
 import { fileOperationError } from '@/helpers/file-operation-errors'
-import { install_create_modpack_instance, install_get_modpack_preview } from '@/helpers/install'
+import {
+    type CreatePackLocation,
+    install_create_modpack_instance,
+    install_get_modpack_preview,
+} from '@/helpers/install'
 import { type DirectLinkSyncReport, get as getInstance, run } from '@/helpers/instance'
 import { type BackupOperation, cancelBackup, listBackupOperations } from '@/helpers/instance-backup'
-import { cancelLogin, get as getCreds, login, logout } from '@/helpers/mr_auth.ts'
+import { invoke } from '@/helpers/invoke'
+import { isModpackFileName } from '@/helpers/modpack-file'
 import { installNativeEditMenuBoundary } from '@/helpers/native-edit-menu'
 import { getNavShortcutEnabled } from '@/helpers/nav-shortcut-state'
+import { recordEvent } from '@/helpers/observability'
 import { runWhenIdle } from '@/helpers/page-transition'
 import { get_by_instance_id, kill as killProcess } from '@/helpers/process.js'
 import { getExternalLinkUrl, mergeUrlQuery, parseModrinthLink } from '@/helpers/project-links.ts'
@@ -140,6 +158,7 @@ import {
     isResourceOperationError,
     resourceOperationError,
 } from '@/helpers/resource-operation-logic'
+import { requestSchematicOpen } from '@/helpers/schematic-open-request'
 import { getQuickScrollEnabled, getShowScrollTop } from '@/helpers/scroll-top-state'
 import {
     appSettingsKeys,
@@ -148,6 +167,7 @@ import {
     getPrivacySettings,
     getUpdateChannel,
     getUpdatePreferences,
+    type PendingUpdateFailure,
     type PrivacySettings,
     savePrivacySettings,
     update as updateSettings,
@@ -160,7 +180,21 @@ import {
 } from '@/helpers/shortcut-actions'
 import { resolveAllBindings } from '@/helpers/shortcut-bindings'
 import { getSidebarExpanded, setSidebarExpanded } from '@/helpers/sidebar-state.ts'
-import { get_opening_command, initialize_state, set_discord_activity } from '@/helpers/state'
+import { createStartupProgress } from '@/helpers/startup-progress'
+import {
+    type DirectoryMoveWarning,
+    get_opening_command,
+    initialize_state,
+    set_discord_activity,
+} from '@/helpers/state'
+import { applyThemeRuntime, reapplyThemeRuntime } from '@/helpers/theme-pack-runtime'
+import {
+    createThemePackPagesRefresher,
+    THEME_SOURCE_CHANGED_EVENT,
+    type ThemePackNavPage,
+} from '@/helpers/theme-packs'
+import { consumeThirdPartyAuthorizationReturn } from '@/helpers/third-party-accounts'
+import { shouldWarnAboutUnsavedSelection } from '@/helpers/unsaved-selection'
 import {
     areUpdatesEnabled,
     backupAppDbForUpdate,
@@ -191,6 +225,7 @@ import {
     setAppUpdateActions,
 } from '@/providers/app-update.ts'
 import { createContentInstall, provideContentInstall } from '@/providers/content-install'
+import type { ModalRef } from '@/providers/content-install-types'
 import { createContentSelection, provideContentSelection } from '@/providers/content-selection'
 import { createDownloadManager, provideDownloadManager } from '@/providers/download-manager'
 import {
@@ -199,7 +234,7 @@ import {
 } from '@/providers/download-progress.ts'
 import { createServerInstall, provideServerInstall } from '@/providers/server-install'
 import { setupProviders } from '@/providers/setup'
-import { setupAuthProvider } from '@/providers/setup/auth'
+import { setupContentInstallPreviews } from '@/providers/setup/content-install-previews'
 import { setupLoadingStateProvider } from '@/providers/setup/loading-state'
 import { useError } from '@/store/error.js'
 import { useTheming } from '@/store/state'
@@ -218,10 +253,46 @@ const onSettingsPage = computed(() => route.path.startsWith('/settings'))
 const isSchematicFile = (path: string) => /\.(litematic|schematic|schem)$/i.test(path)
 const APP_LEFT_NAV_WIDTH = '4rem'
 
+/** Payload of the Rust `warning` event consumed by the app shell. */
+interface WarningPayload {
+    message: string
+    kind: string
+    java_version?: number
+    instance_id?: string
+    instance_name?: string
+}
+
+/** Payload of the Rust `drop_classify_progress` event. */
+interface DropClassifyProgressPayload {
+    currentItem?: string
+}
+
+/** Payload of the Rust `command` event (opening commands and deep links). */
+interface AppCommand {
+    event: string
+    id?: string
+    path?: string
+    query?: string
+    tab?: string
+    entry?: string
+    server?: string
+    singleplayer_world?: string
+    changes?: PrivilegedSettingChange[]
+    instance_id?: string
+}
+
+/** Fields shared by history and popup notifications that end up in exported logs. */
+interface ExportableNotification {
+    title?: string
+    text?: string
+    errorCode?: string
+    supportData?: Record<string, unknown>
+}
+
 const discoverContentPath = computed(() => discoverContentTarget(route))
 
 const pagePathCopied = ref(false)
-let pagePathCopiedTimer: ReturnType<typeof window.setTimeout> | undefined
+let pagePathCopiedTimer: number | undefined
 
 async function copyPagePath() {
     try {
@@ -257,7 +328,6 @@ function getPageTransitionKey(route: RouteLocationNormalizedLoaded) {
     return `${transitionGroup}:`
 }
 const APP_SIDEBAR_WIDTH = 300
-const credentials = ref()
 const sidebarToggled = ref(getSidebarExpanded())
 
 function toggleSidebar() {
@@ -269,11 +339,13 @@ const forceSidebar = computed(
     () => route.path.startsWith('/browse') || route.path.startsWith('/project'),
 )
 const forceSidebarHidden = computed(() => route.path === '/settings')
+const hideSidebarForPage = computed(() => route.name === 'SkinEditor')
 /** Console fullscreen collapses the account sidebar so its controls stay reachable. */
 const consoleFullscreenActive = ref(false)
 const sidebarVisible = computed(
     () =>
         !forceSidebarHidden.value &&
+        !hideSidebarForPage.value &&
         !consoleFullscreenActive.value &&
         (sidebarToggled.value || forceSidebar.value),
 )
@@ -318,18 +390,9 @@ void appVersion
         console.warn('Failed to read the app version for the Beta label', error)
     })
 const tauriApiClient = new TauriModrinthClient({
-    userAgent: async () => WispBrandConfig.userAgent(await appVersion, await getOsType()),
+    userAgent: async () => AxolotlBrandConfig.userAgent(await appVersion, await getOsType()),
     labrinthBaseUrl: config.labrinthBaseUrl,
-    features: [
-        ...(WispBrandConfig.capabilities.privateModrinthServices
-            ? [
-                  new AuthFeature({
-                      token: async () => (await getCreds())?.session,
-                  }),
-              ]
-            : []),
-        new VerboseLoggingFeature(),
-    ],
+    features: [new VerboseLoggingFeature()],
 })
 provideModrinthClient(tauriApiClient)
 providePageContext({
@@ -350,7 +413,9 @@ provideModalBehavior({
     noblur: computed(() => !themeStore.advancedRendering),
 })
 
-const stateInitialization = initialize_state()
+const startupProgress = createStartupProgress()
+const stateInitialization = startupProgress.initialize(initialize_state)
+onUnmounted(startupProgress.dispose)
 const {
     instanceIconPickerModal,
     installationModal,
@@ -367,14 +432,27 @@ const {
     handleModpackDuplicateCreateAnyway,
     handleModpackDuplicateGoToInstance,
     fileDrop,
-} = setupProviders(notificationManager, popupNotificationManager, stateInitialization)
+} = setupProviders(
+    notificationManager,
+    popupNotificationManager,
+    stateInitialization.then(() => undefined),
+)
 
-const { offline } = useNetworkStatus()
+const { offline, setSimulatedOffline } = useNetworkStatus()
+watch(
+    () => themeStore.devMode,
+    (enabled) => {
+        if (!enabled) setSimulatedOffline(false)
+    },
+)
 
-const showOnboarding = ref(false)
-const onboardingMode = ref('main')
-const onboardingSettings = ref(null)
-const onboardingReplay = ref(false)
+const OobeHost = defineAsyncComponent(() => import('@/components/ui/oobe/OobeHost.vue'))
+const oobe = createOobeController()
+const oobeVisible = oobe.visible
+watch(oobeVisible, (visible) => {
+    if (visible) notificationManager.holdNotifications()
+    else notificationManager.releaseNotifications()
+})
 const nativeDecorations = ref(false)
 
 const os = ref('')
@@ -424,7 +502,10 @@ watch(
     },
 )
 
+const pendingUpdateFailure = ref<PendingUpdateFailure | null>(null)
+const consumeUpdateFailure = createUpdateFailureConsumer()
 const stateInitialized = ref(false)
+let stopMcpStateSync: (() => void) | undefined
 const privacyConsentModal = ref<InstanceType<typeof PrivacyConsentModal>>()
 const privacyConsentPending = ref(false)
 const titlebar = ref<InstanceType<typeof AppTitlebar>>()
@@ -497,7 +578,6 @@ watch([() => os.value, titlebarAnchor], ([platform, anchorElement]) => {
     window.visualViewport?.addEventListener('scroll', scheduleNativeTrafficLightAnchorUpdate)
     scheduleNativeTrafficLightAnchorUpdate()
 })
-const updateAnnouncementModal = ref()
 const closeChoiceModal = ref<InstanceType<typeof NewModal>>()
 const backupExitModal = ref<InstanceType<typeof NewModal>>()
 const activeBackupOperations = ref<BackupOperation[]>([])
@@ -512,9 +592,7 @@ let maximizedStateTimer: ReturnType<typeof setTimeout> | undefined
 let unlistenWindowResize: (() => void) | undefined
 let stopNativeEditMenu: (() => void) | undefined
 const minecraftCrashModal = ref()
-const javaDownloadConfirmationModal = ref()
-const pendingUpdateAnnouncementVersion = ref(null)
-const updateAnnouncementShowing = ref(false)
+const missingJavaModal = ref<InstanceType<typeof MissingJavaModal>>()
 
 setupMojangAuthMonitor(stateInitialized)
 const mojangAuth = useMojangAuthStatus()
@@ -524,7 +602,7 @@ const appUpdateDownload = {
     progress: appUpdateState.progress,
     version: ref(),
 }
-let unlistenUpdateDownload
+let unlistenUpdateDownload: (() => void) | null = null
 
 const {
     metered,
@@ -536,7 +614,7 @@ const {
     updatesEnabled,
     updatesPaused,
 } = appUpdateState
-let delayedUpdatePopupTimeout = null
+let delayedUpdatePopupTimeout: ReturnType<typeof setTimeout> | null = null
 
 async function checkUpdates() {
     if (!(await areUpdatesEnabled())) {
@@ -620,7 +698,7 @@ function nearestScrollContainer(target: EventTarget | null) {
  * host a full-height container inside it, so fall back to whatever fills the
  * middle of the viewport.
  */
-function resolvePageScroller() {
+function resolvePageScroller(): HTMLElement | null {
     const viewport = document.querySelector<HTMLElement>('.app-viewport')
     if (!viewport) return null
     if (isPageScroller(viewport)) return viewport
@@ -631,7 +709,7 @@ function resolvePageScroller() {
         bounds.top + bounds.height / 2,
     )
     while (element) {
-        if (isPageScroller(element)) return element
+        if (element instanceof HTMLElement && isPageScroller(element)) return element
         element = element.parentElement
     }
 
@@ -794,8 +872,8 @@ onMounted(async () => {
     // Not passive: a bound wheel direction has to keep the page from scrolling.
     window.addEventListener('wheel', handleShortcutWheel, { capture: true, passive: false })
     unlistenCloseRequested = await getCurrentWindow().onCloseRequested(handleCloseRequested)
-    document.querySelector('body').addEventListener('click', handleClick)
-    document.querySelector('body').addEventListener('auxclick', handleAuxClick)
+    document.body.addEventListener('click', handleClick)
+    document.body.addEventListener('auxclick', handleAuxClick)
     window.addEventListener(DIRECT_LINKS_SYNCED_EVENT, handleDirectLinkSyncReport)
     window.addEventListener('modrinth-console-fullscreen', handleConsoleFullscreen as EventListener)
 
@@ -839,7 +917,7 @@ function handleDirectLinkSyncReport(event: Event) {
 function startDirectLinkSync() {
     const readRoots = () => {
         try {
-            const parsed = JSON.parse(localStorage.getItem('wisp-minecraft-directories') ?? '[]')
+            const parsed = JSON.parse(localStorage.getItem('axolotl-minecraft-directories') ?? '[]')
             return Array.isArray(parsed)
                 ? parsed.flatMap((value) => {
                       if (typeof value === 'string' && value.trim()) {
@@ -875,6 +953,7 @@ function startDirectLinkSync() {
 }
 
 onUnmounted(async () => {
+    stopMcpStateSync?.()
     appUnmounted = true
     windowAppearance.dispose()
     stopNativeEditMenu?.()
@@ -883,12 +962,12 @@ onUnmounted(async () => {
     stopNativeTrafficLightAnchorTracking()
     window.removeEventListener('keydown', handleGlobalKeydown, true)
     window.removeEventListener('mousedown', handleShortcutMouse, true)
-    window.removeEventListener('wheel', handleShortcutWheel, { capture: true, passive: false })
+    window.removeEventListener('wheel', handleShortcutWheel, { capture: true })
     unlistenCloseRequested?.()
     unlistenLightweightModeError?.()
     unlistenSystemAccentColor?.()
-    document.querySelector('body').removeEventListener('click', handleClick)
-    document.querySelector('body').removeEventListener('auxclick', handleAuxClick)
+    document.body.removeEventListener('click', handleClick)
+    document.body.removeEventListener('auxclick', handleAuxClick)
     window.removeEventListener(DIRECT_LINKS_SYNCED_EVENT, handleDirectLinkSyncReport)
     window.removeEventListener(
         'modrinth-console-fullscreen',
@@ -900,7 +979,35 @@ onUnmounted(async () => {
     downloadManager.dispose()
 })
 
-const { formatMessage } = useVIntl()
+const { formatMessage, locale: intlLocale } = useVIntl()
+
+const themePackPages = ref<ThemePackNavPage[]>([])
+const themePackPagesRefresher = createThemePackPagesRefresher(
+    async () => {
+        const settings = await getSettings().catch(() => null)
+        return settings ? (settings.theme_source ?? 'builtin') : null
+    },
+    () => intlLocale.value,
+)
+
+/** Re-reads the active pack's navigation pages after its source changes. */
+async function refreshThemePackPages(): Promise<void> {
+    await themePackPagesRefresher.refresh((pages) => {
+        themePackPages.value = pages
+    })
+}
+
+function handleThemeSourceChanged(): void {
+    void refreshThemePackPages()
+}
+
+window.addEventListener(THEME_SOURCE_CHANGED_EVENT, handleThemeSourceChanged)
+watch(intlLocale, handleThemeSourceChanged)
+onUnmounted(() => {
+    themePackPagesRefresher.invalidate()
+    window.removeEventListener(THEME_SOURCE_CHANGED_EVENT, handleThemeSourceChanged)
+})
+
 const formatBytes = useFormatBytes()
 
 async function warnIfRunningElevated() {
@@ -968,7 +1075,7 @@ async function onImportFileReceived({
         // ── Unknown (no extraction) → error ──
         if (classification.item_type === 'unknown') {
             addNotification({
-                title: formatMessage(messages.dropUnknownTitle),
+                title: unknownTitleMessage(classification.reason),
                 text: unknownReasonMessage(classification.reason),
                 type: 'error',
             })
@@ -981,17 +1088,26 @@ async function onImportFileReceived({
         notificationManager.removeNotification(processingNotify?.id)
         addNotification({
             title: formatMessage(messages.dropProcessFailedTitle),
-            text: e instanceof Error ? e.message : String(e),
+            text: errorText(e),
             type: 'error',
         })
     }
 }
 
 const messages = defineMessages({
-    modrinthAccount: { id: 'app.account.modrinth-account', defaultMessage: 'Modrinth account' },
-    signInModrinth: {
-        id: 'app.account.sign-in-modrinth',
-        defaultMessage: 'Sign in to a Modrinth account',
+    unavailableRecoveryRecords: {
+        id: 'app.recovery.records-unavailable',
+        defaultMessage:
+            '{count, plural, one {# recovery record could not be read} other {# recovery records could not be read}}. The launcher kept the original files. Check that your previous and current data directories are available.',
+    },
+    directoryMoveIncompleteTitle: {
+        id: 'app.directory-move.incomplete.title',
+        defaultMessage: 'Some launcher folders were not moved',
+    },
+    directoryMoveIncompleteBody: {
+        id: 'app.directory-move.incomplete.body',
+        defaultMessage:
+            'The launcher could not find {folders} in {source}. It is now using {destination}.',
     },
     updateInstalledToastTitle: {
         id: 'app.update.complete-toast.title',
@@ -1021,7 +1137,7 @@ const messages = defineMessages({
     runningAsAdmin: {
         id: 'app.warning.running-as-admin',
         defaultMessage:
-            'Wisp is running as administrator. Drag-and-drop file import is disabled in this mode; please restart the launcher without administrator privileges.',
+            'Axolotl is running as administrator. Drag-and-drop file import is disabled in this mode; please restart the launcher without administrator privileges.',
     },
     restarting: {
         id: 'app.restarting',
@@ -1029,7 +1145,7 @@ const messages = defineMessages({
     },
     closeLauncherTitle: {
         id: 'app.close-launcher.title',
-        defaultMessage: 'Choose how to close WispLauncher',
+        defaultMessage: 'Choose how to close Axolotl Launcher',
     },
     closeLauncherDirect: {
         id: 'app.close-launcher.direct',
@@ -1072,10 +1188,6 @@ const messages = defineMessages({
         id: 'app.navigation.home',
         defaultMessage: 'Home',
     },
-    ai: {
-        id: 'app.navigation.ai',
-        defaultMessage: 'AI assistant',
-    },
     worlds: {
         id: 'app.navigation.worlds',
         defaultMessage: 'Worlds',
@@ -1111,10 +1223,6 @@ const messages = defineMessages({
     createInstance: {
         id: 'app.navigation.create-instance',
         defaultMessage: 'Create new instance',
-    },
-    signedInAs: {
-        id: 'app.account.signed-in-as',
-        defaultMessage: 'Signed in as',
     },
     playingAs: {
         id: 'app.minecraft.playing-as',
@@ -1399,7 +1507,7 @@ notificationManager.errorTextFormatter = (error) =>
     fileOperationError(error, getOsType(), formatMessage) ??
     (isResourceOperationError(error) ? resourceOperationError(error, formatMessage) : null)
 
-function getErrorNotificationDetails(notification) {
+function getErrorNotificationDetails(notification: ExportableNotification) {
     const details = [notification.title, notification.text, notification.errorCode].filter(Boolean)
     if (notification.supportData) {
         details.push(JSON.stringify(notification.supportData, null, 2))
@@ -1407,7 +1515,7 @@ function getErrorNotificationDetails(notification) {
     return details.join('\n\n')
 }
 
-async function exportNotificationErrorLogs(notification) {
+async function exportNotificationErrorLogs(notification: ExportableNotification) {
     try {
         await exportErrorLogs(getErrorNotificationDetails(notification))
     } catch (error) {
@@ -1415,14 +1523,38 @@ async function exportNotificationErrorLogs(notification) {
     }
 }
 
+let missingThemePackNotified: string | null = null
+
+function notifyMissingThemePack(packId: string | null) {
+    if (!packId || missingThemePackNotified === packId) return
+    missingThemePackNotified = packId
+    addNotification({
+        title: formatMessage(themeSuiteMessages.missingPackTitle),
+        text: formatMessage(themeSuiteMessages.missingPackText, { packId }),
+        type: 'warning',
+        autoCloseMs: null,
+    })
+}
+
+async function applyThemeRuntimeFromSettings(
+    s: Awaited<ReturnType<typeof getSettings>>,
+): Promise<void> {
+    const result = await applyThemeRuntime(s.theme, {
+        themeSource: s.theme_source ?? 'builtin',
+        customThemeColors: s.custom_theme_colors ?? null,
+        uiFont: s.ui_font ?? null,
+    })
+    notifyMissingThemePack(result.missingPackId)
+}
+
 // 把设置同步到界面（主题/外观）；深链改完设置后复用同一套应用逻辑
 async function applyThemeFromSettings(s: Awaited<ReturnType<typeof getSettings>>) {
     themeStore.setThemeState(s.theme)
     await initializeSystemAccentColor()
     themeStore.setAccentColor(s.accent_color)
-    themeStore.collapsedNavigation = s.collapsed_navigation
     themeStore.advancedRendering = s.advanced_rendering
     themeStore.hideNametagSkinsPage = s.hide_nametag_skins_page
+    themeStore.nametagUsesAppFont = s.nametag_uses_app_font
     themeStore.toggleSidebar = s.toggle_sidebar
     themeStore.customBackgroundPath = s.custom_background_path
     themeStore.customBackgroundBlur = s.custom_background_blur
@@ -1438,11 +1570,13 @@ async function applyThemeFromSettings(s: Awaited<ReturnType<typeof getSettings>>
     themeStore.transparentBackgroundBlur = s.transparent_background_blur
     themeStore.setTransparentBackgroundClass()
     themeStore.setCustomBackgroundClass()
+    await applyThemeRuntimeFromSettings(s)
 }
 
 const queryClient = useQueryClient()
+useInstanceListUpdates(queryClient, handleError)
 
-async function setupApp() {
+async function setupApp(directoryMoveWarning?: DirectoryMoveWarning | null) {
     const initialSettings = await getSettings()
     queryClient.setQueryData(appSettingsKeys.all, initialSettings)
     void downloadManager.start().catch(handleError)
@@ -1454,10 +1588,11 @@ async function setupApp() {
         telemetry,
         telemetry_consent_version,
         discord_rpc,
-        collapsed_navigation,
+        collapsed_navigation: _collapsed_navigation,
         hide_nametag_skins_page,
+        nametag_uses_app_font,
         advanced_rendering,
-        onboarded,
+        oobe_completed_steps,
         default_page,
         toggle_sidebar,
         custom_background_path,
@@ -1499,17 +1634,20 @@ async function setupApp() {
         DiscoverContent: `/browse/${getLastBrowseContentProjectType()}`,
         Library: '/library',
     }
-    const defaultPageRoute = offline.value ? '/library' : defaultPageRoutes[default_page]
+    const defaultPageRoute = defaultPageRoutes[default_page]
     if (defaultPageRoute && defaultPageRoute !== '/') await router.push(defaultPageRoute)
 
     os.value = await getOS()
     const dev = await isDev()
     isDevEnvironment.value = dev
-    pendingUpdateAnnouncementVersion.value = pending_update_toast_for_version
-    if (!onboarded && route.path !== '/') await router.replace('/')
+    pendingUpdateFailure.value = initialSettings.pending_update_failure ?? null
     privacyConsentPending.value = telemetry_consent_version < 1
-    showOnboarding.value = false
-    onboardingSettings.value = initialSettings
+    const oobePending = oobe.prepare(oobe_completed_steps)
+    if (oobePending) {
+        // Shown now, before the awaits below: notifications are held before it renders.
+        oobe.show()
+        notificationManager.holdNotifications()
+    }
 
     nativeDecorations.value = native_decorations
     if (os.value !== 'MacOS') await getCurrentWindow().setDecorations(native_decorations)
@@ -1517,9 +1655,9 @@ async function setupApp() {
     themeStore.setThemeState(theme)
     await initializeSystemAccentColor()
     themeStore.setAccentColor(accent_color)
-    themeStore.collapsedNavigation = collapsed_navigation
     themeStore.advancedRendering = advanced_rendering
     themeStore.hideNametagSkinsPage = hide_nametag_skins_page
+    themeStore.nametagUsesAppFont = nametag_uses_app_font
     themeStore.toggleSidebar = toggle_sidebar
     themeStore.customBackgroundPath = custom_background_path
     themeStore.customBackgroundBlur = custom_background_blur
@@ -1535,6 +1673,8 @@ async function setupApp() {
     themeStore.transparentBackgroundBlur = transparent_background_blur
     themeStore.setTransparentBackgroundClass()
     themeStore.setCustomBackgroundClass()
+    await applyThemeRuntimeFromSettings(initialSettings)
+    await refreshThemePackPages()
     isMaximized.value = await getCurrentWindow().isMaximized()
     appearanceReady.value = true
     await applyWindowAppearance()
@@ -1556,16 +1696,72 @@ async function setupApp() {
     }
     themeStore.shortcutBindings = resolveAllBindings()
     await localePreparation
+    const warning = directoryMoveWarning
+    if (
+        warning &&
+        !notificationManager
+            .getNotifications()
+            .some((notification) => notification.supportData?.directoryMoveWarningId === warning.id)
+    ) {
+        addNotification({
+            title: formatMessage(messages.directoryMoveIncompleteTitle),
+            text: formatMessage(messages.directoryMoveIncompleteBody, {
+                folders: warning.missing_folders.join(', '),
+                source: warning.source,
+                destination: warning.destination,
+            }),
+            type: 'warning',
+            autoCloseMs: null,
+            supportData: { directoryMoveWarningId: warning.id },
+        })
+    }
+    await warning_listener(async (e: WarningPayload) => {
+        if (e.kind === 'minecraft_crash') {
+            await minecraftCrashModal.value?.handleWarning(e)
+            return
+        }
+
+        if (e.kind === 'missing_java') {
+            if (e.java_version !== undefined) missingJavaModal.value?.show(e.java_version)
+            return
+        }
+
+        const unavailableRecords = /^RECOVERY_RECORDS_UNAVAILABLE (\d+)$/.exec(e.message)?.[1]
+        addNotification({
+            title: formatMessage(messages.warning),
+            text: unavailableRecords
+                ? formatMessage(messages.unavailableRecoveryRecords, {
+                      count: Number(unavailableRecords),
+                  })
+                : e.message,
+            type: 'warning',
+        })
+    })
     stateInitialized.value = true
-    if (privacyConsentPending.value) {
-        await nextTick()
-        privacyConsentModal.value?.show({
+    void nextTick(() => {
+        // Let the first populated frame paint and register warning listeners before deferred I/O.
+        requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+                invoke('frontend_ready').catch((error) => {
+                    console.warn('Failed to report frontend readiness', error)
+                })
+            })
+        })
+    })
+    const stopMcpSync = await startMcpStateSync()
+    const stopMcpUi = await startMcpUiBridge(router)
+    const stopMcp = () => {
+        stopMcpUi()
+        stopMcpSync()
+    }
+    if (appUnmounted) stopMcp()
+    else stopMcpStateSync = stopMcp
+    if (!oobePending && privacyConsentPending.value) {
+        await showPrivacyConsent({
             telemetry,
             discord_rpc,
             consent_version: telemetry_consent_version,
         })
-    } else {
-        showOnboarding.value = !onboarded
     }
 
     unlistenWindowResize = await getCurrentWindow().onResized(() => {
@@ -1593,22 +1789,7 @@ async function setupApp() {
         document.getElementsByTagName('html')[0].classList.add('windows')
     }
 
-    await warning_listener(async (e) => {
-        if (e.kind === 'minecraft_crash') {
-            await minecraftCrashModal.value?.handleWarning(e)
-            return
-        }
-
-        addNotification({
-            title: formatMessage(messages.warning),
-            text: e.message,
-            type: 'warning',
-        })
-    })
-    await java_download_confirmation_listener((request) => {
-        javaDownloadConfirmationModal.value?.show(request)
-    })
-    await drop_classify_progress_listener((payload) => {
+    await drop_classify_progress_listener((payload: DropClassifyProgressPayload) => {
         if (dropProcessingNotificationId.value === null) return
         const name = payload.currentItem?.split(/[/\\]/).pop() || 'file'
         notificationManager.removeNotification(dropProcessingNotificationId.value)
@@ -1620,7 +1801,6 @@ async function setupApp() {
     })
 
     get_opening_command().then(handleCommand)
-    fetchCredentials()
 }
 
 type SystemAccentColorPayload = {
@@ -1651,61 +1831,22 @@ async function initializeSystemAccentColor() {
     }
 }
 
-function startOnboarding(mode = 'main') {
-    onboardingReplay.value = false
-    onboardingMode.value = mode
-    showOnboarding.value = true
+async function showPrivacyConsent(privacy: PrivacySettings) {
+    await nextTick()
+    privacyConsentModal.value?.show(privacy)
 }
 
-async function replayOnboarding(mode) {
-    onboardingReplay.value = true
-    onboardingMode.value = mode
-    if (mode === 'main') await router.replace('/')
-    if (mode === 'logagent') await router.replace('/settings#launch-defaults')
-    showOnboarding.value = true
-}
-
-async function finishOnboarding() {
-    const wasReplay = onboardingReplay.value
-    const settings = onboardingSettings.value ?? (await getSettings())
-    if (!onboardingReplay.value) {
-        if (onboardingMode.value === 'instance') {
-            settings.onboarding_instance_tour_completed = true
-        } else if (onboardingMode.value === 'main') {
-            settings.onboarded = true
-            settings.onboarding_version = 1
+/** The OOBE comes first; the privacy choice and the update notes wait until it closes. */
+async function finishOobe() {
+    await oobe.finish()
+    if (privacyConsentPending.value) {
+        try {
+            await showPrivacyConsent(await getPrivacySettings())
+        } catch (error) {
+            handleError(error)
         }
-        await updateSettings(
-            onboardingMode.value === 'instance'
-                ? { onboarding_instance_tour_completed: true }
-                : { onboarded: true, onboarding_version: 1 },
-        )
-        onboardingSettings.value = settings
+        return
     }
-    showOnboarding.value = false
-    onboardingReplay.value = false
-    if (!wasReplay) await scheduleStartupDialogs()
-}
-
-async function skipOnboarding() {
-    await finishOnboarding()
-}
-
-async function closeOnboardingSettings() {
-    if (route.path === '/settings') await router.replace('/')
-}
-
-async function handleUpdateAnnouncementClosed(version) {
-    if (pendingUpdateAnnouncementVersion.value !== version) return
-
-    const settings = await getSettings()
-    if (settings.pending_update_toast_for_version === version) {
-        settings.pending_update_toast_for_version = null
-        await updateSettings({ pending_update_toast_for_version: null })
-    }
-    pendingUpdateAnnouncementVersion.value = null
-    updateAnnouncementShowing.value = false
-    await new Promise((resolve) => setTimeout(resolve, 350))
     await scheduleStartupDialogs()
 }
 
@@ -1713,31 +1854,33 @@ async function scheduleStartupDialogs() {
     if (
         !stateInitialized.value ||
         privacyConsentPending.value ||
-        showOnboarding.value ||
-        updateAnnouncementShowing.value
+        oobeVisible.value
     )
         return
 
-    if (pendingUpdateAnnouncementVersion.value && updateAnnouncementModal.value) {
-        updateAnnouncementShowing.value = true
-        await nextTick()
-        updateAnnouncementModal.value.show(pendingUpdateAnnouncementVersion.value)
-        return
+    try {
+        await consumeUpdateFailure(
+            pendingUpdateFailure.value,
+            (failure) =>
+                addNotification({
+                    title: formatMessage(updatePopupMessages.installFailedTitle),
+                    text: formatMessage(updatePopupMessages.installFailedBody, failure),
+                    type: 'warning',
+                    autoCloseMs: null,
+                }),
+            async () => {
+                await updateSettings({ pending_update_failure: null })
+                pendingUpdateFailure.value = null
+            },
+        )
+    } catch (error) {
+        console.warn('Could not consume the pending update failure notice', error)
     }
 }
 
-async function handlePrivacyConsentSaved(privacy: PrivacySettings) {
+async function handlePrivacyConsentSaved() {
     privacyConsentPending.value = false
-    if (onboardingSettings.value) {
-        onboardingSettings.value.telemetry = privacy.telemetry
-        onboardingSettings.value.discord_rpc = privacy.discord_rpc
-        onboardingSettings.value.telemetry_consent_version = privacy.consent_version
-    }
-    if (!onboardingSettings.value?.onboarded) {
-        startOnboarding('main')
-    } else {
-        await scheduleStartupDialogs()
-    }
+    await scheduleStartupDialogs()
 }
 
 async function previewPrivacyConsentModal() {
@@ -1749,19 +1892,13 @@ async function previewPrivacyConsentModal() {
             consent_version: 0,
         })
         privacyConsentPending.value = true
-        if (onboardingSettings.value) {
-            onboardingSettings.value.telemetry = privacy.telemetry
-            onboardingSettings.value.discord_rpc = privacy.discord_rpc
-            onboardingSettings.value.telemetry_consent_version = privacy.consent_version
-        }
-        await nextTick()
-        privacyConsentModal.value?.show(privacy)
+        await showPrivacyConsent(privacy)
     } catch (error) {
         handleError(error)
     }
 }
 
-provide('replayOnboarding', replayOnboarding)
+provide('replayOobe', oobe.replay)
 provide(minecraftLaunchErrorKey, async (launchError, payload) => {
     if (isOfflineAccountRestrictedError(launchError)) {
         useError().showAntiPiracyNotice()
@@ -1770,19 +1907,11 @@ provide(minecraftLaunchErrorKey, async (launchError, payload) => {
     return (await minecraftCrashModal.value?.handleLaunchError(launchError, payload)) ?? false
 })
 provide('previewMinecraftCrashModal', () => minecraftCrashModal.value?.showPreview())
-const remoteAnnouncementPreview = ref<InstanceType<typeof RemoteAnnouncements>>()
-provide('previewRemoteAnnouncement', (type: 'modal' | 'notification', withAction = false) => {
-    remoteAnnouncementPreview.value?.preview(type, withAction)
-})
 provide('previewPrivacyConsentModal', previewPrivacyConsentModal)
-provide('previewUpdateAnnouncement', (version = null) => {
-    const previewVersion = version ?? pendingUpdateAnnouncementVersion.value
-    if (previewVersion) updateAnnouncementModal.value?.show(previewVersion)
-})
 
 const stateFailed = ref(false)
 stateInitialization
-    .then(() => {
+    .then((directoryMoveWarning) => {
         const scannerSettings = getMissingContentScannerSettings()
         void configureCurseForgeManualDownloadWatcher(
             scannerSettings.enabled,
@@ -1790,16 +1919,17 @@ stateInitialization
         ).catch((error) => {
             console.warn('Failed to configure manual-download watcher', error)
         })
-        setupApp().catch((err) => {
+        setupApp(directoryMoveWarning).catch((err) => {
+            startupProgress.dispose()
             stateFailed.value = true
             console.error(err)
-            error.showError(err, null, true, 'state_init')
+            showStateInitError(err)
         })
     })
     .catch((err) => {
         stateFailed.value = true
         console.error('Failed to initialize app', err)
-        error.showError(err, null, true, 'state_init')
+        showStateInitError(err)
     })
 
 /**
@@ -1835,7 +1965,6 @@ async function showBackupExitModalIfNeeded() {
 async function exitLauncher(force = false) {
     if (!force && (await showBackupExitModalIfNeeded())) return
     allowWindowClose = true
-    await saveWindowState(StateFlags.ALL)
     await invoke('exit_app', { force })
 }
 
@@ -1854,7 +1983,6 @@ async function closeWindowImmediately() {
 async function enterLightweightModeOnClose() {
     closeRequestInProgress.value = true
     try {
-        await saveWindowState(StateFlags.ALL)
         await invoke('lightweight_mode_enter')
     } catch (error) {
         allowWindowClose = false
@@ -1976,10 +2104,10 @@ const handleClose = closeWindowImmediately
 
 const loading = setupLoadingStateProvider()
 loading.setEnabled(false)
-let initialLoadToken = loading.begin()
-let routerToken = null
-let suspenseToken = null
-let lastDiscordActivity = null
+let initialLoadToken: symbol | null = loading.begin()
+let routerToken: symbol | null = null
+let suspenseToken: symbol | null = null
+let lastDiscordActivity: string | null = null
 let discordActivityUpdate = Promise.resolve()
 
 let suspensePending = false
@@ -1997,6 +2125,38 @@ router.beforeEach(() => {
     routerToken = loading.begin()
 })
 
+let promptUnsavedSelection: ((value: boolean) => void) | null = null
+let discardSelectionOnArrival = false
+
+function requestUnsavedSelectionDecision(): Promise<boolean> {
+    promptUnsavedSelection?.(false)
+    return new Promise<boolean>((resolve) => {
+        promptUnsavedSelection = resolve
+        unsavedSelectionModal.value?.show()
+    })
+}
+
+function settleUnsavedSelection(leave: boolean) {
+    const resolve = promptUnsavedSelection
+    promptUnsavedSelection = null
+    unsavedSelectionModal.value?.hide()
+    resolve?.(leave)
+}
+
+router.beforeEach(async (to, from) => {
+    const processing = ['validating', 'reviewing', 'queueing'].includes(
+        contentSelection.state.value,
+    )
+    if (
+        processing ||
+        !shouldWarnAboutUnsavedSelection(from.path, to.path, contentSelection.selectedCount.value)
+    )
+        return
+    const leave = await requestUnsavedSelectionDecision()
+    if (!leave) return false
+    discardSelectionOnArrival = true
+})
+
 function syncDiscordActivity(to: RouteLocationNormalizedLoaded) {
     const activity =
         typeof to.meta.discordActivity === 'string' ? to.meta.discordActivity : 'Idling...'
@@ -2012,6 +2172,8 @@ function syncDiscordActivity(to: RouteLocationNormalizedLoaded) {
 }
 
 router.afterEach((to, from, failure) => {
+    if (!failure && discardSelectionOnArrival) contentSelection.clear()
+    discardSelectionOnArrival = false
     if (!failure) void invoke('lightweight_mode_set_route', { route: to.fullPath })
     trackEvent('PageView', {
         path: to.path,
@@ -2071,39 +2233,48 @@ watch(
     { flush: 'post' },
 )
 
-watch(offline, (isOffline) => {
-    if (isOffline && (route.path.startsWith('/browse') || route.path.startsWith('/project'))) {
-        void router.push('/library')
-    }
-})
-
+// 主题模式（含跟随系统）切换后，按缓存的选择重新应用 pack 令牌与自定义配色
 watch(
-    () => route.path,
-    (path) => {
-        if (
-            path.startsWith('/instance/') &&
-            onboardingSettings.value?.onboarded &&
-            !onboardingSettings.value?.onboarding_instance_tour_completed &&
-            !showOnboarding.value
-        ) {
-            startOnboarding('instance')
-        }
+    () => themeStore.selectedTheme,
+    (theme) => {
+        void reapplyThemeRuntime(theme).then((result) =>
+            notifyMissingThemePack(result.missingPackId),
+        )
     },
 )
 
 const error = useError()
-error.setMinecraftLaunchErrorHandler((launchError, context) => {
-    if (!minecraftCrashModal.value?.isLaunchFailure(launchError) || !context?.instanceId)
-        return false
-    void minecraftCrashModal.value.handleLaunchError(launchError, {
-        instance_id: context.instanceId,
-        instance_name: 'Minecraft',
-    })
-    return true
-})
+
+/**
+ * The error store is plain JS, so its action infers the `source` parameter as
+ * `null` from its default. Widen it at this boundary to keep passing the
+ * `state_init` source the error modal branches on.
+ */
+function showStateInitError(err: unknown) {
+    const showError = error.showError as (
+        error: unknown,
+        context: unknown,
+        closable?: boolean,
+        source?: string | null,
+    ) => void
+    showError(err, null, true, 'state_init')
+}
+
+error.setMinecraftLaunchErrorHandler(
+    (launchError: unknown, context: { instanceId?: string } | null) => {
+        if (!minecraftCrashModal.value?.isLaunchFailure(launchError) || !context?.instanceId)
+            return false
+        void minecraftCrashModal.value.handleLaunchError(launchError, {
+            instance_id: context.instanceId,
+            instance_name: 'Minecraft',
+        })
+        return true
+    },
+)
 const errorModal = ref()
 const antiPiracyNoticeModal = ref<InstanceType<typeof OfflineAccountRestrictionModal>>()
 const minecraftAuthErrorModal = ref()
+const unsavedSelectionModal = ref<InstanceType<typeof UnsavedSelectionModal>>()
 
 const contentInstall = createContentInstall({ router, handleError, addNotification })
 provideContentInstall(contentInstall)
@@ -2150,6 +2321,12 @@ const {
 const modInstallModal = ref()
 const resourceInstallPreview = ref<InstanceType<typeof ResourceOperationPreviewModal> | null>(null)
 const contentInstallPreviewModal = ref<InstanceType<typeof ContentInstallPreviewModal> | null>(null)
+setupContentInstallPreviews({
+    resourcePreview: resourceInstallPreview,
+    contentPreview: contentInstallPreviewModal,
+    contentSelection,
+    contentInstall,
+})
 const modpackAlreadyInstalledModal = ref()
 const contentInstallModpackInstallModal = ref<InstanceType<typeof ModpackInstallModal> | null>(null)
 const handleContentInstallModpackDuplicateGoToInstance = (instanceId: string) =>
@@ -2157,7 +2334,6 @@ const handleContentInstallModpackDuplicateGoToInstance = (instanceId: string) =>
 const contentInstallCurseForgeManualDownloadsModal = ref()
 const addServerToInstanceModal = ref()
 const incompatibilityWarningModal = ref()
-const modrinthLoginFlowWaitModal = ref()
 
 // ── Drop import system ──────────────────────────────────────────────────
 const dropImport = useDropImport({
@@ -2170,7 +2346,7 @@ const dropImport = useDropImport({
     onSchematicWorkshopPage,
     onSettingsPage,
     isSchematicFile,
-    trackEvent,
+    trackEvent: trackEvent as (name: string, properties?: Record<string, unknown>) => void,
     router,
 })
 
@@ -2179,6 +2355,7 @@ const {
     // State
     isDragging,
     isProcessing,
+    confirmingDroppedModpack,
     batchActive,
     batchPhase,
     batchItems,
@@ -2225,6 +2402,7 @@ const {
     clearDropProcessingNotification,
     showNestedUnpackPrompt,
     showForceAnalysisPrompt,
+    unknownTitleMessage,
     unknownReasonMessage,
 } = dropImport
 
@@ -2234,7 +2412,9 @@ watch(
     dropIncompatibilityWarningModal,
     (modal) => {
         if (modal) {
-            setContentIncompatibilityWarningModal(modal)
+            // The drop-flow ref only declares `show`, while the content-install
+            // provider expects the full modal ref (which also has `hide`).
+            setContentIncompatibilityWarningModal(modal as unknown as ModalRef)
         }
     },
     { flush: 'post' },
@@ -2248,66 +2428,6 @@ watch(
     { flush: 'post' },
 )
 
-setupAuthProvider(credentials, async (_redirectPath) => {
-    if (WispBrandConfig.capabilities.privateModrinthServices) await signIn()
-})
-
-async function validateSession(sessionToken) {
-    try {
-        const response = await tauriFetch(`${getOfficialLabrinthBaseUrl()}/v2/user`, {
-            method: 'GET',
-            headers: { Authorization: sessionToken },
-        })
-        if (response.status === 401) return false
-        return true
-    } catch {
-        return true
-    }
-}
-
-async function fetchCredentials() {
-    if (!WispBrandConfig.capabilities.privateModrinthServices) {
-        credentials.value = null
-        return
-    }
-    const creds = await getCreds().catch(handleError)
-    if (creds && creds.user_id) {
-        if (creds.session && !(await validateSession(creds.session))) {
-            await logout().catch(handleError)
-            credentials.value = null
-            return
-        }
-        creds.user = await get_user(creds.user_id, 'bypass').catch(handleError)
-    }
-    credentials.value = creds ?? null
-}
-
-async function signIn() {
-    modrinthLoginFlowWaitModal.value.show()
-
-    try {
-        await login()
-        await fetchCredentials()
-    } catch (error) {
-        if (
-            typeof error === 'object' &&
-            typeof error['message'] === 'string' &&
-            error.message.includes('Login canceled')
-        ) {
-            // Not really an error due to being a result of user interaction, show nothing
-        } else {
-            handleError(error)
-        }
-    } finally {
-        modrinthLoginFlowWaitModal.value.hide()
-    }
-}
-
-async function logOut() {
-    await logout().catch(handleError)
-    await fetchCredentials()
-}
-
 onMounted(() => {
     invoke('show_window')
 
@@ -2318,9 +2438,6 @@ onMounted(() => {
     setContentIncompatibilityWarningModal(incompatibilityWarningModal.value)
     dropIncompatibilityWarningModal.value = incompatibilityWarningModal.value
     setContentInstallModal(modInstallModal.value)
-    contentSelection.setPreviewModal(contentInstallPreviewModal.value)
-    contentSelection.setResourceInstallPreview(resourceInstallPreview.value)
-    contentInstall.setResourceInstallPreview(resourceInstallPreview.value)
     setContentInstallModpackInstallModal(contentInstallModpackInstallModal.value!)
     setContentInstallCurseForgeManualDownloadsModal(
         contentInstallCurseForgeManualDownloadsModal.value,
@@ -2354,7 +2471,7 @@ provide('accountsCard', accounts)
 
 command_listener(handleCommand)
 
-async function handleCommand(e) {
+async function handleCommand(e: AppCommand | null) {
     if (!e) return
     if (e.event === 'OpenRoute') {
         const target = resolveOpenRoute(e.path ?? '', e.query ?? null)
@@ -2366,17 +2483,17 @@ async function handleCommand(e) {
             })
             return
         }
-        if (
-            offline.value &&
-            (target.path.startsWith('/browse') || target.path.startsWith('/project'))
-        ) {
-            await router.push('/library')
-            return
-        }
         await router.push(target)
         return
     }
     if (e.event === 'OpenSettings') {
+        if (e.tab === 'third-party-accounts') {
+            const returnTo = await consumeThirdPartyAuthorizationReturn().catch(handleError)
+            if (returnTo) {
+                await router.push(returnTo)
+                return
+            }
+        }
         const target = resolveSettingsRoute(e.tab ?? null, e.entry ?? null)
         await router.push({ path: target.path, hash: target.hash })
         if (target.entry) {
@@ -2391,6 +2508,17 @@ async function handleCommand(e) {
         await handlePrivilegedCommand(e)
         return
     }
+    // The workshop reads the schematic on this machine, so opening a file the
+    // operating system handed over must not depend on network status.
+    if (e.event === 'OpenSchematic') {
+        if (!e.path) return
+        // A mounted workshop takes the file directly. Pushing the same path a
+        // second time is an identical location the router skips, so a retry
+        // after a failed read would never reach the page.
+        if (requestSchematicOpen(e.path)) return
+        await router.push({ path: '/lab/schematic-preview', query: { external: e.path } })
+        return
+    }
     if (offline.value && e.event !== 'LaunchInstance') {
         await router.push('/library')
         return
@@ -2399,8 +2527,8 @@ async function handleCommand(e) {
     if (e.event === 'RunMRPack') {
         // RunMRPack should directly install a local modpack file given a path;
         // non-mrpack archives (CurseForge/MCBBS/HMCL/MultiMC zips) are format-sniffed by the backend
-        if (e.path.endsWith('.mrpack') || e.path.endsWith('.zip')) {
-            const location = { type: 'fromFile', path: e.path }
+        if (e.path && isModpackFileName(e.path)) {
+            const location: CreatePackLocation = { type: 'fromFile', path: e.path }
             const preview = await install_get_modpack_preview(location).catch(handleError)
             if (preview?.unknownFile) {
                 const splitPath = e.path.split(/[\\/]/)
@@ -2417,8 +2545,9 @@ async function handleCommand(e) {
             })
         }
     } else if (e.event === 'LaunchInstance') {
+        if (!e.id) return
         const instance = await getInstance(e.id).catch(() => null)
-        const handleLaunchCommandError = async (launchError) => {
+        const handleLaunchCommandError = async (launchError: unknown) => {
             if (isOfflineAccountRestrictedError(launchError)) {
                 error.showAntiPiracyNotice()
                 return
@@ -2440,6 +2569,7 @@ async function handleCommand(e) {
             await run(e.id).catch(handleLaunchCommandError)
         }
     } else if (e.event === 'InstallVersion') {
+        if (!e.id) return
         const version = await get_version(e.id, 'must_revalidate').catch(handleError)
         if (version) {
             await contentInstall
@@ -2457,6 +2587,7 @@ async function handleCommand(e) {
                 .catch(handleError)
         }
     } else {
+        if (!e.id) return
         await contentInstall
             .install(e.id, null, null, 'URLConfirmModal', undefined, undefined, {
                 showProjectInfo: true,
@@ -2481,7 +2612,7 @@ const privilegedMessages = defineMessages({
 })
 
 // 启用开关时已强制阅读确认，执行不再逐次确认
-async function handlePrivilegedCommand(e) {
+async function handlePrivilegedCommand(e: AppCommand) {
     if (e.event === 'UpdateSettings') {
         const latest = await getSettings().catch(handleError)
         if (!latest) return
@@ -2489,6 +2620,7 @@ async function handlePrivilegedCommand(e) {
         if (!applySettingChanges(latest, e.changes ?? [])) return
         await updateSettings(diffSettings(before, latest)).catch(handleError)
         await applyThemeFromSettings(latest)
+        await refreshThemePackPages()
         setFollowSystemLocale(!latest.locale || latest.locale === 'system')
         await applyLocalePreference(latest.locale)
         addNotification({
@@ -2497,7 +2629,7 @@ async function handlePrivilegedCommand(e) {
         })
         return
     }
-    const processes = await get_by_instance_id(e.instance_id).catch(() => [])
+    const processes = await get_by_instance_id(e.instance_id ?? '').catch(() => [])
     if (!processes.length) {
         addNotification({
             title: formatMessage(privilegedMessages.noProcesses),
@@ -2513,6 +2645,15 @@ async function handlePrivilegedCommand(e) {
 }
 
 const updatePopupMessages = defineMessages({
+    installFailedTitle: {
+        id: 'app.update-popup.install-failed.title',
+        defaultMessage: 'Launcher update failed',
+    },
+    installFailedBody: {
+        id: 'app.update-popup.install-failed.body',
+        defaultMessage:
+            'The update to v{version} could not be installed. You can try again or update manually. {error}',
+    },
     updateAvailable: {
         id: 'app.update-popup.title',
         defaultMessage: 'Update available',
@@ -2523,11 +2664,19 @@ const updatePopupMessages = defineMessages({
     },
     meteredBody: {
         id: 'app.update-popup.body.metered',
-        defaultMessage: `WispLauncher v{version} is available now! Since you're on a metered network, we didn't automatically download it.`,
+        defaultMessage: `Axolotl Launcher v{version} is available now! Since you're on a metered network, we didn't automatically download it.`,
+    },
+    manualBody: {
+        id: 'app.update-popup.body.manual',
+        defaultMessage: `Axolotl Launcher v{version} is available. This copy can't update itself, so download the new version from the website or update it with your package manager.`,
+    },
+    downloadPage: {
+        id: 'app.update-popup.download-page',
+        defaultMessage: 'Download page',
     },
     downloadedBody: {
         id: 'app.update-popup.body.download-complete',
-        defaultMessage: `WispLauncher v{version} has finished downloading. Reload to update now, or automatically when you close WispLauncher.`,
+        defaultMessage: `Axolotl Launcher v{version} has finished downloading. Reload to update now, or automatically when you close Axolotl Launcher.`,
     },
     reload: {
         id: 'app.update-popup.reload',
@@ -2593,7 +2742,26 @@ function showDelayedUpdatePopup() {
         return
     }
 
-    if (metered.value && !finishedDownloading.value) {
+    if (update.installMethod === 'manual') {
+        addPopupNotification({
+            title: formatMessage(updatePopupMessages.updateAvailable),
+            text: formatMessage(updatePopupMessages.manualBody, { version: update.version }),
+            type: 'info',
+            autoCloseMs: null,
+            buttons: [
+                {
+                    label: formatMessage(updatePopupMessages.downloadPage),
+                    action: () => downloadAvailableAppUpdate(),
+                    color: 'brand',
+                },
+                {
+                    label: formatMessage(updatePopupMessages.changelog),
+                    action: () => openAppUpdateChangelog(),
+                    keepOpen: true,
+                },
+            ],
+        })
+    } else if (metered.value && !finishedDownloading.value) {
         addPopupNotification({
             title: formatMessage(updatePopupMessages.updateAvailable),
             text: formatMessage(updatePopupMessages.meteredBody, { version: update.version }),
@@ -2664,6 +2832,7 @@ async function performUpdateCheck() {
         console.log('No update available')
         return 'up-to-date'
     }
+    recordEvent('app_update', { source: 'check', 'update.channel': channel })
 
     const publishedAt = Date.parse(update.publishedAt ?? '')
     if (
@@ -2695,6 +2864,14 @@ async function performUpdateCheck() {
     availableUpdate.value = update
 
     console.log(`Update ${update.version} is available.`)
+
+    if (update.installMethod === 'manual') {
+        // This copy cannot replace itself; offer the download page instead
+        // of downloading a package that would fail to install on exit.
+        markAppUpdateActionable(update.version)
+        scheduleDelayedUpdatePopup()
+        return 'available'
+    }
 
     metered.value = await isNetworkMetered()
 
@@ -2730,10 +2907,15 @@ async function manualUpdateCheck() {
 }
 
 async function downloadAvailableUpdate() {
-    return downloadUpdate(availableUpdate.value)
+    const update = availableUpdate.value
+    if (update?.installMethod === 'manual') {
+        await openManualAppUpdate(update.version, openUrl)
+        return
+    }
+    return downloadUpdate(update)
 }
 
-async function downloadUpdate(versionToDownload) {
+async function downloadUpdate(versionToDownload: typeof availableUpdate.value) {
     if (!versionToDownload) {
         handleError(`Failed to download update: no version available`)
         return
@@ -2748,33 +2930,23 @@ async function downloadUpdate(versionToDownload) {
     downloading.value = true
 
     try {
-        enqueueUpdateForInstallation(versionToDownload.rid)
-            .then(() => {
-                downloading.value = false
-                finishedDownloading.value = true
-                unlistenUpdateDownload?.().then(() => {
-                    unlistenUpdateDownload = null
-                })
-                console.log('Finished downloading!')
-                markAppUpdateActionable(versionToDownload.version, 'downloaded')
-                scheduleDelayedUpdatePopup()
-            })
-            .catch((error) => {
-                downloading.value = false
-                appUpdateDownload.progress.value = 0
-                unlistenUpdateDownload?.().then(() => {
-                    unlistenUpdateDownload = null
-                })
-                handleError(error)
-            })
         unlistenUpdateDownload = await subscribeToDownloadProgress(
             appUpdateDownload,
             versionToDownload.version,
         )
+        await enqueueUpdateForInstallation(versionToDownload.rid)
+        finishedDownloading.value = true
+        console.log('Finished downloading!')
+        recordEvent('app_update', { source: 'enqueue' })
+        markAppUpdateActionable(versionToDownload.version, 'downloaded')
+        scheduleDelayedUpdatePopup()
     } catch (error) {
-        downloading.value = false
         appUpdateDownload.progress.value = 0
         handleError(error)
+    } finally {
+        downloading.value = false
+        unlistenUpdateDownload?.()
+        unlistenUpdateDownload = null
     }
 }
 
@@ -2798,16 +2970,12 @@ setAppUpdateActions({
     check: manualUpdateCheck,
     download: downloadAvailableUpdate,
     install: installUpdate,
-    changelog: (version) => {
-        if (version && getAnnouncementByVersion(version)) {
-            updateAnnouncementModal.value?.show(version)
-        } else {
-            openUrl(WispBrandConfig.website)
-        }
-    },
+    changelog: () => openUrl(AxolotlBrandConfig.website),
 })
 
-async function openModrinthProjectLinkInApp(parsed) {
+async function openModrinthProjectLinkInApp(
+    parsed: NonNullable<ReturnType<typeof parseModrinthLink>>,
+) {
     const { slug, pathSuffix, url } = parsed
     const loadToken = loading.begin()
     try {
@@ -2829,20 +2997,21 @@ async function openModrinthProjectLinkInApp(parsed) {
     }
 }
 
-function handleClick(e) {
-    let target = e.target
+function handleClick(e: MouseEvent) {
+    let target = e.target as Element | null
     while (target != null) {
         if (target.matches('a')) {
+            const anchor = target as HTMLAnchorElement
             // RouterLinks and same-origin SPA paths must keep default handling /
             // vue-router click; only intercept true external protocol links.
-            const href = target.getAttribute('href') ?? ''
-            const externalUrl = getExternalLinkUrl(href, target.href)
+            const href = anchor.getAttribute('href') ?? ''
+            const externalUrl = getExternalLinkUrl(href, anchor.href)
             const isRouterLink =
-                target.classList.contains('router-link-active') ||
+                anchor.classList.contains('router-link-active') ||
                 (href.startsWith('/') && !externalUrl)
-            if (!isRouterLink && externalUrl && !target.classList.contains('router-link-active')) {
+            if (!isRouterLink && externalUrl && !anchor.classList.contains('router-link-active')) {
                 const parsed = parseModrinthLink(externalUrl)
-                if (target.target !== '_blank' && parsed) {
+                if (anchor.target !== '_blank' && parsed) {
                     void openModrinthProjectLinkInApp(parsed)
                 } else {
                     openUrl(externalUrl)
@@ -2855,7 +3024,7 @@ function handleClick(e) {
     }
 }
 
-function handleAuxClick(e) {
+function handleAuxClick(e: MouseEvent) {
     // A shortcut answers to this button, so the click is not a click at all.
     if (findShortcut(e, bindingMatchesMouseEvent)) return
 
@@ -2868,7 +3037,7 @@ function handleAuxClick(e) {
             bubbles: true,
             cancelable: true,
         })
-        e.target.dispatchEvent(event)
+        e.target?.dispatchEvent(event)
     }
 }
 
@@ -2876,13 +3045,19 @@ provideAppUpdateDownloadProgress(appUpdateDownload)
 </script>
 
 <template>
-    <SplashScreen v-if="!stateFailed" ref="splashScreen" data-tauri-drag-region />
+    <SplashScreen
+        v-if="!stateFailed"
+        ref="splashScreen"
+        :startup-progress="startupProgress.progress.value"
+        data-tauri-drag-region
+        @finished="startupProgress.dispose"
+    />
     <!--
-		A failed initialization never renders the app shell, so this framed window
-		ends up with no title bar and no controls at all. This strip keeps the
-		window draggable and offers a way to quit that does not depend on the
-		parts which failed to load.
-	-->
+        A failed initialization never renders the app shell, so this framed window
+        ends up with no title bar and no controls at all. This strip keeps the
+        window draggable and offers a way to quit that does not depend on the
+        parts which failed to load.
+    -->
     <div
         v-if="stateFailed && !stateInitialized"
         data-tauri-drag-region
@@ -2911,7 +3086,9 @@ provideAppUpdateDownloadProgress(appUpdateDownload)
     <div
         v-if="stateInitialized"
         class="app-grid-layout relative"
+        :inert="oobeVisible"
         :class="{
+            invisible: oobeVisible,
             'disable-advanced-rendering': !themeStore.advancedRendering,
             'has-custom-background':
                 themeStore.customBackgroundPath && !themeStore.transparentBackground,
@@ -2921,6 +3098,15 @@ provideAppUpdateDownloadProgress(appUpdateDownload)
             'has-css-window-border': cssWindowBorder,
         }"
     >
+        <McpConnectionOverlay
+            :rounded="
+                !isMaximized &&
+                !!(
+                    (themeStore.customBackgroundPath && !themeStore.transparentBackground) ||
+                    (themeStore.transparentBackground && !nativeDecorations)
+                )
+            "
+        />
         <Transition name="fade">
             <div
                 v-if="restarting"
@@ -2936,9 +3122,6 @@ provideAppUpdateDownloadProgress(appUpdateDownload)
                 </span>
             </div>
         </Transition>
-        <Suspense>
-            <AuthGrantFlowWaitModal ref="modrinthLoginFlowWaitModal" @flow-cancel="cancelLogin" />
-        </Suspense>
         <InstanceIconPickerModal ref="instanceIconPickerModal" />
         <CreationFlowModal
             ref="installationModal"
@@ -2964,24 +3147,15 @@ provideAppUpdateDownloadProgress(appUpdateDownload)
                     v-tooltip.right="formatMessage(messages.home)"
                     to="/"
                 >
-                    <HomeIcon />
-                </NavButton>
-                <NavButton
-                    v-if="!themeStore.isNavItemHidden('ai')"
-                    v-tooltip.right="formatMessage(messages.ai)"
-                    to="/ai"
-                    :is-primary="(r) => r.path.startsWith('/ai')"
-                >
-                    <SparklesIcon />
+                    <HomeNavIcon />
                 </NavButton>
                 <NavButton
                     v-if="!themeStore.isNavItemHidden('screenshots')"
                     v-tooltip.right="formatMessage(messages.screenshots)"
-                    data-onboarding-id="nav-screenshots"
                     to="/screenshots"
                     :is-primary="(r) => r.path.startsWith('/screenshots')"
                 >
-                    <ImagesIcon />
+                    <ScreenshotsNavIcon />
                 </NavButton>
                 <NavButton
                     v-if="
@@ -2990,26 +3164,23 @@ provideAppUpdateDownloadProgress(appUpdateDownload)
                     v-tooltip.right="formatMessage(messages.worlds)"
                     to="/worlds"
                 >
-                    <WorldIcon />
+                    <WorldsNavIcon />
                 </NavButton>
                 <NavButton
                     v-if="!themeStore.isNavItemHidden('discover')"
                     v-tooltip.right="formatMessage(messages.discoverContent)"
-                    data-onboarding-id="nav-discover"
                     :to="discoverContentPath"
-                    :disabled="offline"
                     :is-primary="() => route.path.startsWith('/browse') && !route.query.i"
                     :is-subpage="(route) => route.path.startsWith('/project') && !route.query.i"
                 >
-                    <CompassIcon />
+                    <DiscoverNavIcon />
                 </NavButton>
                 <NavButton
                     v-if="!themeStore.isNavItemHidden('skins')"
                     v-tooltip.right="formatMessage(messages.skinSelector)"
-                    data-onboarding-id="nav-skins"
                     to="/skins"
                 >
-                    <ChangeSkinIcon />
+                    <SkinsNavIcon />
                 </NavButton>
                 <NavButton
                     v-if="!themeStore.isNavItemHidden('multiplayer')"
@@ -3017,12 +3188,11 @@ provideAppUpdateDownloadProgress(appUpdateDownload)
                     to="/multiplayer"
                     :is-primary="(r) => r.path.startsWith('/multiplayer')"
                 >
-                    <UsersIcon />
+                    <MultiplayerNavIcon />
                 </NavButton>
                 <NavButton
                     v-if="!themeStore.isNavItemHidden('library')"
                     v-tooltip.right="formatMessage(messages.library)"
-                    data-onboarding-id="nav-library"
                     to="/library"
                     :is-primary="(r) => r.matched.some((record) => record.name === 'Library')"
                     :is-subpage="
@@ -3030,19 +3200,40 @@ provideAppUpdateDownloadProgress(appUpdateDownload)
                             route.path.startsWith('/instance') ||
                             ((route.path.startsWith('/browse') ||
                                 route.path.startsWith('/project')) &&
-                                route.query.i)
+                                !!route.query.i)
                     "
                 >
-                    <LibraryIcon />
+                    <LibraryNavIcon />
                 </NavButton>
                 <NavButton
                     v-if="!themeStore.isNavItemHidden('lab')"
                     v-tooltip.right="formatMessage(messages.lab)"
-                    data-onboarding-id="nav-lab"
                     to="/lab"
                     :is-primary="(r) => r.path.startsWith('/lab')"
                 >
-                    <FlaskConicalIcon />
+                    <LabNavIcon />
+                </NavButton>
+                <NavButton
+                    v-for="page in themePackPages"
+                    :key="`${page.packId}:${page.pageId}`"
+                    v-tooltip.right="page.title"
+                    :to="`/theme-pack/${encodeURIComponent(page.packId)}/${encodeURIComponent(page.pageId)}`"
+                    :is-primary="
+                        (r) =>
+                            r.name === 'ThemePackPage' &&
+                            r.params.packId === page.packId &&
+                            r.params.pageId === page.pageId
+                    "
+                >
+                    <img
+                        v-if="page.iconUrl"
+                        :src="page.iconUrl"
+                        alt=""
+                        class="h-7 w-7 rounded object-contain"
+                    />
+                    <span v-else class="text-base font-semibold">
+                        {{ page.title.slice(0, 1) }}
+                    </span>
                 </NavButton>
             </NavRail>
             <div class="h-px w-6 mx-auto my-2 bg-surface-5"></div>
@@ -3051,70 +3242,11 @@ provideAppUpdateDownloadProgress(appUpdateDownload)
                     <QuickInstanceSwitcher />
                 </suspense>
             </div>
-            <NavButton
-                v-tooltip.right="formatMessage(messages.createInstance)"
-                data-onboarding-id="create-instance"
-                to="/create"
-                :disabled="offline"
-            >
-                <PlusIcon />
+            <NavButton v-tooltip.right="formatMessage(messages.createInstance)" to="/create">
+                <CreateNavIcon />
             </NavButton>
-            <NavButton
-                v-tooltip.right="formatMessage(commonMessages.settingsLabel)"
-                data-onboarding-id="nav-settings"
-                to="/settings"
-            >
-                <SettingsIcon />
-            </NavButton>
-            <OverflowMenu
-                v-if="WispBrandConfig.capabilities.privateModrinthServices && credentials?.user"
-                v-tooltip.right="formatMessage(messages.modrinthAccount)"
-                data-onboarding-id="account-entry"
-                class="w-12 h-12 text-[var(--color-text-default)] rounded-full flex items-center justify-center text-2xl transition-all bg-transparent hover:bg-surface-4 hover:text-[var(--color-text-primary)] border-0 cursor-pointer"
-                :options="[
-                    {
-                        id: 'view-profile',
-                        action: () =>
-                            openUrl('https://modrinth.com/user/' + credentials.user.username),
-                    },
-                    {
-                        id: 'sign-out',
-                        action: () => logOut(),
-                        color: 'danger',
-                    },
-                ]"
-                placement="right-end"
-            >
-                <Avatar :src="credentials?.user?.avatar_url" alt="" size="32px" circle />
-                <template #view-profile>
-                    <UserIcon />
-                    <span class="inline-flex items-center gap-1">
-                        {{ formatMessage(messages.signedInAs) }}
-                        <span
-                            class="inline-flex items-center gap-1 text-[var(--color-text-primary)] font-semibold"
-                        >
-                            <Avatar
-                                :src="credentials?.user?.avatar_url"
-                                alt=""
-                                size="20px"
-                                circle
-                            />
-                            {{ credentials?.user?.username }}
-                        </span>
-                    </span>
-                    <ExternalIcon />
-                </template>
-                <template #sign-out>
-                    <LogOutIcon /> {{ formatMessage(commonMessages.signOutButton) }}
-                </template>
-            </OverflowMenu>
-            <NavButton
-                v-else-if="WispBrandConfig.capabilities.privateModrinthServices"
-                v-tooltip.right="formatMessage(messages.signInModrinth)"
-                data-onboarding-id="account-entry"
-                :to="() => signIn()"
-            >
-                <LogInIcon class="text-brand" />
+            <NavButton v-tooltip.right="formatMessage(commonMessages.settingsLabel)" to="/settings">
+                <SettingsNavIcon />
             </NavButton>
         </div>
         <AppTitlebar
@@ -3133,7 +3265,9 @@ provideAppUpdateDownloadProgress(appUpdateDownload)
     <div
         v-if="stateInitialized"
         class="app-contents"
+        :inert="oobeVisible"
         :class="{
+            invisible: oobeVisible,
             'sidebar-enabled': sidebarVisible,
             'studio-mode':
                 route.name === 'FileStudio' || route.name === 'MultiplayerServerFileStudio',
@@ -3183,10 +3317,10 @@ provideAppUpdateDownloadProgress(appUpdateDownload)
             <div class="page-transition-grid grid min-h-full">
                 <RouterView v-slot="{ Component, route: pageRoute }">
                     <!--
-						Enter animation is keyed only on the route (see getPageTransitionKey).
-						The layer mounts as soon as the URL changes — not when the async page
-						Suspense resolves — so nav switches stay smooth while data loads.
-					-->
+                        Enter animation is keyed only on the route (see getPageTransitionKey).
+                        The layer mounts as soon as the URL changes — not when the async page
+                        Suspense resolves — so nav switches stay smooth while data loads.
+                    -->
                     <Transition
                         name="page-slide"
                         :css="themeStore.getFeatureFlag('page_transitions') && !onSettingsPage"
@@ -3198,13 +3332,18 @@ provideAppUpdateDownloadProgress(appUpdateDownload)
                             "
                             class="page-transition-layer"
                         >
-                            <Suspense
-                                v-if="Component"
-                                @pending="onSuspensePending"
-                                @resolve="onSuspenseResolve"
+                            <NetworkPageBoundary
+                                :requires-network="!!pageRoute.meta.requiresNetwork"
+                                @blocked="onSuspenseResolve"
                             >
-                                <component :is="Component"></component>
-                            </Suspense>
+                                <Suspense
+                                    v-if="Component"
+                                    @pending="onSuspensePending"
+                                    @resolve="onSuspenseResolve"
+                                >
+                                    <component :is="Component"></component>
+                                </Suspense>
+                            </NetworkPageBoundary>
                         </div>
                     </Transition>
                 </RouterView>
@@ -3215,7 +3354,7 @@ provideAppUpdateDownloadProgress(appUpdateDownload)
             class="app-sidebar mt-px shrink-0 flex flex-col border-0 border-l-[1px] border-[--brand-gradient-border] border-solid"
         >
             <button
-                v-if="!forceSidebar && !forceSidebarHidden"
+                v-if="!forceSidebar && !forceSidebarHidden && !hideSidebarForPage"
                 v-tooltip.left="
                     sidebarToggled
                         ? formatMessage(messages.collapseSidebar)
@@ -3260,6 +3399,7 @@ provideAppUpdateDownloadProgress(appUpdateDownload)
             </div>
         </div>
     </div>
+    <NetworkStatusBar v-if="stateInitialized && !oobeVisible" />
     <I18nDebugPanel />
     <NotificationPanel
         :has-sidebar="sidebarVisible"
@@ -3272,30 +3412,8 @@ provideAppUpdateDownloadProgress(appUpdateDownload)
         :error-action-label="formatMessage(messages.exportErrorLogs)"
     />
     <MinecraftCrashModal ref="minecraftCrashModal" />
-    <JavaDownloadConfirmationModal ref="javaDownloadConfirmationModal" />
+    <MissingJavaModal ref="missingJavaModal" />
     <PrivacyConsentModal ref="privacyConsentModal" @saved="handlePrivacyConsentSaved" />
-    <RemoteAnnouncements
-        :ready="
-            stateInitialized &&
-            !privacyConsentPending &&
-            !showOnboarding &&
-            !updateAnnouncementShowing
-        "
-    />
-    <RemoteAnnouncements
-        ref="remoteAnnouncementPreview"
-        preview-only
-        :ready="
-            stateInitialized &&
-            !privacyConsentPending &&
-            !showOnboarding &&
-            !updateAnnouncementShowing
-        "
-    />
-    <UpdateAnnouncementModal
-        ref="updateAnnouncementModal"
-        @closed="handleUpdateAnnouncementClosed"
-    />
     <NewModal
         ref="closeChoiceModal"
         :header="formatMessage(messages.closeLauncherTitle)"
@@ -3382,7 +3500,7 @@ provideAppUpdateDownloadProgress(appUpdateDownload)
         :preferred-game-version="contentInstallPreferredGameVersion"
         :release-game-versions="contentInstallReleaseGameVersions"
         :project-info="contentInstallProjectInfo"
-        :symlink-target="contentInstallSymlinkTarget"
+        :symlink-target="contentInstallSymlinkTarget ?? undefined"
         @install="handleInstallToInstance"
         @create-and-install="handleCreateAndInstall"
         @navigate="handleContentInstallNavigate"
@@ -3390,6 +3508,12 @@ provideAppUpdateDownloadProgress(appUpdateDownload)
     />
     <ContentInstallPreviewModal ref="contentInstallPreviewModal" />
     <ResourceOperationPreviewModal ref="resourceInstallPreview" />
+    <UnsavedSelectionModal
+        ref="unsavedSelectionModal"
+        :count="contentSelection.selectedCount.value"
+        @stay="settleUnsavedSelection(false)"
+        @discard="settleUnsavedSelection(true)"
+    />
     <ModpackAlreadyInstalledModal
         ref="modpackAlreadyInstalledModal"
         @create-anyway="handleModpackDuplicateCreateAnyway"
@@ -3397,7 +3521,7 @@ provideAppUpdateDownloadProgress(appUpdateDownload)
     />
     <AddServerToInstanceModal
         ref="addServerToInstanceModal"
-        :symlink-target="addServerSymlinkTarget"
+        :symlink-target="addServerSymlinkTarget ?? undefined"
     />
     <ContentUpdaterModal
         ref="incompatibilityWarningModal"
@@ -3468,6 +3592,7 @@ provideAppUpdateDownloadProgress(appUpdateDownload)
     <ConfirmDropTypeModal
         ref="confirmDropModal"
         :key="batchGroupKey"
+        :busy="confirmingDroppedModpack"
         :classification="dropClassification"
         :file-name="dropFileName"
         @confirm="handleConfirmDropConfirm"
@@ -3552,12 +3677,11 @@ provideAppUpdateDownloadProgress(appUpdateDownload)
         @cancel="cancelBatchScan"
     />
 
-    <OnboardingOverlay
-        :visible="showOnboarding"
-        :mode="onboardingMode"
-        @complete="finishOnboarding"
-        @skip="skipOnboarding"
-        @request-close-settings="closeOnboardingSettings"
+    <OobeHost
+        v-if="stateInitialized && oobeVisible"
+        :steps="oobe.steps.value"
+        @complete="oobe.complete"
+        @finish="finishOobe"
     />
 </template>
 
@@ -3594,6 +3718,7 @@ provideAppUpdateDownloadProgress(appUpdateDownload)
 .app-contents.studio-mode {
     top: var(--top-bar-height);
     height: calc(100vh - var(--top-bar-height));
+    height: calc(100dvh - var(--top-bar-height));
 }
 
 .app-grid-layout {
@@ -3605,6 +3730,7 @@ provideAppUpdateDownloadProgress(appUpdateDownload)
     //z-index: 0;
     background-color: var(--surface-3);
     height: 100vh;
+    height: 100dvh;
 }
 
 .quick-instance-scroll {
@@ -3693,6 +3819,7 @@ provideAppUpdateDownloadProgress(appUpdateDownload)
     right: 0;
     bottom: 0;
     height: calc(100vh - var(--top-bar-height));
+    height: calc(100dvh - var(--top-bar-height));
     background-color: var(--color-bg);
     border-top-left-radius: var(--radius-xl);
     overflow: hidden;
@@ -3712,19 +3839,13 @@ provideAppUpdateDownloadProgress(appUpdateDownload)
 
     &.has-custom-background,
     &.has-transparent-background {
-        border-top-left-radius: 0;
-
+        // Keep the rounded top-left corner over the image as well: a square
+        // corner against the nav rail and titlebar reads as a hard seam. The
+        // notch outside that corner is filled by `window-frame.css`, which also
+        // owns the CSS window contour and must keep it on `::after`.
         &::before {
             border: none;
             box-shadow: none;
-        }
-    }
-
-    &.has-custom-background {
-        // The page already reads `--color-bg` from the base rule above; neither
-        // opacity setting applies to it (see `global.scss`).
-        .loading-indicator-container {
-            border-top-left-radius: 0;
         }
     }
 }
@@ -3803,6 +3924,7 @@ provideAppUpdateDownloadProgress(appUpdateDownload)
     position: relative;
     z-index: 11;
     height: calc(100vh - var(--top-bar-height));
+    height: calc(100dvh - var(--top-bar-height));
     background: var(--brand-gradient-bg);
 
     --sidebar-control-surface: var(--brand-gradient-button);

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 //! Identity and resolver selection for download network configurations.
 
 use crate::util::download_dns::DownloadDnsResolver;
@@ -37,7 +40,6 @@ pub(crate) async fn with_snapshot<F: std::future::Future>(
     CLIENTS.scope(clients, future).await
 }
 
-#[allow(dead_code)]
 pub(crate) fn fingerprint(
     config: &ProxyConfig,
     ignore_ssl_errors: bool,
@@ -233,17 +235,43 @@ mod tests {
                 true,
             )
             .unwrap();
-            keys.push(with_snapshot(clients, async {
-				assert_eq!(super::super::native::h2_ineligible_reason(&route), Some(super::super::native::NativeH2IneligibleReason::ConfiguredProxy));
-				super::super::native_reputation::record_success("other", "proxy-isolation.invalid:443", ProxyPolicy::System, 1.0, None);
-				let mut permits = Vec::new();
-				let capacity = super::super::native_budget::available(&route);
-				for _ in 0..capacity { permits.push(super::super::native_budget::acquire(&route).await.unwrap()); }
-				assert_eq!(super::super::native_budget::available(&route), 0);
-				let key = super::super::route_health::route_health_key(&route, crate::util::fetch::ResourceClass::Other).unwrap();
-				drop(permits);
-				key
-			}).await);
+            keys.push(
+                with_snapshot(clients, async {
+                    assert_eq!(
+                        super::super::native::h2_ineligible_reason(&route),
+                        None
+                    );
+                    super::super::native_reputation::record_success(
+                        "other",
+                        "proxy-isolation.invalid:443",
+                        ProxyPolicy::System,
+                        1.0,
+                        None,
+                    );
+                    let mut permits = Vec::new();
+                    let capacity =
+                        super::super::native_budget::available(&route);
+                    for _ in 0..capacity {
+                        permits.push(
+                            super::super::native_budget::acquire(&route)
+                                .await
+                                .unwrap(),
+                        );
+                    }
+                    assert_eq!(
+                        super::super::native_budget::available(&route),
+                        0
+                    );
+                    let key = super::super::route_health::route_health_key(
+                        &route,
+                        crate::util::fetch::ResourceClass::Other,
+                    )
+                    .unwrap();
+                    drop(permits);
+                    key
+                })
+                .await,
+            );
         }
         assert_ne!(keys[0], keys[1]);
     }

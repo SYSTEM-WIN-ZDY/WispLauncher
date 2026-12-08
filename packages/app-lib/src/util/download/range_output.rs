@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 //! Positional output for native HTTP/1.1 and HTTP/2 range downloads.
 
 use crate::util::download::constants::{
@@ -43,6 +46,42 @@ pub(crate) struct RangeWriter {
 }
 
 impl RangeOutput {
+    /// Extend a contiguous partial file without overwriting its accepted prefix.
+    /// The caller holds the destination lock and verifies the final file hash.
+    pub(crate) async fn resume_prefix(
+        path: &Path,
+        size: u64,
+        prefix: u64,
+    ) -> Result<Arc<Self>, IOError> {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .await
+            .map_err(|error| IOError::with_path(error, path))?;
+        let metadata = file
+            .metadata()
+            .await
+            .map_err(|error| IOError::with_path(error, path))?;
+        if prefix == 0
+            || prefix >= size
+            || !metadata.is_file()
+            || metadata.len() != prefix
+        {
+            return Err(IOError::with_path(
+                std::io::Error::other(RANGE_OUTPUT_RANGE_OUTPUT_LENGTH_CHANGED),
+                path,
+            ));
+        }
+        super::local_resources::write(path, 0, file.set_len(size))
+            .await
+            .map_err(|error| IOError::with_path(error, path))?;
+        Ok(Arc::new(Self {
+            path: path.to_path_buf(),
+            size,
+        }))
+    }
+
     pub(crate) async fn reopen(
         path: &Path,
         size: u64,
@@ -201,14 +240,13 @@ impl RangeWriter {
             tokio::time::sleep(probe.delay).await;
         }
 
-        // `self.file` is a BufWriter: write_all buffers the chunk and flushes
-        // itself when full. Flushing the underlying File here was a no-op that
-        // still cost a blocking-pool round trip per chunk; durability is handled
-        // by RangeWriter::flush at each checkpoint and at completion.
         let result = super::local_resources::write(
             &self.path,
             bytes.len() as u64,
-            self.file.write_all(bytes),
+            async {
+                self.file.write_all(bytes).await?;
+                self.file.get_mut().flush().await
+            },
         )
         .await
         .map_err(|error| io::io_error_with_lock_info(error, &self.path));
@@ -235,6 +273,22 @@ mod tests {
     use super::*;
     use futures::future::try_join_all;
     use std::sync::atomic::Ordering;
+
+    #[tokio::test]
+    async fn extends_only_an_unchanged_contiguous_prefix() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("resume.part");
+        tokio::fs::write(&path, [7; 128]).await.unwrap();
+        assert!(RangeOutput::resume_prefix(&path, 512, 127).await.is_err());
+        assert_eq!(tokio::fs::metadata(&path).await.unwrap().len(), 128);
+        let output = RangeOutput::resume_prefix(&path, 512, 128).await.unwrap();
+        let mut writer = output.open_range(128, 512).await.unwrap();
+        writer.write_next(&[8; 384]).await.unwrap();
+        writer.flush().await.unwrap();
+        let bytes = tokio::fs::read(&path).await.unwrap();
+        assert_eq!(&bytes[..128], &[7; 128]);
+        assert_eq!(&bytes[128..], &[8; 384]);
+    }
 
     #[tokio::test]
     async fn writes_non_overlapping_ranges_with_independent_writers() {

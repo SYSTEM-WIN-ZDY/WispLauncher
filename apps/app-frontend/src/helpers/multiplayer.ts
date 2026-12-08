@@ -1,25 +1,20 @@
-import { invoke } from '@tauri-apps/api/core'
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
 
+import { invoke } from '@/helpers/invoke'
 import type { TerracottaState } from '@/helpers/terracotta'
 
-export type MultiplayerProvider = 'terracotta' | 'hongshi' | 'mctier' | 'ipv6'
+import { errorText } from './error-text.ts'
+
+export type MultiplayerProvider = 'terracotta' | 'hongshi'
 export type HongshiStatus =
-    | 'unsupported'
-    | 'idle'
-    | 'downloading'
-    | 'selecting_node'
-    | 'starting'
-    | 'open'
-    | 'closed'
-    | 'error'
+    'unsupported' | 'idle' | 'selecting_node' | 'starting' | 'open' | 'closed' | 'error'
 
 export type HongshiErrorType =
     | 'unsupported'
-    | 'build_unavailable'
     | 'node_list'
     | 'node_unavailable'
     | 'invalid_port'
-    | 'install'
     | 'kernel_start'
     | 'kernel_exit'
     | 'kernel_output'
@@ -74,10 +69,7 @@ export interface MultiplayerState {
 }
 
 export function storedMultiplayerProvider(value: string | null): MultiplayerProvider {
-    if (value === 'hongshi') return 'hongshi'
-    if (value === 'mctier') return 'mctier'
-    if (value === 'ipv6') return 'ipv6'
-    return 'terracotta'
+    return value === 'hongshi' ? 'hongshi' : 'terracotta'
 }
 
 export function validLocalPort(value: string): number | null {
@@ -97,17 +89,8 @@ export function selectedNodePreference(current: string, nodes: HongshiNode[]): s
     return current === 'auto' || nodes.some((node) => node.name === current) ? current : 'auto'
 }
 
-export function multiplayerErrorText(error: unknown): string {
-    if (
-        error &&
-        typeof error === 'object' &&
-        'message' in error &&
-        typeof error.message === 'string'
-    ) {
-        return error.message
-    }
-    return String(error)
-}
+/** @deprecated Use `errorText` from `@/helpers/error-text` so callers share one implementation. */
+export const multiplayerErrorText = errorText
 
 const command = (name: string) => `plugin:multiplayer|${name}`
 
@@ -116,7 +99,6 @@ export const multiplayer = {
     getNodes: (forceRefresh = false) =>
         invoke<HongshiNode[]>(command('multiplayer_get_nodes'), { forceRefresh }),
     getDetectedPorts: () => invoke<DetectedLanPort[]>(command('multiplayer_get_detected_ports')),
-    downloadHongshi: () => invoke<void>(command('multiplayer_download_hongshi')),
     switchProvider: (provider: MultiplayerProvider) =>
         invoke<void>(command('multiplayer_switch_provider'), { provider }),
     prepareTerracotta: () => invoke<void>(command('multiplayer_prepare_terracotta')),

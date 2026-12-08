@@ -1,8 +1,19 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 use super::super::synced_options::{
-    CheckpointStatus, checkpoint, detach_link, ensure_link, finish_checkpoint,
+    CheckpointStatus, checkpoint, existing_game_dir, finish_checkpoint,
     instance_game_dir, instance_is_running, instance_option_enabled,
-    instance_option_supported, sha1_bytes, sha1_file, sync_files_are_protected,
+    instance_option_supported, read_detached_projection, sha1_bytes,
+    sibling_wrote_file, sync_files_are_protected,
 };
+use crate::state::store::Collection as _;
+use crate::state::store::instance_sync_checkpoints::{
+    CheckpointScope, InstanceSyncCheckpoints,
+};
+use crate::state::store::sync_feature_settings::SyncFeatureSettings;
+use crate::state::sync_state::servers::Projections;
 use crate::state::{InstanceMetadata, SyncedOption};
 use crate::{ErrorKind, State};
 use quartz_nbt::NbtCompound;
@@ -10,21 +21,23 @@ use uuid::Uuid;
 
 use super::SERVERS_FILE;
 use super::codec::{
-    read_servers, server_address, server_hidden, server_identity_address,
-    server_identity_name, servers_to_bytes, update_server_data, write_servers,
+    read_server_bytes, read_servers, server_address, server_hidden,
+    server_identity_address, server_identity_name, servers_from_bytes,
+    servers_to_bytes_with_template, update_server_data, write_servers,
 };
 use super::modpack::{
     is_modpack_link, pack_state_exists, pack_state_matches_link,
     reconstruct_modpack_servers,
 };
+use super::projection::detach_existing_file;
 use super::storage::{
     begin_server_checkpoint, canonical_exists, commit_server_state,
     generated_path, load_local, load_projection_entries, read_canonical,
     read_server_snapshot, server_revision, write_local,
 };
 use super::types::{
-    CanonicalServer, DesyncServerMode, LocalServer, ProjectionEntry,
-    ProjectionOwner, ServerRecord, ServerSource, SyncedServer,
+    CanonicalServer, DesyncServerMode, LocalServer, ServerRecord, ServerSource,
+    SyncedServer,
 };
 use std::collections::HashSet;
 
@@ -79,10 +92,10 @@ pub(in crate::api::instance) async fn seed_servers(
         && !pack_state_exists(&metadata.instance.id, state).await?
     {
         return Err(ErrorKind::InputError(
-			"This linked modpack cannot be used as the multiplayer base until its supplied server list has been reconstructed. Choose an unmanaged instance instead."
-				.to_string(),
-		)
-		.into());
+            "This linked modpack cannot be used as the multiplayer base until its supplied server list has been reconstructed. Choose an unmanaged instance instead."
+                .to_string(),
+        )
+        .into());
     }
     let servers = sync_candidates(metadata, state).await?;
     let canonical = servers
@@ -177,19 +190,42 @@ pub(in crate::api::instance) async fn detach_servers(
     metadata: &InstanceMetadata,
     state: &State,
 ) -> crate::Result<()> {
-    let generated = generated_path(state, &metadata.instance.id);
-    let local = instance_game_dir(metadata, state)?.join(SERVERS_FILE);
-    detach_link(&generated, &local).await
+    if checkpoint(
+        &metadata.instance.id,
+        SyncedOption::MultiplayerServers,
+        "default",
+        state,
+    )
+    .await?
+    .is_none()
+    {
+        return Ok(());
+    }
+    if let Some(root) = existing_game_dir(metadata, state)? {
+        detach_existing_file(&root.join(SERVERS_FILE)).await?;
+    }
+    let scope = CheckpointScope {
+        instance_id: metadata.instance.id.clone(),
+        feature: "multiplayer_servers".to_string(),
+    };
+    InstanceSyncCheckpoints::set_scoped(&state.data, &scope, &[]).await?;
+    let mut tx = crate::state::store::atom(&state.data).await?;
+    Projections::atom_set_scoped(&mut tx, &metadata.instance.id, &[]).await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 pub(in crate::api::instance) async fn reconcile_servers(
     metadata: &InstanceMetadata,
     state: &State,
 ) -> crate::Result<()> {
+    let Some(root) = existing_game_dir(metadata, state)? else {
+        return Ok(());
+    };
     if !effective(metadata, state).await? {
         return Ok(());
     }
-    let local_path = instance_game_dir(metadata, state)?.join(SERVERS_FILE);
+    let local_path = root.join(SERVERS_FILE);
     if !local_path.exists() {
         return compose_instance(metadata, state).await;
     }
@@ -206,7 +242,15 @@ pub(in crate::api::instance) async fn reconcile_servers(
     {
         return compose_instance(metadata, state).await;
     }
-    let actual = sha1_file(&local_path).await?;
+    let Some(bytes) = read_detached_projection(
+        &local_path,
+        super::limits::MAX_SERVER_BYTES as u64,
+    )
+    .await?
+    else {
+        return compose_instance(metadata, state).await;
+    };
+    let actual = sha1_bytes(&bytes);
     let revision = server_revision(state).await?;
     if checkpoint
         .as_ref()
@@ -215,91 +259,38 @@ pub(in crate::api::instance) async fn reconcile_servers(
     {
         if checkpoint
             .as_ref()
-            .is_some_and(|value| value.source_revision == revision)
+            .is_some_and(|value| value.matches_projection(&actual, revision))
         {
             return Ok(());
         }
         return compose_instance(metadata, state).await;
     }
 
-    let current = read_servers(&local_path).await?;
+    if sibling_wrote_file(
+        &metadata.instance.id,
+        &root,
+        SyncedOption::MultiplayerServers,
+        &actual,
+        None,
+        state,
+    )
+    .await?
+    {
+        return Ok(());
+    }
+    let current = servers_from_bytes(bytes)?;
     let projections =
         load_projection_entries(&metadata.instance.id, state).await?;
-    let projection_matches = match_projection_entries(&current, &projections);
-    let mut matched = HashSet::new();
-    let mut canonical = read_canonical(state).await?;
-    let mut locals = load_local(&metadata.instance.id, state).await?;
-
-    let mut canonical_order = Vec::new();
-
-    for ((position, data), projection) in
-        current.into_iter().enumerate().zip(projection_matches)
-    {
-        if let Some(projection) = projection {
-            matched.insert(projection.id.clone());
-            match projection.owner {
-                ProjectionOwner::Synced => {
-                    canonical_order.push(projection.id.clone());
-                    if let Some(server) = canonical
-                        .iter_mut()
-                        .find(|server| server.id == projection.id)
-                        && data != projection.data
-                    {
-                        server.data = data;
-                    }
-                }
-                ProjectionOwner::Instance => {
-                    if let Some(server) = locals
-                        .iter_mut()
-                        .find(|server| server.id == projection.id)
-                    {
-                        if data != projection.data {
-                            server.data = data;
-                        }
-                        server.position = position as i64;
-                    }
-                }
-            }
-        } else {
-            let id = Uuid::new_v4().to_string();
-            canonical_order.push(id.clone());
-            canonical.push(CanonicalServer { id, data });
-        }
-    }
-
-    canonical.retain(|server| {
-        !projections.iter().any(|projection| {
-            projection.owner == ProjectionOwner::Synced
-                && projection.id == server.id
-                && !matched.contains(&projection.id)
-        })
-    });
-    locals.retain(|server| {
-        !projections.iter().any(|projection| {
-            projection.owner == ProjectionOwner::Instance
-                && projection.id == server.id
-                && !matched.contains(&projection.id)
-        })
-    });
-    let by_id = canonical
-        .iter()
-        .cloned()
-        .map(|server| (server.id.clone(), server))
-        .collect::<std::collections::HashMap<_, _>>();
-    let visible = canonical_order.iter().cloned().collect::<HashSet<_>>();
-    let mut ordered = canonical_order
-        .into_iter()
-        .filter_map(|id| by_id.get(&id).cloned());
-    for server in &mut canonical {
-        if visible.contains(&server.id)
-            && let Some(next) = ordered.next()
-        {
-            *server = next;
-        }
-    }
-    let canonical_changed = commit_server_state(
-        Some(&canonical),
-        Some((&metadata.instance.id, &locals)),
+    let (canonical, locals) = super::reconciliation::reconcile_entries(
+        current,
+        &projections,
+        read_canonical(state).await?,
+        load_local(&metadata.instance.id, state).await?,
+    );
+    let canonical_changed = super::storage::commit_captured_servers(
+        &metadata.instance.id,
+        &canonical,
+        &locals,
         state,
     )
     .await?;
@@ -310,88 +301,7 @@ pub(in crate::api::instance) async fn reconcile_servers(
     }
 }
 
-fn match_projection_entries<'a>(
-    current: &[NbtCompound],
-    projections: &'a [ProjectionEntry],
-) -> Vec<Option<&'a ProjectionEntry>> {
-    let mut matches = vec![None; current.len()];
-    let mut matched_projections = HashSet::new();
-
-    for (position, data) in current.iter().enumerate() {
-        let candidate = projections
-            .iter()
-            .enumerate()
-            .filter(|(index, projection)| {
-                !matched_projections.contains(index) && projection.data == *data
-            })
-            .min_by_key(|(_, projection)| {
-                projection.position.abs_diff(position as i64)
-            })
-            .map(|(index, _)| index);
-        if let Some(index) = candidate {
-            matches[position] = Some(index);
-            matched_projections.insert(index);
-        }
-    }
-
-    for (position, data) in current.iter().enumerate() {
-        if matches[position].is_some() {
-            continue;
-        }
-        let address = server_identity_address(data);
-        if address.is_empty() {
-            continue;
-        }
-        let candidate = projections
-            .iter()
-            .enumerate()
-            .filter(|(index, projection)| {
-                !matched_projections.contains(index)
-                    && server_identity_address(&projection.data) == address
-            })
-            .min_by_key(|(_, projection)| {
-                projection.position.abs_diff(position as i64)
-            })
-            .map(|(index, _)| index);
-        if let Some(index) = candidate {
-            matches[position] = Some(index);
-            matched_projections.insert(index);
-        }
-    }
-
-    for (position, data) in current.iter().enumerate() {
-        if matches[position].is_some() {
-            continue;
-        }
-        let name = server_identity_name(data);
-        if name.is_empty() {
-            continue;
-        }
-        let candidate = projections
-            .iter()
-            .enumerate()
-            .filter(|(index, projection)| {
-                !matched_projections.contains(index)
-                    && server_identity_name(&projection.data) == name
-            })
-            .min_by_key(|(_, projection)| {
-                projection.position.abs_diff(position as i64)
-            })
-            .map(|(index, _)| index);
-        if let Some(index) = candidate {
-            matches[position] = Some(index);
-            matched_projections.insert(index);
-        }
-    }
-
-    matches
-        .into_iter()
-        .map(|projection| projection.map(|index| &projections[index]))
-        .collect()
-}
-
-#[tracing::instrument(name = "server_records", skip_all, fields(instance_id = %metadata.instance.id))]
-#[allow(dead_code)]
+#[tracing::instrument(name = "server_records", skip_all, level = "info", fields(instance_id = %metadata.instance.id))]
 pub(crate) async fn list_server_records(
     metadata: &InstanceMetadata,
     state: &State,
@@ -404,7 +314,6 @@ pub(crate) async fn list_server_records(
     list_local_server_records(metadata, state).await
 }
 
-#[allow(dead_code)]
 async fn list_server_records_locked(
     metadata: &InstanceMetadata,
     state: &State,
@@ -415,7 +324,6 @@ async fn list_server_records_locked(
     list_local_server_records(metadata, state).await
 }
 
-#[allow(dead_code)]
 async fn list_local_server_records(
     metadata: &InstanceMetadata,
     state: &State,
@@ -434,7 +342,6 @@ async fn list_local_server_records(
 }
 
 /// Keeps an automatically added server local, even before server sync is enabled.
-#[allow(dead_code)]
 pub(crate) async fn ensure_managed_server(
     metadata: &InstanceMetadata,
     data: NbtCompound,
@@ -527,7 +434,6 @@ pub(crate) async fn ensure_managed_server(
     Ok(())
 }
 
-#[allow(dead_code)]
 pub(crate) async fn add_user_server(
     metadata: &InstanceMetadata,
     mut data: NbtCompound,
@@ -556,7 +462,6 @@ pub(crate) async fn add_user_server(
     Ok(id)
 }
 
-#[allow(dead_code)]
 async fn update_server_locked(
     metadata: &InstanceMetadata,
     server_id: &str,
@@ -603,7 +508,6 @@ async fn update_server_locked(
     .into())
 }
 
-#[allow(dead_code)]
 pub(crate) async fn update_server_by_index(
     metadata: &InstanceMetadata,
     index: usize,
@@ -641,7 +545,6 @@ pub(crate) async fn update_server_by_index(
     write_servers(&path, &servers).await
 }
 
-#[allow(dead_code)]
 async fn remove_server_locked(
     metadata: &InstanceMetadata,
     server_id: &str,
@@ -649,10 +552,10 @@ async fn remove_server_locked(
 ) -> crate::Result<()> {
     if !participating(metadata, state).await? {
         return Err(ErrorKind::InputError(
-			"Stable server removal requires multiplayer syncing for this instance."
-				.to_string(),
-		)
-		.into());
+            "Stable server removal requires multiplayer syncing for this instance."
+                .to_string(),
+        )
+        .into());
     }
     let records = compose_records(metadata, state).await?;
     let record = records
@@ -672,7 +575,6 @@ async fn remove_server_locked(
     }
 }
 
-#[allow(dead_code)]
 pub(crate) async fn remove_server_by_index(
     metadata: &InstanceMetadata,
     index: usize,
@@ -825,16 +727,44 @@ pub(super) async fn compose_instance(
     metadata: &InstanceMetadata,
     state: &State,
 ) -> crate::Result<()> {
+    let Some(root) = existing_game_dir(metadata, state)? else {
+        return Ok(());
+    };
+    if !effective(metadata, state).await? {
+        return Ok(());
+    }
+    publish_instance(metadata, &root, state).await
+}
+
+async fn publish_instance(
+    metadata: &InstanceMetadata,
+    root: &std::path::Path,
+    state: &State,
+) -> crate::Result<()> {
+    if instance_is_running(metadata, state).await?
+        || sync_files_are_protected(metadata)
+    {
+        return Ok(());
+    }
+    let target = root.join(SERVERS_FILE);
     let records = compose_records(metadata, state).await?;
-    let bytes = servers_to_bytes(
+    let template = match read_server_bytes(&target).await {
+        Ok(bytes) => Some(bytes),
+        Err(error) if matches!(error.raw.as_ref(), ErrorKind::StdIOError(error) if error.kind() == std::io::ErrorKind::NotFound) => {
+            None
+        }
+        Err(error) => return Err(error),
+    };
+    let bytes = servers_to_bytes_with_template(
         &records
             .iter()
             .map(|record| record.data.clone())
             .collect::<Vec<_>>(),
+        template.as_deref(),
     )?;
     let expected = sha1_bytes(&bytes);
     let revision = server_revision(state).await?;
-    begin_server_checkpoint(
+    let proof = begin_server_checkpoint(
         &metadata.instance.id,
         &records,
         &expected,
@@ -846,14 +776,26 @@ pub(super) async fn compose_instance(
     if let Some(parent) = generated.parent() {
         crate::util::io::create_dir_all(parent).await?;
     }
-    crate::util::io::write(&generated, &bytes).await?;
-    let target = instance_game_dir(metadata, state)?.join(SERVERS_FILE);
-    let mode = ensure_link(&generated, &target).await?;
+    crate::state::persistence::document::write_blob(&generated, bytes.clone())
+        .await?;
+    if instance_is_running(metadata, state).await?
+        || sync_files_are_protected(metadata)
+    {
+        return Ok(());
+    }
+    super::super::synced_options::publish_detached_copy(&target, bytes).await?;
+    if instance_is_running(metadata, state).await?
+        || sync_files_are_protected(metadata)
+    {
+        return Ok(());
+    }
+    let mode = super::super::synced_options::LinkMode::Copy;
     finish_checkpoint(
         &metadata.instance.id,
         SyncedOption::MultiplayerServers,
         "default",
         mode,
+        &proof,
         state,
     )
     .await
@@ -904,12 +846,17 @@ fn merge_server_records(
 }
 
 async fn regenerate_servers(state: &State) -> crate::Result<()> {
+    let mut first_error = None;
     for metadata in crate::state::list_instances(&state.pool).await? {
-        if effective(&metadata, state).await? {
-            compose_instance(&metadata, state).await?;
+        if let Err(error) = compose_instance(&metadata, state).await {
+            tracing::warn!(instance_id = %metadata.instance.id, %error,
+                "Could not project multiplayer servers; continuing with remaining instances");
+            if first_error.is_none() {
+                first_error = Some(error);
+            }
         }
     }
-    Ok(())
+    first_error.map_or(Ok(()), Err)
 }
 
 pub(super) async fn effective(
@@ -931,15 +878,10 @@ async fn participating(
     if !instance_option_enabled(metadata, SyncedOption::MultiplayerServers) {
         return Ok(false);
     }
-    let global_enabled = sqlx::query_scalar!(
-        r#"
-		SELECT EXISTS(
-			SELECT 1 FROM sync_feature_settings
-			WHERE feature = 'multiplayer_servers' AND globally_enabled = 1
-		) AS "enabled!: bool"
-		"#,
+    let global_enabled = SyncFeatureSettings::globally_enabled(
+        &state.data,
+        "multiplayer_servers",
     )
-    .fetch_one(&state.pool)
     .await?;
 
     Ok(instance_option_supported(
@@ -953,6 +895,8 @@ async fn participating(
 
 #[cfg(test)]
 mod tests {
+    use super::super::reconciliation::match_projection_entries;
+    use super::super::types::{ProjectionEntry, ProjectionOwner};
     use super::*;
 
     fn server(name: &str, address: &str) -> NbtCompound {
@@ -1046,3 +990,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "tests.rs"]
+mod regression_tests;

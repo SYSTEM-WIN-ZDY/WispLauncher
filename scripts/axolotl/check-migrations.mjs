@@ -1,17 +1,19 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { isExcludedRelease } from './release-policy.mjs'
 import { githubRepository } from './release-utils.mjs'
 
 const migrationsDirectories = ['packages/app-lib/migrations', 'packages/app-lib/backup_migrations']
-// The baseline of the Wisp lineage: the working-tree snapshot that the first
-// release (v0.00.1) is cut from.
-const canonicalBackupRef = 'd8ff8dd1611579d406e1279eb24942da77cb8f13'
+// The backup SQL before f404e464 formatted already-applied migrations.
+const canonicalBackupRef = 'b505dd9e1e98da845d84af28c5a79036e107493c'
 const repository = githubRepository()
-// The canonical snapshot of the re-anchored Wisp lineage.
+// v1.7.5 is the canonical snapshot immediately before the v1.7.6 incident.
 const canonicalBootstrap = {
-    ref: 'd8ff8dd1611579d406e1279eb24942da77cb8f13',
-    tag: 'v0.00.1',
+    ref: '7ddbfb8e57db4b0044a04cf28f25fb29e08c3279',
+    tag: 'v1.7.5',
 }
 // Published divergences remain evidence of an incident and never replace the canonical bytes.
 const knownPublishedDivergences = new Set([

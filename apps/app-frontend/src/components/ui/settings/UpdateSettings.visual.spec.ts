@@ -13,9 +13,6 @@ vi.mock('@tauri-apps/api/app', () => ({ getVersion: async () => '1.11.0' }))
 vi.mock('@tauri-apps/plugin-http', () => ({ fetch: async () => ({ ok: false }) }))
 vi.mock('@/helpers/utils.js', () => ({ isDev: async () => false, restartApp: vi.fn() }))
 vi.mock('@/providers/app-update.ts', () => ({ checkForAppUpdate: vi.fn() }))
-vi.mock('@/components/ui/announcement/UpdateAnnouncementHistory.vue', () => ({
-    default: { render: () => null },
-}))
 vi.mock('@modrinth/ui', () => ({
     defineMessages: (messages: unknown) => messages,
     injectNotificationManager: () => ({ handleError: calls.handleError }),

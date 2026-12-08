@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 //! Unified content-type classifier for dropped / imported files.
 //!
 //! Determines what kind of Minecraft content a file or folder represents,
@@ -1145,7 +1148,7 @@ fn classify_zip_with_extraction_inner(
     if is_cancelled(cancellation) {
         return cancelled_result();
     }
-    if child_folders.len() == 1 && root_files.is_empty() {
+    let result = if child_folders.len() == 1 && root_files.is_empty() {
         classify_dropped_item_inner(
             &temp_dir.path().join(&child_folders[0]),
             0,
@@ -1165,6 +1168,21 @@ fn classify_zip_with_extraction_inner(
             true,
             cancellation,
         )
+    };
+    match result {
+        DroppedItemType::Unknown { reason }
+            if reason == "folder_has_no_importable_content" =>
+        {
+            DroppedItemType::Unknown {
+                reason: format!(
+                    "Unrecognised content: {}",
+                    path.file_name()
+                        .map(|name| name.to_string_lossy())
+                        .unwrap_or_else(|| path.to_string_lossy())
+                ),
+            }
+        }
+        result => result,
     }
     // temp_dir is dropped here, cleaning up the extracted files automatically.
 }
@@ -1178,7 +1196,10 @@ fn validate_zip_extraction_budget<R: std::io::Read + std::io::Seek>(
         let entry = archive.by_index_raw(index).map_err(|error| {
             format!("Cannot inspect ZIP entry {index}: {error}")
         })?;
-        if entry.name().is_empty() {
+        let name = entry.name().map_err(|error| {
+            format!("Cannot read ZIP entry name {index}: {error}")
+        })?;
+        if name.is_empty() {
             continue;
         }
         entries += 1;
@@ -1201,7 +1222,6 @@ fn validate_zip_extraction_budget<R: std::io::Read + std::io::Seek>(
     Ok(total_bytes)
 }
 
-#[allow(dead_code)]
 fn extract_all(
     archive: &mut zip::ZipArchive<std::fs::File>,
     base_dir: &Path,
@@ -1225,17 +1245,19 @@ fn extract_all_with_cancellation(
     }
 
     // First pass: collect entry metadata while the archive is mutable-borrowed.
-    let entries: Vec<(usize, String, bool)> = (0..archive.len())
-        .filter_map(|i| {
-            let entry = archive.by_index_raw(i).ok()?;
-            let name = entry.name().to_string();
-            if name.is_empty() {
-                None
-            } else {
-                Some((i, name.clone(), name.ends_with('/')))
-            }
-        })
-        .collect();
+    let mut entries: Vec<(usize, String, bool)> =
+        Vec::with_capacity(archive.len());
+    for index in 0..archive.len() {
+        let entry = archive.by_index_raw(index).map_err(|error| {
+            format!("Cannot inspect ZIP entry {index}: {error}")
+        })?;
+        let name = entry.name().map_err(|error| {
+            format!("Cannot read ZIP entry name {index}: {error}")
+        })?;
+        if !name.is_empty() {
+            entries.push((index, name.to_string(), name.ends_with('/')));
+        }
+    }
 
     // Second pass: extract. The collect() above has released the mutable
     // borrow, so we can call by_index() here.
@@ -1453,28 +1475,13 @@ fn extract_zip_to_dir_with_cancellation(
     Ok(())
 }
 
-/// Normalize a ZIP entry name into a safe relative path that stays inside the
-/// extraction directory. Returns `None` for absolute paths or entries
-/// containing `..` (zip-slip protection).
+/// Normalize a ZIP entry name into a portable safe relative path. Returns
+/// `None` for traversal, absolute paths, Windows aliases, or device names.
 fn sanitize_zip_entry_name(name: &str) -> Option<PathBuf> {
     // The ZIP spec mandates `/` separators, but tolerate backslashes from
     // Windows-authored archives.
     let normalized = name.replace('\\', "/");
-    let path = Path::new(&normalized);
-    if path.is_absolute() {
-        return None;
-    }
-    let mut safe = PathBuf::new();
-    for component in path.components() {
-        match component {
-            std::path::Component::Normal(part) => safe.push(part),
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir
-            | std::path::Component::RootDir
-            | std::path::Component::Prefix(_) => return None,
-        }
-    }
-    Some(safe)
+    crate::util::io::safe_relative_join(Path::new(""), &normalized).ok()
 }
 
 // ─── Step 3: Launcher EXE ──────────────────────────────────────────────────
@@ -1603,7 +1610,6 @@ fn classify_file(path: &Path) -> DroppedItemType {
 
 // ─── Step 7: Content-type detection for folders/extracted ZIPs ─────────────
 
-#[allow(dead_code)]
 pub(crate) fn classify_folder_content(
     path: &Path,
     allow_nested_unpack: bool,
@@ -1636,6 +1642,22 @@ fn classify_folder_content_inner(
     if is_cancelled(cancellation) {
         return cancelled_result();
     }
+
+    // A directory explicitly named `.minecraft` is the selected game root.
+    // Resolve it before launcher markers so embedded configuration files do
+    // not redirect scanning to a launcher root or a configured parent path.
+    if path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case(".minecraft"))
+    {
+        return DroppedItemType::Launcher {
+            launcher_type: ImportLauncherType::Generic,
+            base_path: path.to_path_buf(),
+            inner_base: None,
+        };
+    }
+
     // Check launcher signatures in priority order.
     if is_axolotl_folder(path) {
         return DroppedItemType::Launcher {
@@ -1689,22 +1711,6 @@ fn classify_folder_content_inner(
         return DroppedItemType::HmclLauncher {
             launcher_dir: path.to_path_buf(),
             data_dir,
-        };
-    }
-
-    // A directly dropped `.minecraft` directory is an external game
-    // directory, even when it does not contain a complete launcher instance
-    // manifest yet. Route it through the GameDir import flow so it is not
-    // mistaken for a normal instance folder.
-    if path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| name.eq_ignore_ascii_case(".minecraft"))
-    {
-        return DroppedItemType::Launcher {
-            launcher_type: ImportLauncherType::Generic,
-            base_path: path.to_path_buf(),
-            inner_base: None,
         };
     }
 
@@ -1771,12 +1777,7 @@ fn classify_folder_content_inner(
     }
 
     DroppedItemType::Unknown {
-        reason: format!(
-            "Unrecognised content: {}",
-            path.file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| path.to_string_lossy().to_string())
-        ),
+        reason: "folder_has_no_importable_content".to_string(),
     }
 }
 
@@ -2390,6 +2391,9 @@ fn has_direct_version_json(path: &Path) -> bool {
 fn is_axolotl_folder(path: &Path) -> bool {
     path.join("axolotl_config.json").is_file()
         || has_direct_axolotl_config(path)
+        || has_direct_axolotl_config(
+            &path.join(crate::state::INSTANCES_FOLDER_NAME),
+        )
 }
 
 /// Whether a direct child folder of `path` has `axolotl_config.json`.
@@ -2478,7 +2482,7 @@ pub async fn lookup_mod_hash(
     let files = crate::state::CachedEntry::get_file_many(
         &[&hash],
         Some(crate::state::CacheBehaviour::StaleWhileRevalidateSkipOffline),
-        &state.pool,
+        state.cache_pool(),
         &state.api_semaphore,
     )
     .await?;
@@ -2491,7 +2495,7 @@ pub async fn lookup_mod_hash(
     let version = crate::state::CachedEntry::get_version(
         &ModrinthVersionId::new(file.version_id.clone())?,
         Some(crate::state::CacheBehaviour::StaleWhileRevalidateSkipOffline),
-        &state.pool,
+        state.cache_pool(),
         &state.api_semaphore,
     )
     .await?;
@@ -2500,7 +2504,7 @@ pub async fn lookup_mod_hash(
         crate::state::CachedEntry::get_project(
             &ModrinthProjectId::new(v.project_id.clone())?,
             Some(crate::state::CacheBehaviour::StaleWhileRevalidateSkipOffline),
-            &state.pool,
+            state.cache_pool(),
             &state.api_semaphore,
         )
         .await?
@@ -2549,6 +2553,66 @@ mod tests {
             matches!(result, DroppedItemType::Unknown { .. }),
             "nonexistent path should be Unknown"
         );
+    }
+
+    #[test]
+    fn empty_folder_reports_no_importable_content() {
+        let dir = tempdir().expect("temp dir");
+
+        let result = classify_dropped_item_with_candidates(dir.path(), false);
+
+        assert!(matches!(
+            result,
+            DroppedItemType::Unknown { reason }
+                if reason == "folder_has_no_importable_content"
+        ));
+    }
+
+    #[test]
+    fn incomplete_instance_folder_reports_no_importable_content() {
+        let dir = tempdir().expect("temp dir");
+        let version_dir = dir.path().join("versions").join("1.20.1");
+        std::fs::create_dir_all(&version_dir).expect("create version dir");
+        std::fs::create_dir(dir.path().join("mods")).expect("create mods dir");
+        std::fs::write(dir.path().join("options.txt"), "lang:en_us")
+            .expect("write options");
+        std::fs::write(version_dir.join("notes.txt"), "unfinished download")
+            .expect("write partial version files");
+
+        let result = classify_dropped_item_with_candidates(dir.path(), false);
+
+        assert!(matches!(
+            result,
+            DroppedItemType::Unknown { reason }
+                if reason == "folder_has_no_importable_content"
+        ));
+    }
+
+    #[test]
+    fn extracted_unknown_archives_do_not_report_a_folder_error() {
+        for entries in [
+            vec!["unfinished/notes.txt"],
+            vec!["notes.txt", "options.txt"],
+        ] {
+            let dir = tempdir().expect("temp dir");
+            let zip_path = dir.path().join("unknown.zip");
+            let file = std::fs::File::create(&zip_path).expect("create zip");
+            let mut zip = zip::ZipWriter::new(file);
+            for entry in entries {
+                zip.start_file(entry, zip::write::FileOptions::<()>::default())
+                    .expect("start entry");
+                zip.write_all(b"unfinished content").expect("write entry");
+            }
+            zip.finish().expect("finish zip");
+
+            let result = classify_zip_with_extraction(&zip_path);
+
+            assert!(matches!(
+                result,
+                DroppedItemType::Unknown { reason }
+                    if reason == "Unrecognised content: unknown.zip"
+            ));
+        }
     }
 
     #[test]
@@ -2656,6 +2720,29 @@ mod tests {
         assert!(
             matches!(result, DroppedItemType::Launcher { launcher_type, .. } if launcher_type == ImportLauncherType::MultiMC),
             "folder with multimc.cfg should be MultiMC launcher"
+        );
+    }
+
+    #[test]
+    fn selected_dot_minecraft_folder_is_not_misclassified_as_hmcl_root() {
+        let dir = tempdir().expect("temp dir");
+        let minecraft = dir.path().join(".minecraft");
+        let hmcl_config = minecraft.join(".hmcl/config/launcher-settings.json");
+        std::fs::create_dir_all(hmcl_config.parent().unwrap())
+            .expect("create HMCL config directory");
+        std::fs::write(&hmcl_config, "{}").expect("write HMCL config");
+
+        let result = classify_dropped_item(&minecraft);
+        assert!(
+            matches!(
+                result,
+                DroppedItemType::Launcher {
+                    launcher_type: ImportLauncherType::Generic,
+                    ref base_path,
+                    ..
+                } if base_path == &minecraft
+            ),
+            "a selected .minecraft directory should remain the game root: {result:?}"
         );
     }
 
@@ -3973,6 +4060,24 @@ mod tests {
             .expect_err("an archive with no safe entries must fail");
         assert!(error.contains("No ZIP entries could be extracted"));
         assert!(!out_dir.path().join("evil.txt").exists());
+    }
+
+    #[test]
+    fn sanitize_zip_entry_name_rejects_windows_path_aliases() {
+        for name in [
+            "config/.. /outside.txt",
+            "config/file.",
+            "config/file ",
+            "config/NUL",
+            "config/file:stream",
+            r"config\..\outside.txt",
+        ] {
+            assert!(sanitize_zip_entry_name(name).is_none(), "{name:?}");
+        }
+        assert_eq!(
+            sanitize_zip_entry_name(r"config\example.toml").unwrap(),
+            PathBuf::from("config/example.toml")
+        );
     }
 
     #[test]

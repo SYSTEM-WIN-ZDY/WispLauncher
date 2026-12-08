@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import { readFile } from 'node:fs/promises'
 import { parse, TYPE } from '@formatjs/icu-messageformat-parser'
 
@@ -17,7 +20,6 @@ const allowedUntranslatedMessages = new Set([
     '.minecraft',
     'Striding Hero',
     'Axolotl Launcher',
-    'WispLauncher',
     'Explore high-quality Minecraft content on Modrinth.',
     'example.modrinth.gg',
     '{title} - {count}',
@@ -37,6 +39,8 @@ const allowedUntranslatedMessages = new Set([
     'Mr Pack',
     'TNT',
     'CurseForge',
+    'Reden',
+    'BuildSchematics',
     'BBCode',
     'mclo.gs',
     'CMI',
@@ -60,9 +64,12 @@ const allowedUntranslatedMessages = new Set([
     'Minecraft EULA',
     'server.properties',
     '{type} · {version}',
+    '{author} · {summary}',
+    '{nickname} · {username}',
     '{value} MB',
     '> {command}',
     'Beta',
+    'OLED',
     'Release',
     'DNS over HTTPS',
     'https://doh.pub/dns-query',
@@ -71,6 +78,8 @@ const allowedUntranslatedMessages = new Set([
     '{name} {number} · {x}, {z}',
     '{biome} · {name}',
     '{degrees}°',
+    'MCP',
+    '/give @p minecraft:white_banner[minecraft:banner_patterns=[…]] 1',
 ])
 
 function messageText(value) {

@@ -28,10 +28,6 @@ const { addNotification } = injectNotificationManager()
 const isDevEnvironment = await isDev()
 const previewMinecraftCrashModal = inject<() => void>('previewMinecraftCrashModal')
 const previewPrivacyConsentModal = inject<() => Promise<void>>('previewPrivacyConsentModal')
-const previewRemoteAnnouncement = inject<
-    (type: 'modal' | 'notification', withAction: boolean) => void
->('previewRemoteAnnouncement')
-const previewWithAction = ref(false)
 const { clear: clearOfficialLoginMarker } = useAntiPiracyStatus()
 const clearingOfficialLoginMarker = ref(false)
 const messages = defineMessages({
@@ -92,27 +88,6 @@ const messages = defineMessages({
     autoInstallDependencies: {
         id: 'app.settings.feature-flags.auto-install-dependencies',
         defaultMessage: 'Automatically install dependencies',
-    },
-    announcementPreview: {
-        id: 'app.settings.developer.announcement-preview',
-        defaultMessage: 'Announcement preview',
-    },
-    announcementPreviewDescription: {
-        id: 'app.settings.developer.announcement-preview-description',
-        defaultMessage:
-            'Preview the real announcement components using local sample content, without fetching or marking real announcements as read.',
-    },
-    previewWithAction: {
-        id: 'app.settings.developer.preview-with-action',
-        defaultMessage: 'Include an optional external-link button',
-    },
-    previewModal: {
-        id: 'app.settings.developer.preview-announcement-modal',
-        defaultMessage: 'Preview startup modal',
-    },
-    previewPopup: {
-        id: 'app.settings.developer.preview-announcement-popup',
-        defaultMessage: 'Preview Popup notification',
     },
     resetToDefault: {
         id: 'app.settings.feature-flags.reset-to-default',
@@ -289,36 +264,6 @@ watch(
     </SettingsSection>
 
     <McpDebugSettings />
-
-    <SettingsSection v-if="(themeStore.devMode || isDevEnvironment) && previewRemoteAnnouncement">
-        <template #header>
-            <h2 class="m-0 text-lg font-semibold text-[var(--color-text-primary)]">
-                {{ formatMessage(messages.announcementPreview) }}
-            </h2>
-        </template>
-        <div class="flex flex-col gap-4 p-4">
-            <p class="m-0 text-sm text-[var(--color-text-tertiary)]">
-                {{ formatMessage(messages.announcementPreviewDescription) }}
-            </p>
-            <div class="flex items-center gap-2">
-                <Toggle id="announcement-preview-action" v-model="previewWithAction" />
-                <label for="announcement-preview-action">{{
-                    formatMessage(messages.previewWithAction)
-                }}</label>
-            </div>
-            <div class="flex flex-wrap gap-2">
-                <Button type="base" @click="previewRemoteAnnouncement('modal', previewWithAction)">
-                    {{ formatMessage(messages.previewModal) }}
-                </Button>
-                <Button
-                    type="base"
-                    @click="previewRemoteAnnouncement('notification', previewWithAction)"
-                >
-                    {{ formatMessage(messages.previewPopup) }}
-                </Button>
-            </div>
-        </div>
-    </SettingsSection>
 
     <SettingsSection v-if="isDevEnvironment">
         <template #header>

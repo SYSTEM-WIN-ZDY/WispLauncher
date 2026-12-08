@@ -1,4 +1,8 @@
 #![cfg_attr(
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
     all(not(debug_assertions), target_os = "windows"),
     windows_subsystem = "windows"
 )]
@@ -11,6 +15,8 @@ use std::{
     env, fs,
     io::Read,
     path::{Component, Path, PathBuf},
+    sync::OnceLock,
+    time::Instant,
 };
 use tauri::{
     Emitter, Listener, Manager,
@@ -20,10 +26,19 @@ use tauri_plugin_fs::FsExt;
 use theseus::prelude::*;
 
 mod api;
+#[cfg(any(target_os = "linux", test))]
+mod appimage;
 mod error;
+#[cfg(windows)]
+#[path = "../../installer-ui/src/executable_install.rs"]
+mod executable_install;
+mod exit_barrier;
 mod lightweight_mode;
 mod mod_translation;
 mod portable;
+#[cfg(windows)]
+#[path = "../../installer-ui/src/portable_update.rs"]
+mod portable_update;
 mod seed_map;
 mod window_frame;
 
@@ -43,6 +58,38 @@ mod updater_impl;
 mod updater_impl_noop;
 
 const BLOCKBENCH_SKIN_RESOURCE_DIR: &str = "resources/blockbench-skin";
+
+static PROCESS_STARTED: OnceLock<Instant> = OnceLock::new();
+
+fn startup_phase(phase: &'static str) {
+    if let Some(started) = PROCESS_STARTED.get() {
+        tracing::info!(
+            phase,
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "Startup timing"
+        );
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FrontendStartupTiming {
+    navigation_start_unix_ms: u64,
+    document_response_start_ms: Option<u64>,
+    document_response_end_ms: Option<u64>,
+    dom_interactive_ms: Option<u64>,
+    entry_evaluated_ms: Option<u64>,
+    mount_started_ms: Option<u64>,
+    mount_finished_ms: Option<u64>,
+    initialize_sent_ms: u64,
+}
+
+/// A toast trigger writes settings through the pool, whose SQLite
+/// `busy_timeout` is 30 s — longer than the exit hard cap. Bound the write so
+/// a contended database cannot preempt the install or the database close.
+#[cfg(feature = "updater")]
+const CHANGELOG_TOAST_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(10);
 
 fn blockbench_skin_response(
     path: &str,
@@ -124,18 +171,18 @@ fn is_allowed_blockbench_skin_request(
 ) -> bool {
     if !matches!(
         request.uri().host(),
-        Some("localhost" | "wisp-skin.localhost")
+        Some("localhost" | "axolotl-skin.localhost")
     ) {
         return false;
     }
 
     const ALLOWED_ORIGINS: [&str; 6] = [
-        "http://localhost:5201",
+        "http://127.0.0.1:5201",
         "http://tauri.localhost",
         "https://tauri.localhost",
         "tauri://localhost",
-        "wisp-skin://localhost",
-        "http://wisp-skin.localhost",
+        "axolotl-skin://localhost",
+        "http://axolotl-skin.localhost",
     ];
     let is_allowed_source = |value: &str| {
         ALLOWED_ORIGINS.iter().any(|origin| {
@@ -198,14 +245,37 @@ fn is_skin_editor_referer(
 }
 
 // Should be called in launcher initialization
-#[tracing::instrument(skip_all)]
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
-async fn initialize_state(app: tauri::AppHandle) -> api::Result<()> {
+async fn initialize_state(
+    app: tauri::AppHandle,
+    frontend_timing: Option<FrontendStartupTiming>,
+) -> api::Result<Option<theseus::state::DirectoryMoveWarning>> {
+    startup_phase("initialize_received");
+    if let Some(timing) = frontend_timing {
+        tracing::info!(
+            navigation_start_unix_ms = timing.navigation_start_unix_ms,
+            document_response_start_ms = ?timing.document_response_start_ms,
+            document_response_end_ms = ?timing.document_response_end_ms,
+            dom_interactive_ms = ?timing.dom_interactive_ms,
+            entry_evaluated_ms = ?timing.entry_evaluated_ms,
+            mount_started_ms = ?timing.mount_started_ms,
+            mount_finished_ms = ?timing.mount_finished_ms,
+            initialize_sent_ms = timing.initialize_sent_ms,
+            "Webview startup timing (offsets from navigation start)"
+        );
+    }
     tracing::info!("Initializing app event state...");
     theseus::EventState::init(app.clone()).await?;
+    startup_phase("event_state_initialized");
 
     tracing::info!("Initializing app state...");
     State::init(app.config().identifier.clone()).await?;
+    startup_phase("launcher_state_initialized");
+    api::resources::initialize_content_refresh_events(&app).await?;
+    api::mcp::initialize(&app).await;
+    api::observability_mcp::initialize(&app).await;
+    startup_phase("app_services_initialized");
     let anti_piracy_app = app.clone();
     tauri::async_runtime::spawn(async move {
         let status = theseus::anti_piracy::check_region().await;
@@ -219,7 +289,9 @@ async fn initialize_state(app: tauri::AppHandle) -> api::Result<()> {
     static BACKUP_STARTUP: tokio::sync::OnceCell<()> =
         tokio::sync::OnceCell::const_new();
     BACKUP_STARTUP.get_or_try_init(|| async {
+        startup_phase("backup_repository_recovery_started");
         theseus::instance::recover_backup_repository().await?;
+        startup_phase("backup_repository_recovery_completed");
         tauri::async_runtime::spawn(async {
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
             if let Some(state) = State::get_if_initialized()
@@ -275,6 +347,7 @@ async fn initialize_state(app: tauri::AppHandle) -> api::Result<()> {
             tracing::warn!("Could not read the stored log level: {error}");
         }
     }
+    startup_phase("startup_log_level_resolved");
 
     let state = State::get().await?;
     // Do not start accepting group writes until the legacy import succeeds.
@@ -282,6 +355,7 @@ async fn initialize_state(app: tauri::AppHandle) -> api::Result<()> {
     // this error would let a fallback Favorites-only store overwrite groups
     // that still exist in SQLite.
     theseus::state::instance_groups::ensure_imported(&state).await?;
+    startup_phase("instance_groups_initialized");
 
     app.asset_protocol_scope()
         .allow_directory(state.directories.caches_dir(), true)?;
@@ -298,9 +372,11 @@ async fn initialize_state(app: tauri::AppHandle) -> api::Result<()> {
     app.fs_scope()
         .allow_directory(state.directories.servers_dir(), true)?;
 
-    Ok(())
+    startup_phase("initialize_completed");
+    Ok(state.directory_move_warning().cloned())
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 async fn get_update_channel(app: tauri::AppHandle) -> api::Result<String> {
     resolve_update_channel(&app).await
@@ -324,16 +400,7 @@ async fn resolve_update_channel<R: tauri::Runtime>(
     }
 }
 
-#[tauri::command]
-async fn get_current_app_database_path(
-    app: tauri::AppHandle,
-) -> api::Result<String> {
-    Ok(theseus::current_app_database_path(&app.config().identifier)
-        .await?
-        .to_string_lossy()
-        .into_owned())
-}
-
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 async fn set_update_channel(
     app: tauri::AppHandle,
@@ -352,6 +419,7 @@ async fn set_update_channel(
     write_update_channel_state(&app, &state)
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 async fn get_update_preferences(
     app: tauri::AppHandle,
@@ -370,6 +438,7 @@ async fn get_update_preferences(
     })
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 async fn set_update_preferences(
     app: tauri::AppHandle,
@@ -411,34 +480,7 @@ fn write_update_channel_state(
     Ok(())
 }
 
-#[tauri::command]
-async fn copy_release_database_to_beta(
-    app: tauri::AppHandle,
-) -> api::Result<()> {
-    theseus::copy_release_database_to_beta(&app.config().identifier).await?;
-    Ok(())
-}
-
-#[tauri::command]
-async fn copy_database_between_channels(
-    app: tauri::AppHandle,
-    source_channel: String,
-    target_channel: String,
-) -> api::Result<()> {
-    theseus::copy_database_between_channels(
-        &app.config().identifier,
-        &source_channel,
-        &target_channel,
-    )
-    .await?;
-    Ok(())
-}
-
-#[tauri::command]
-async fn beta_database_exists(app: tauri::AppHandle) -> api::Result<bool> {
-    Ok(theseus::beta_database_exists(&app.config().identifier).await?)
-}
-
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 async fn backup_app_db_for_update(
     app: tauri::AppHandle,
@@ -452,6 +494,7 @@ async fn backup_app_db_for_update(
     Ok(())
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 async fn set_discord_activity(activity: String) -> api::Result<()> {
     let state = State::get().await?;
@@ -463,11 +506,11 @@ async fn set_discord_activity(activity: String) -> api::Result<()> {
 }
 
 // Should be call once Vue has mounted the app
-#[tracing::instrument(skip_all)]
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 fn show_window(app: tauri::AppHandle) {
     let win = app.get_window("main").unwrap();
-    if let Err(e) = win.show() {
+    if let Err(e) = window_frame::present_main_window(&win, true) {
         DialogBuilder::message()
             .set_level(MessageLevel::Error)
             .set_title("Initialization error")
@@ -478,11 +521,20 @@ fn show_window(app: tauri::AppHandle) {
             .show()
             .unwrap();
         panic!("cannot display application window")
-    } else {
-        let _ = win.set_focus();
     }
 }
 
+/// Records that the launcher shell has rendered its first initialized frame.
+/// Startup work that is not needed for first paint waits for this signal, so
+/// it must not be sent while only the splash screen is mounted.
+#[tracing::instrument(skip_all, level = "info")]
+#[tauri::command]
+fn frontend_ready() {
+    startup_phase("frontend_first_initialized_frame_reported");
+    State::mark_frontend_ready();
+}
+
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 async fn set_transparent_window_frame(
     enabled: bool,
@@ -491,11 +543,13 @@ async fn set_transparent_window_frame(
     window_frame::apply_frame(enabled, &window).await
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 fn is_dev() -> bool {
     cfg!(debug_assertions)
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 fn are_updates_enabled() -> bool {
     true
@@ -508,6 +562,7 @@ pub use updater_impl::*;
 pub use updater_impl_noop::*;
 
 // Toggles decorations
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 async fn toggle_decorations(b: bool, window: tauri::Window) -> api::Result<()> {
     window.set_decorations(b).map_err(|e| {
@@ -518,6 +573,7 @@ async fn toggle_decorations(b: bool, window: tauri::Window) -> api::Result<()> {
     Ok(())
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 async fn restart_app(app: tauri::AppHandle) -> api::Result<()> {
     if theseus::State::initialized()
@@ -528,9 +584,14 @@ async fn restart_app(app: tauri::AppHandle) -> api::Result<()> {
         ))
         .into());
     }
-    app.restart()
+    // `AppHandle::restart` skips `ExitRequested` and `Exit` on the main thread
+    // and parks the calling thread otherwise. Requesting the restart always
+    // runs the exit barrier, which closes the database before relaunching.
+    exit_barrier::Restarter::request_restart(&app);
+    Ok(())
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 async fn exit_app(app: tauri::AppHandle, force: bool) -> api::Result<()> {
     if theseus::State::initialized()
@@ -551,10 +612,176 @@ async fn exit_app(app: tauri::AppHandle, force: bool) -> api::Result<()> {
         }
         theseus::instance::interrupt_active_backup_operations().await?;
     }
-    app.exit(0);
+    request_launcher_exit(&app, 0);
     Ok(())
 }
 
+fn request_launcher_exit(app: &tauri::AppHandle, code: i32) {
+    if exit_barrier::prepared_exit_allowed() {
+        return;
+    }
+    let update_pending = update_is_pending(app);
+    let intent = if update_pending {
+        exit_barrier::ExitIntent::Update
+    } else {
+        exit_barrier::ExitIntent::Exit
+    };
+    let Some(pass) = exit_barrier::begin_with(
+        exit_barrier::now_millis(),
+        exit_barrier::cap_for(intent),
+    ) else {
+        return;
+    };
+    exit_barrier::watch_hard_cap();
+    let app = app.clone();
+    std::thread::spawn(move || {
+        run_exit_steps(&app);
+        if !update_pending {
+            exit_barrier::mark_pool_closed();
+            finish_database_session();
+        }
+        exit_barrier::allow_prepared_exit();
+        drop(pass);
+        app.exit(code);
+    });
+}
+
+fn finish_database_session() {
+    if let Some(state) = State::get_if_initialized()
+        && let Err(error) =
+            tauri::async_runtime::block_on(state.finish_database_session())
+    {
+        tracing::warn!(%error, "Could not record a clean database shutdown");
+    }
+}
+
+impl exit_barrier::Restarter for tauri::AppHandle {
+    fn request_restart(&self) {
+        tauri::AppHandle::request_restart(self);
+    }
+}
+
+/// The loss list at exit. Install jobs whose runner is still alive are L3, so
+/// the barrier never aborts them; the next start settles them as interrupted.
+/// Whether one is mid-publish is not known in memory; its operation journal
+/// holds the publish point for startup reconciliation. An L0 driver that has
+/// not left after its quiesce is listed with its last safety point.
+///
+/// Today only install jobs (L3) and the L0 driver are enumerable here. The
+/// scheduler's L1/L2 work is stopped through the background-services shutdown,
+/// and no production writer exists for the other levels; the non-L3
+/// `settle_leftovers` arms and their loss variants stay for the writers that
+/// land with the supervisor path.
+fn exit_losses() -> Vec<exit_barrier::Loss> {
+    let jobs = State::get_if_initialized()
+        .map(|state| state.running_install_jobs())
+        .unwrap_or_default();
+    let mut losses = exit_barrier::settle_leftovers(
+        jobs.into_iter()
+            .map(|job| exit_barrier::Leftover {
+                level: theseus::scheduler::tag::Level::L3,
+                label: format!("install job {job}"),
+                publishing: false,
+                abort: Box::new(|| {}),
+            })
+            .collect(),
+    );
+    if let Some(safety_point) =
+        theseus::scheduler::l0::wait_exit(std::time::Instant::now())
+    {
+        let label = if safety_point == 0 {
+            "L0 driver, no safety point recorded".to_string()
+        } else {
+            format!(
+                "L0 driver, last safety point at {safety_point} ms since the epoch"
+            )
+        };
+        losses.push(exit_barrier::Loss::Abandoned {
+            level: theseus::scheduler::tag::Level::L0,
+            label,
+        });
+    }
+    losses
+}
+
+#[cfg(feature = "updater")]
+fn update_is_pending(app: &tauri::AppHandle) -> bool {
+    app.state::<PendingUpdateData>()
+        .inner()
+        .0
+        .lock()
+        .unwrap()
+        .is_some()
+}
+
+#[cfg(not(feature = "updater"))]
+fn update_is_pending(_app: &tauri::AppHandle) -> bool {
+    false
+}
+
+/// Steps 2–5 of the exit barrier. Ordinary closes run them before native exit.
+/// The event handlers cover a Tauri restart and a macOS Quit that reaches
+/// `RunEvent::Exit` directly.
+fn run_exit_steps(app: &tauri::AppHandle) {
+    // Stop the debounced retry before the bounded exit flush: otherwise it
+    // could wake during database shutdown or the installer and start an
+    // untimed Mojang request.
+    theseus::minecraft_skins::begin_shutdown_flush();
+    let flush = exit_barrier::block_on_with_timeout(
+        exit_barrier::SKIN_FLUSH_TIMEOUT,
+        theseus::minecraft_skins::flush_pending_skin_change,
+    );
+    match flush {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => tracing::warn!(
+            "Failed to flush pending Minecraft skin change before exit: {error}"
+        ),
+        Err(_) => tracing::warn!(
+            "Pending Minecraft skin change did not flush within {} s",
+            exit_barrier::SKIN_FLUSH_TIMEOUT.as_secs()
+        ),
+    }
+    // L0 quiesces while the services and servers stop, so its exit window
+    // overlaps steps 3 and 4.
+    theseus::scheduler::l0::request_exit();
+    let l0_exit_by = std::time::Instant::now()
+        + theseus::scheduler::l0::executor::EXIT_WINDOW;
+    tauri::async_runtime::block_on(async {
+        let services = async {
+            if let Err(error) = theseus::multiplayer::shutdown().await {
+                tracing::warn!(
+                    "Failed to stop multiplayer services before exit: {error}"
+                );
+            }
+            api::mcp::shutdown(app).await;
+            api::observability_mcp::shutdown(app).await;
+        };
+        if tokio::time::timeout(exit_barrier::SOFT_WINDOW, services)
+            .await
+            .is_err()
+        {
+            tracing::warn!("Services did not stop within the exit soft window");
+        }
+        let killed = theseus::servers::shutdown_all().await;
+        if killed > 0 {
+            tracing::info!(
+                "Killed {killed} dedicated server process(es) after the shutdown budget"
+            );
+        }
+        if let Some(state) = State::get_if_initialized() {
+            state.shutdown().await;
+        }
+    });
+    theseus::scheduler::l0::wait_exit(l0_exit_by);
+    exit_barrier::record(&exit_losses());
+    if theseus::observability::is_enabled()
+        && !theseus::observability::flush(std::time::Duration::from_secs(3))
+    {
+        tracing::warn!("OTLP telemetry did not flush within the exit budget");
+    }
+}
+
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 async fn check_symlink_capability() -> api::Result<String> {
     let capability = theseus::symlink::check_symlink_capability().await?;
@@ -566,17 +793,20 @@ async fn check_symlink_capability() -> api::Result<String> {
     .to_string())
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 fn is_elevated() -> bool {
     theseus::is_process_elevated()
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 fn allow_symlink_target(app: tauri::AppHandle, path: String) {
     use tauri_plugin_fs::FsExt;
     let _ = app.fs_scope().allow_directory(&path, true);
 }
 
+#[tracing::instrument(skip_all, level = "info")]
 #[tauri::command]
 async fn set_restart_after_pending_update(
     should_restart: bool,
@@ -634,7 +864,29 @@ fn raise_file_descriptor_limit() {
 // if Tauri app is called with arguments, then those arguments will be treated as commands
 // ie: deep links or filepaths for .mrpacks
 fn main() {
-    // Initialize portable mode first (checks .WispLauncher folder and sets THESEUS_CONFIG_DIR)
+    let mut arguments = std::env::args_os().skip(1);
+    if arguments.next().as_deref()
+        == Some(std::ffi::OsStr::new(theseus::hongshi::KERNEL_ARGUMENT))
+    {
+        std::process::exit(theseus::hongshi::run_embedded_kernel(
+            &arguments.collect::<Vec<_>>(),
+        ));
+    }
+    let _ = PROCESS_STARTED.set(Instant::now());
+    #[cfg(windows)]
+    if let Err(error) = std::env::current_exe()
+        .map_err(|error| error.to_string())
+        .and_then(|executable| portable_update::recover(&executable))
+    {
+        let _ = DialogBuilder::message()
+            .set_level(MessageLevel::Error)
+            .set_title("Portable update")
+            .set_text(error)
+            .alert()
+            .show();
+        return;
+    }
+    // Initialize portable mode first (checks .Axolotl folder and sets THESEUS_CONFIG_DIR)
     // SAFETY: Called at the start of main() before any threads or tokio runtime are spawned
     let _portable = unsafe { portable::init_portable_mode() };
 
@@ -670,6 +922,9 @@ fn main() {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    appimage::prefer_host_tools();
+
     // Workaround: NVIDIA's proprietary EGL driver crashes WebKitGTK's DMA-BUF renderer
     #[cfg(target_os = "linux")]
     if env::var_os("__NV_DISABLE_EXPLICIT_SYNC").is_none()
@@ -680,7 +935,7 @@ fn main() {
     }
 
     /*
-        tracing is set basd on the environment variable RUST_LOG=xxx, depending on the amount of logs to show
+        tracing is set based on the environment variable RUST_LOG=xxx, depending on the amount of logs to show
             ERROR > WARN > INFO > DEBUG > TRACE
         eg. RUST_LOG=info will show info, warn, and error logs
             RUST_LOG="theseus=trace" will show *all* messages but from theseus only (and not dependencies using similar crates)
@@ -714,32 +969,48 @@ fn main() {
     std::mem::forget(rt);
     tauri::async_runtime::set(handle);
 
+    #[cfg(dev)]
+    let tauri_context = tauri::generate_context!();
+    #[cfg(not(dev))]
     let tauri_context = tauri::tauri_build_context!();
 
     let _log_guard = theseus::start_logger(&tauri_context.config().identifier);
+    theseus::scheduler::panic::install_panic_hook(
+        &tauri_context.config().identifier,
+    );
 
-    tracing::info!("Initialized tracing subscriber. Loading WispLauncher!");
+    tracing::info!("Initialized tracing subscriber. Loading Axolotl Launcher!");
 
-    let mut builder = tauri::Builder::default().register_uri_scheme_protocol(
-        "wisp-skin",
-        move |context, request| {
-            if !is_allowed_blockbench_skin_request(&request) {
-                return Response::builder()
+    let mut builder = tauri::Builder::default()
+        .register_uri_scheme_protocol(
+            "axolotl-skin",
+            move |context, request| {
+                if !is_allowed_blockbench_skin_request(&request) {
+                    return Response::builder()
                     .status(StatusCode::FORBIDDEN)
                     .body(Vec::new())
                     .expect(
                         "failed to build Blockbench skin forbidden response",
                     );
-            }
-            let resource_dir = context
-                .app_handle()
-                .path()
-                .resource_dir()
-                .expect("failed to resolve Tauri resource directory")
-                .join(BLOCKBENCH_SKIN_RESOURCE_DIR);
-            blockbench_skin_response(request.uri().path(), &resource_dir)
-        },
-    );
+                }
+                let resource_dir = context
+                    .app_handle()
+                    .path()
+                    .resource_dir()
+                    .expect("failed to resolve Tauri resource directory")
+                    .join(BLOCKBENCH_SKIN_RESOURCE_DIR);
+                blockbench_skin_response(request.uri().path(), &resource_dir)
+            },
+        )
+        .register_uri_scheme_protocol(
+            "axolotl-theme",
+            move |context, request| {
+                api::theme_pack::protocol_response(
+                    context.app_handle(),
+                    &request,
+                )
+            },
+        );
 
     #[cfg(feature = "updater")]
     {
@@ -759,7 +1030,10 @@ fn main() {
     builder = builder
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             if let Some(payload) = args.get(1) {
-                tracing::info!("Handling deep link from arg {payload}");
+                tracing::info!(
+                    "Handling deep link from arg {}",
+                    api::utils::command_log_label(payload)
+                );
                 let payload = payload.clone();
                 tauri::async_runtime::spawn(api::utils::handle_command(
                     payload,
@@ -771,8 +1045,9 @@ fn main() {
             // so focusing it is not enough (see #490).
             let app = app.clone();
             tauri::async_runtime::spawn(async move {
-                let _ =
-                    app.state::<lightweight_mode::LightweightMode>().exit(&app);
+                let _ = app.state::<lightweight_mode::LightweightMode>()
+                    .exit(&app)
+                    .await;
             });
         }))
         .plugin(tauri_plugin_http::init())
@@ -792,6 +1067,12 @@ fn main() {
                             | tauri_plugin_window_state::StateFlags::MAXIMIZED,
                     );
 
+            #[cfg(windows)]
+            {
+                window_state_builder =
+                    window_state_builder.skip_initial_state("main");
+            }
+
             // Use THESEUS_CONFIG_DIR for window state if set (portable mode)
             if let Some(config_dir) = std::env::var_os("THESEUS_CONFIG_DIR") {
                 window_state_builder =
@@ -800,7 +1081,21 @@ fn main() {
 
             window_state_builder.build()
         })
+        .on_page_load(|webview, payload| {
+            if webview.label() == "main" {
+                startup_phase(match payload.event() {
+                    tauri::webview::PageLoadEvent::Started => {
+                        "webview_page_load_started"
+                    }
+                    tauri::webview::PageLoadEvent::Finished => {
+                        "webview_page_load_finished"
+                    }
+                });
+            }
+        })
         .setup(|app| {
+            // Tauri creates the configured windows before calling setup.
+            startup_phase("configured_windows_created");
             lightweight_mode::init(app.handle());
             #[cfg(target_os = "macos")]
             if let Some(window) = app.get_webview_window("main") {
@@ -811,9 +1106,10 @@ fn main() {
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_secs(4)).await;
                 if let Some(window) = app_handle.get_window("main")
-                    && !window.is_visible().unwrap_or(true)
+                    && let Err(error) =
+                        window_frame::present_main_window(&window, false)
                 {
-                    let _ = window.show();
+                    tracing::warn!(%error, "Could not schedule the fallback main window presentation");
                 }
             });
 
@@ -826,22 +1122,21 @@ fn main() {
                     let mtx_copy_copy = mtx_copy.clone();
                     let request = url.payload().to_owned();
 
-                    let actual_request =
-                        serde_json::from_str::<Vec<String>>(&request)
-                            .ok()
-                            .map(|mut x| x.remove(0))
-                            .unwrap_or(request);
-
                     tauri::async_runtime::spawn(async move {
-                        tracing::info!("Handling deep link {actual_request}");
+                        tracing::info!(
+                            "Handling deep link {}",
+                            api::utils::command_log_label(&request)
+                        );
 
                         let mut payload = mtx_copy_copy.lock().await;
                         if payload.is_none() {
-                            *payload = Some(actual_request.clone());
+                            *payload =
+                                api::utils::command_strings(request.clone())
+                                    .into_iter()
+                                    .next();
                         }
 
-                        let _ =
-                            api::utils::handle_command(actual_request).await;
+                        let _ = api::utils::handle_command(request).await;
                     });
                 });
             };
@@ -849,7 +1144,10 @@ fn main() {
             #[cfg(not(target_os = "macos"))]
             app.listen("deep-link://new-url", |url| {
                 let payload = url.payload().to_owned();
-                tracing::info!("Handling deep link {payload}");
+                tracing::info!(
+                    "Handling deep link {}",
+                    api::utils::command_log_label(&payload)
+                );
                 tauri::async_runtime::spawn(api::utils::handle_command(
                     payload,
                 ));
@@ -867,8 +1165,9 @@ fn main() {
 
     builder = builder
         .plugin(api::ai::init())
+        .plugin(api::third_party_accounts::init())
+        .plugin(api::schematics::init())
         .plugin(api::auth::init())
-        .plugin(api::mr_auth::init())
         .plugin(api::import::init())
         .plugin(api::install::init())
         .plugin(api::instance::init())
@@ -878,9 +1177,12 @@ fn main() {
         .plugin(api::mcarchive::init())
         .plugin(api::minecraft_skins::init())
         .plugin(api::mod_translation::init())
+        .plugin(api::observability::init())
         .plugin(api::process::init())
         .plugin(api::planet_minecraft::init())
         .plugin(api::settings::init())
+        .plugin(api::mcp::init())
+        .plugin(api::observability_mcp::init())
         .plugin(api::storage::init())
         .plugin(api::system_accent::init())
         .plugin(api::seed_map::init())
@@ -891,7 +1193,6 @@ fn main() {
         .plugin(api::translation::init())
         .plugin(api::utils::init())
         .plugin(api::cache::init())
-        .plugin(api::content_favorites::init())
         .plugin(api::content_search::init())
         .plugin(api::resources::init())
         .plugin(api::curseforge::init())
@@ -899,24 +1200,20 @@ fn main() {
         .plugin(api::drop::init())
         .plugin(api::files::init())
         .plugin(api::fonts::init())
-        .plugin(api::friends::init())
         .plugin(api::worlds::init())
         .plugin(api::terracotta::init())
         .plugin(api::multiplayer::init())
-        .plugin(api::mctier::init())
+        .plugin(api::theme_pack::init())
         .manage(api::files::StudioWatchers::default())
         .plugin(api::servers::init())
         .manage(PendingUpdateData::default())
+        .manage(UpdateMethod::detect())
         .invoke_handler(tauri::generate_handler![
             initialize_state,
             get_update_channel,
-            get_current_app_database_path,
             set_update_channel,
             get_update_preferences,
             set_update_preferences,
-            copy_release_database_to_beta,
-            copy_database_between_channels,
-            beta_database_exists,
             backup_app_db_for_update,
             set_discord_activity,
             is_dev,
@@ -927,9 +1224,11 @@ fn main() {
             enqueue_update_for_installation,
             remove_enqueued_update,
             set_restart_after_pending_update,
+            is_apt_linux,
             toggle_decorations,
             set_transparent_window_frame,
             show_window,
+            frontend_ready,
             restart_app,
             exit_app,
             check_symlink_capability,
@@ -943,46 +1242,81 @@ fn main() {
         ]);
 
     tracing::info!("Initializing app...");
+    startup_phase("tauri_build_started");
     let app = builder.build(tauri_context);
 
     match app {
         Ok(app) => {
+            startup_phase("tauri_build_completed");
             app.run(|app, event| {
+                if matches!(&event, tauri::RunEvent::Ready) {
+                    startup_phase("tauri_event_loop_ready");
+                }
                 #[cfg(not(any(feature = "updater", target_os = "macos")))]
                 let _ = app;
 
-                if matches!(&event, tauri::RunEvent::ExitRequested { .. })
-                    && let Err(error) = tauri::async_runtime::block_on(
-                        theseus::minecraft_skins::flush_pending_skin_change(),
-                    )
-                {
-                    tracing::warn!(
-                        "Failed to flush pending Minecraft skin change before exit: {error}"
-                    );
-                }
+                // Set by an installed update that asked to relaunch; the
+                // restart is requested only after the database is closed.
+                #[cfg_attr(not(feature = "updater"), allow(unused_mut))]
+                let mut restart_after_update = false;
 
-                if matches!(&event, tauri::RunEvent::ExitRequested { .. })
-                    && let Err(error) = tauri::async_runtime::block_on(
-                        theseus::multiplayer::shutdown(),
-                    )
-                {
-                    tracing::warn!(
-                        "Failed to stop multiplayer services before exit: {error}"
+                // Let the native event loop continue while ordinary shutdown
+                // work runs. Tauri handles the final prepared request normally.
+                if let tauri::RunEvent::ExitRequested { code, api, .. } = &event {
+                    if lightweight_mode::prevent_implicit_tray_exit(app, *code) {
+                        tracing::debug!("Keeping launcher alive after an implicit tray window exit request");
+                        api.prevent_exit();
+                        return;
+                    }
+                    tracing::debug!(?code, "Launcher process exit requested");
+                    if exit_barrier::prepared_exit_allowed() {
+                        return;
+                    }
+                    if *code != Some(tauri::RESTART_EXIT_CODE) {
+                        api.prevent_exit();
+                        request_launcher_exit(app, code.unwrap_or(0));
+                        return;
+                    }
+                    // Tauri restart requests cannot be intercepted with
+                    // prevent_exit(). A pending installer keeps its own budget.
+                    let intent = if update_is_pending(app) {
+                        exit_barrier::ExitIntent::Update
+                    } else {
+                        exit_barrier::ExitIntent::Restart
+                    };
+                    let pass = exit_barrier::begin_with(
+                        exit_barrier::now_millis(),
+                        exit_barrier::cap_for(intent),
                     );
+                    if let Some(_pass) = pass {
+                        exit_barrier::watch_hard_cap();
+                        run_exit_steps(app);
+                        // Steps 6–7 still get the ordinary cap after a
+                        // restart's extended pass. An update is disarmed until
+                        // its install returns, then rearmed.
+                        if intent == exit_barrier::ExitIntent::Restart {
+                            exit_barrier::rearm(exit_barrier::now_millis());
+                        }
+                    }
                 }
-
-                if matches!(&event, tauri::RunEvent::ExitRequested { .. }) {
-                    tauri::async_runtime::block_on(async {
-                        let killed = theseus::servers::shutdown_all().await;
-                        if killed > 0 {
-                            tracing::info!(
-                                "Killed {killed} dedicated server process(es) after the shutdown budget"
-                            );
-                        }
-                        if let Some(state) = State::get_if_initialized() {
-                            state.shutdown().await;
-                        }
-                    });
+                // macOS Cmd+Q/Dock Quit reaches Exit without ExitRequested.
+                // Run the missing steps once; a normal exit already ran them.
+                if matches!(&event, tauri::RunEvent::Exit)
+                    && !exit_barrier::pass_ran()
+                {
+                    let intent = if update_is_pending(app) {
+                        exit_barrier::ExitIntent::Update
+                    } else {
+                        exit_barrier::ExitIntent::Exit
+                    };
+                    let pass = exit_barrier::begin_with(
+                        exit_barrier::now_millis(),
+                        exit_barrier::cap_for(intent),
+                    );
+                    if let Some(_pass) = pass {
+                        exit_barrier::watch_hard_cap();
+                        run_exit_steps(app);
+                    }
                 }
 
                 #[cfg(feature = "updater")]
@@ -993,82 +1327,96 @@ fn main() {
                             s.restart_after_pending_update.load(Ordering::Relaxed)
                         })
                         .unwrap_or(false);
-                    if let Some((update, data)) = &*update_data.0.lock().unwrap()
+                    if let Some(update) = update_data.0.lock().unwrap().take()
                     {
-                        fn set_changelog_toast(version: Option<String>) {
-                            let toast_result: theseus::Result<()> = tauri::async_runtime::block_on(async move {
-                                settings::patch(serde_json::json!({ "pending_update_toast_for_version": version })).await?;
-                                Ok(())
-                            });
-                            if let Err(e) = toast_result {
-                                tracing::warn!(
-                                    "Failed to set pending_update_toast: {e}"
-                                )
+                        // Installing waits on the user (an elevation prompt)
+                        // by design, so the exit hard cap does not apply.
+                        exit_barrier::disarm();
+
+                        fn persist_update_notice(version: Option<String>, failure: Option<theseus::state::PendingUpdateFailure>) {
+                            let toast_result =
+                                exit_barrier::block_on_with_timeout(
+                                    CHANGELOG_TOAST_TIMEOUT,
+                                    || settings::patch(serde_json::json!({
+                                        "pending_update_toast_for_version": version,
+                                        "pending_update_failure": failure
+                                    })),
+                                );
+                            match toast_result {
+                                Ok(Ok(_)) => {}
+                                Ok(Err(e)) => tracing::warn!(
+                                    "Failed to persist pending update feedback: {e}"
+                                ),
+                                Err(_) => tracing::warn!(
+                                    "Timed out persisting pending update feedback after {} s",
+                                    CHANGELOG_TOAST_TIMEOUT.as_secs()
+                                ),
                             }
                         }
 
-                        let version = update.version.clone();
-                        let install_result = {
-                            let update = if should_restart {
-                                (**update).clone()
-                            } else {
-                                (**update).clone().restart_after_install(false)
-                            };
+                        let version = update.version().to_owned();
+                        let portable_worker = update.is_portable();
+                        // Windows installers exit inside the plugin; the portable
+                        // worker instead waits for this process and closes itself.
+                        #[cfg(target_os = "windows")]
+                        {
+                            exit_barrier::rearm(exit_barrier::now_millis());
+                            persist_update_notice(Some(version.clone()), None);
+                            exit_barrier::disarm();
+                        }
+                        let install_result = update.install(should_restart);
 
-                            // Persist the trigger before installing: on Windows
-                            // the updater plugin launches the NSIS installer and
-                            // exits the process via `std::process::exit(0)`
-                            // without returning, so the success path below never
-                            // runs there.
-                            #[cfg(target_os = "windows")]
-                            set_changelog_toast(Some(update.version.clone()));
+                        // The install is the designed wait; the remaining
+                        // toast and database close are bounded again.
+                        exit_barrier::rearm(exit_barrier::now_millis());
 
-                            update.install(data).map_err(|error| error.to_string())
-                        };
-
-                        match install_result {
-                            Ok(()) => {
-                                set_changelog_toast(Some(version.clone()));
-                                if should_restart {
+                        let outcome = exit_barrier::complete_pending_update(
+                            version,
+                            portable_worker,
+                            should_restart,
+                            install_result,
+                            |outcome| persist_update_notice(outcome.toast_version(), outcome.failure_notice()),
+                            |outcome| match &outcome.status {
+                                exit_barrier::PendingUpdateStatus::PortableReady => {
                                     tracing::info!(
-                                        "Pending update installed successfully (version {}); restarting because user requested reload",
-                                        version
-                                    );
-                                    app.restart();
-                                } else {
-                                    tracing::info!(
-                                        "Pending update installed successfully (version {}); exiting without relaunch (user did not request reload)",
-                                        version
+                                        "Portable update worker is ready (version {}); it will activate after process exit (restart: {})",
+                                        outcome.version, outcome.restart_requested
                                     );
                                 }
-                            }
-                            Err(e) => {
-                                tracing::error!(
-                                    "Pending update install failed (version {}): {e}",
-                                    version
-                                );
-                                set_changelog_toast(None);
-
-                                DialogBuilder::message()
-                                    .set_level(MessageLevel::Error)
-                                    .set_title("Update error")
-                                    .set_text(format!("Failed to install update due to an error:\n{e}"))
-                                    .alert()
-                                    .show()
-                                    .unwrap();
-                            }
-                        }
+                                exit_barrier::PendingUpdateStatus::Installed => {
+                                    tracing::info!(
+                                        "Pending update installed successfully (version {}); exiting (restart requested: {})",
+                                        outcome.version, outcome.restart_requested
+                                    );
+                                }
+                                exit_barrier::PendingUpdateStatus::Failed(error) => {
+                                    tracing::error!(
+                                        "Pending update install failed (version {}): {error}",
+                                        outcome.version
+                                    );
+                                }
+                            },
+                        );
+                        restart_after_update = outcome.restart_after_exit();
                     }
                 }
-                if matches!(&event, tauri::RunEvent::Exit)
-                    && let Some(state) = State::get_if_initialized()
-                    && let Err(error) = tauri::async_runtime::block_on(state.finish_database_session())
-                {
-                    tracing::warn!(%error, "Could not record a clean database shutdown");
+                // Steps 6–7 of the exit barrier.
+                if matches!(&event, tauri::RunEvent::Exit) {
+                    tracing::debug!("Finishing launcher database session on process exit");
+                    let database_already_closed = exit_barrier::pool_closed();
+                    exit_barrier::finish_exit(
+                        || {
+                            if !database_already_closed {
+                                finish_database_session();
+                            }
+                        },
+                        restart_after_update,
+                        app,
+                    );
                 }
                 #[cfg(target_os = "macos")]
                 if let tauri::RunEvent::Opened { urls } = event {
-                    tracing::info!("Handling webview open {urls:?}");
+                    tracing::info!("Handling webview open");
 
                     let file = urls
                         .into_iter()
@@ -1104,7 +1452,7 @@ fn main() {
                     DialogBuilder::message()
                         .set_level(MessageLevel::Error)
                         .set_title("Initialization error")
-                        .set_text("Your Microsoft Edge WebView2 installation is corrupt.\n\nMicrosoft Edge WebView2 is required to run WispLauncher.\n\nRepair or reinstall the Microsoft Edge WebView2 Runtime, then start WispLauncher again.")
+                        .set_text("Your Microsoft Edge WebView2 installation is corrupt.\n\nMicrosoft Edge WebView2 is required to run Axolotl Launcher.\n\nRepair or reinstall the Microsoft Edge WebView2 Runtime, then start Axolotl again.")
                         .alert()
                         .show()
                         .unwrap();

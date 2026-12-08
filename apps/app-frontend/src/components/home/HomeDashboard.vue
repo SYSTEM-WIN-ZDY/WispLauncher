@@ -1,4 +1,9 @@
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup lang="ts">
+import '@/components/home/home-widget.css'
+
 import {
     ChevronDownIcon,
     ChevronUpIcon,
@@ -19,7 +24,7 @@ import {
     useVIntl,
 } from '@modrinth/ui'
 import { useElementSize } from '@vueuse/core'
-import { computed, ref, shallowRef, watch } from 'vue'
+import { computed, inject, ref, shallowRef, watch } from 'vue'
 import Draggable from 'vuedraggable'
 
 import {
@@ -37,12 +42,14 @@ import {
     type HomeDashboardConfig,
     type HomeGreetingFont,
     type HomeGreetingMode,
+    homeWidgetCarriesGreeting,
     type HomeWidgetLayout,
     type HomeWidgetPlacement,
     type HomeWidgetPosition,
     type HomeWidgetSize,
     moveHomeWidget,
     packHomeWidgets,
+    reflowFreeHomeWidgets,
     removeHomeWidget,
     replaceHomeDashboardWidgets,
     resizeHomeWidget,
@@ -52,9 +59,12 @@ import {
     setHomeWidgetPosition,
 } from '@/components/home/home-dashboard'
 import { provideHomeDashboardRuntime } from '@/components/home/home-dashboard-runtime'
+import { HOME_LAUNCH_KEY } from '@/components/home/home-launch-context'
+import { resolveHomeLaunchInstance } from '@/components/home/home-utils'
 import HomeCalendar from '@/components/home/HomeCalendar.vue'
 import HomeGreeting from '@/components/home/HomeGreeting.vue'
 import HomeGreetingSettingsModal from '@/components/home/HomeGreetingSettingsModal.vue'
+import HomeLaunchCard from '@/components/home/HomeLaunchCard.vue'
 import HomePinnedInstances from '@/components/home/HomePinnedInstances.vue'
 import HomePinnedServers from '@/components/home/HomePinnedServers.vue'
 import HomePinnedWorlds from '@/components/home/HomePinnedWorlds.vue'
@@ -79,6 +89,14 @@ const { formatMessage } = useVIntl()
 const { handleError } = injectNotificationManager()
 provideHomeDashboardRuntime(handleError)
 const editing = computed(() => props.editing)
+const launch = inject(HOME_LAUNCH_KEY, null)
+/** The instance a launch card on this page offers, which the other lists then skip. */
+const launchInstanceId = computed(() =>
+    props.config.widgets.some((widget) => widget.kind === 'launch')
+        ? (resolveHomeLaunchInstance(props.instances, launch?.selectedInstanceId.value)?.instance
+              .id ?? null)
+        : null,
+)
 const isFreeLayout = computed(() => props.config.layout === 'free')
 const gridContainer = ref<HTMLElement>()
 const widgetPicker = ref<InstanceType<typeof HomeWidgetPickerModal>>()
@@ -113,6 +131,12 @@ const freeGridColumnPitch = computed(
 )
 const freeGridRowPitch = HOME_WIDGET_GRID_ROW_HEIGHT + HOME_WIDGET_GRID_GAP
 const resolvedFreePositions = computed(() => {
+    // Editing keeps the saved positions, so a drop lands where it was dropped.
+    const reflowed = editing.value
+        ? null
+        : reflowFreeHomeWidgets(props.config.widgets, columnCount.value)
+    if (reflowed) return reflowed
+
     const positions: Record<string, HomeWidgetPosition> = {}
     const positioned: HomeWidgetPlacement[] = []
     const activeId = freeDrag.value?.id
@@ -404,7 +428,7 @@ function addWidget(widget: HomeWidgetPlacement) {
 
 function replaceWidgetTarget(widget: HomeWidgetPlacement) {
     replacingWidgetId.value = widget.id
-    widgetPicker.value?.show(widget.kind)
+    widgetPicker.value?.show(widget.kind, true)
 }
 
 function removeWidget(id: string) {
@@ -453,10 +477,14 @@ function moveWidget(index: number, direction: -1 | 1) {
     emit('change', moveHomeWidget(props.config, index, direction))
 }
 
+function widgetSizeOptions(widget: HomeWidgetPlacement) {
+    return HOME_WIDGET_SIZE_OPTIONS[widget.kind]
+}
+
 function widgetOptions(widget: HomeWidgetPlacement, index: number) {
     const sizeOptions = HOME_WIDGET_SIZE_OPTIONS[widget.kind]
     return [
-        ...(widget.kind === 'greeting'
+        ...(homeWidgetCarriesGreeting(widget.kind)
             ? [
                   {
                       id: 'greeting-settings',
@@ -539,14 +567,21 @@ defineExpose({ openWidgetPicker, setLayout })
 </script>
 
 <template>
-    <HomeWidgetPickerModal ref="widgetPicker" :instances="instances" @add="addWidget" />
+    <HomeWidgetPickerModal
+        ref="widgetPicker"
+        :instances="instances"
+        :widgets="config.widgets"
+        :player-name="playerName"
+        @add="addWidget"
+        @remove="removeWidget"
+    />
     <HomeGreetingSettingsModal
         ref="greetingSettings"
         :player-name="playerName"
         @save="saveGreetingSettings"
     />
     <section class="home-dashboard p-6 pb-20" :class="{ 'is-dragging': dragging }">
-        <div ref="gridContainer" class="mx-auto w-full max-w-[120rem]">
+        <div ref="gridContainer" class="mx-auto w-full max-w-[96rem]">
             <Draggable
                 :list="draggableWidgets"
                 item-key="id"
@@ -577,14 +612,17 @@ defineExpose({ openWidgetPicker, setLayout })
                 chosen-class="home-widget-chosen"
                 drag-class="home-widget-drag"
                 fallback-class="home-widget-fallback"
-                data-onboarding-id="home-widget-grid"
                 @start="startWidgetDrag"
                 @end="finishWidgetDrag"
             >
                 <template #item="{ element: widget, index }">
                     <article
                         class="home-widget"
-                        :class="{ 'is-free-dragging': freeDrag?.id === widget.id }"
+                        :class="{
+                            'home-surface': widget.kind !== 'greeting',
+                            'home-surface-hero': widget.kind === 'launch',
+                            'is-free-dragging': freeDrag?.id === widget.id,
+                        }"
                         :data-widget-kind="widget.kind"
                         :style="widgetStyle(widget)"
                     >
@@ -622,7 +660,7 @@ defineExpose({ openWidgetPicker, setLayout })
                                         {{ formatMessage(messages.recentItems, { count: limit }) }}
                                     </template>
                                     <template
-                                        v-for="size in HOME_WIDGET_SIZE_OPTIONS[widget.kind]"
+                                        v-for="size in widgetSizeOptions(widget)"
                                         #[`size-${size}`]
                                         :key="size"
                                     >
@@ -644,8 +682,16 @@ defineExpose({ openWidgetPicker, setLayout })
                             </div>
                         </div>
                         <div class="home-widget-content min-w-0 min-h-0 flex-1 overflow-hidden p-4">
+                            <HomeLaunchCard
+                                v-if="widget.kind === 'launch'"
+                                :instances="instances"
+                                :placement="widget"
+                                :dashboard-size="effectiveSize(widget)"
+                                :player-name="playerName"
+                                variant="widget"
+                            />
                             <HomeGreeting
-                                v-if="widget.kind === 'greeting'"
+                                v-else-if="widget.kind === 'greeting'"
                                 :player-name="playerName"
                                 :dashboard-size="effectiveSize(widget)"
                                 :greeting-mode="widget.options?.greetingMode"
@@ -658,6 +704,7 @@ defineExpose({ openWidgetPicker, setLayout })
                                 :instances="instances"
                                 :dashboard-size="effectiveSize(widget)"
                                 :limit="widget.options?.recentLimit"
+                                :exclude-instance-id="launchInstanceId"
                                 dashboard
                             />
                             <HomeCalendar
@@ -688,11 +735,30 @@ defineExpose({ openWidgetPicker, setLayout })
                                 :placement="widget"
                                 :instances="instances"
                                 :dashboard-size="effectiveSize(widget)"
+                                @replace="replaceWidgetTarget(widget)"
+                                @remove="removeWidget(widget.id)"
                             />
                         </div>
                     </article>
                 </template>
+                <template v-if="editing && !isFreeLayout && config.widgets.length > 0" #footer>
+                    <button type="button" class="home-widget-add-tile" @click="openWidgetPicker">
+                        <span class="home-widget-add-tile-icon" aria-hidden="true"
+                            ><PlusIcon
+                        /></span>
+                        {{ formatMessage(messages.add) }}
+                    </button>
+                </template>
             </Draggable>
+            <button
+                v-if="editing && isFreeLayout && config.widgets.length > 0"
+                type="button"
+                class="home-widget-add-tile is-wide"
+                @click="openWidgetPicker"
+            >
+                <span class="home-widget-add-tile-icon" aria-hidden="true"><PlusIcon /></span>
+                {{ formatMessage(messages.add) }}
+            </button>
             <div
                 v-if="config.widgets.length === 0"
                 class="flex min-h-64 flex-col items-center justify-center gap-4 rounded-lg border border-dashed border-divider text-center"
@@ -762,6 +828,8 @@ defineExpose({ openWidgetPicker, setLayout })
     position: absolute;
 }
 
+/* The surface itself (fill, edge, radius, blur) comes from `.home-surface` in
+   home-widget.css, which derives it from the appearance settings. */
 .home-widget {
     position: relative;
     display: flex;
@@ -770,14 +838,7 @@ defineExpose({ openWidgetPicker, setLayout })
     flex-direction: column;
     overflow: hidden;
     box-sizing: border-box;
-    border: 1px solid transparent;
     border-radius: var(--radius-lg);
-    background: color-mix(
-        in srgb,
-        var(--surface-3) var(--home-widget-bg-opacity, 100%),
-        transparent
-    );
-    box-shadow: var(--shadow-card);
     transition:
         border-color 120ms ease,
         box-shadow 120ms ease,
@@ -785,9 +846,7 @@ defineExpose({ openWidgetPicker, setLayout })
 }
 
 .home-widget[data-widget-kind='greeting'] {
-    border-color: transparent;
-    background: transparent;
-    box-shadow: none;
+    border: 1px solid transparent;
 }
 
 .home-dashboard-grid:not(.is-editing)
@@ -799,37 +858,37 @@ defineExpose({ openWidgetPicker, setLayout })
     filter: brightness(var(--hover-brightness));
 }
 
+/*
+ * While editing, every tile gets a header strip of its own for the drag
+ * handle, the size and the menu, and its content moves down to make room, so
+ * the edit controls never sit on the widget's own header or buttons.
+ */
 .home-widget-edit-bar {
     position: absolute;
-    top: 0.5rem;
-    right: 0.5rem;
+    top: 0;
+    right: 0;
+    left: 0;
     z-index: 12;
     display: flex;
-    max-width: calc(100% - 1rem);
     height: 2.25rem;
     align-items: center;
-    gap: 0;
-    padding: 0.125rem;
-    border: 1px solid var(--color-divider);
-    border-radius: var(--radius-lg);
-    background: var(--surface-3);
-    box-shadow: var(--shadow-button);
-    overflow: hidden;
-    opacity: 0.9;
-    transition:
-        box-shadow 120ms ease,
-        opacity 120ms ease;
+    gap: 0.25rem;
+    padding: 0 0.25rem 0 0.375rem;
+    border-bottom: 1px dashed var(--home-widget-edit-edge);
+    /* Edit chrome keeps a readable floor at any widget opacity. */
+    background: color-mix(in srgb, var(--surface-content) 92%, transparent);
 }
 
 .home-widget-drag-handle {
     display: inline-flex;
-    width: 2rem;
-    height: 2rem;
+    height: 1.75rem;
+    flex: 1 1 auto;
     align-items: center;
-    justify-content: center;
-    padding: 0;
+    justify-content: flex-start;
+    gap: 0.375rem;
+    padding: 0 0.375rem;
     border: 0;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: transparent;
     color: var(--color-text-tertiary);
     cursor: grab;
@@ -839,57 +898,32 @@ defineExpose({ openWidgetPicker, setLayout })
         color 100ms ease;
 }
 
+.home-widget-drag-handle > svg {
+    width: 1rem;
+    height: 1rem;
+    flex: none;
+}
+
 .home-widget-size-label {
-    width: 0;
-    overflow: hidden;
-    color: var(--color-text-tertiary);
-    font-size: 0.75rem;
-    font-weight: 600;
-    line-height: 1;
-    opacity: 0;
+    flex: none;
+    padding: 0.125rem 0.375rem;
+    border-radius: var(--radius-max);
+    background: var(--home-widget-tint-strong);
+    color: var(--color-text-default);
+    font-size: 0.6875rem;
+    font-weight: 700;
+    line-height: 1rem;
     white-space: nowrap;
-    transition:
-        width 120ms ease,
-        margin 120ms ease,
-        opacity 120ms ease;
 }
 
 .home-widget-options {
     display: flex;
-    min-width: 0;
-    width: 0;
     flex: 0 0 auto;
-    overflow: hidden;
-    opacity: 0;
-    pointer-events: none;
-    transition:
-        width 120ms ease,
-        opacity 120ms ease;
-}
-
-.home-widget:hover .home-widget-edit-bar,
-.home-widget:focus-within .home-widget-edit-bar {
-    box-shadow: var(--shadow-card);
-    opacity: 1;
-}
-
-.home-widget:hover .home-widget-size-label,
-.home-widget:focus-within .home-widget-size-label {
-    width: 2.25rem;
-    margin-left: 0.25rem;
-    opacity: 1;
-}
-
-.home-widget:hover .home-widget-options,
-.home-widget:focus-within .home-widget-options {
-    width: 2rem;
-    opacity: 1;
-    pointer-events: auto;
 }
 
 .home-widget-drag-handle:hover,
 .home-widget-drag-handle:focus-visible {
-    background: var(--surface-4);
+    background: var(--home-widget-tint-strong);
     color: var(--color-text-primary);
     outline: none;
 }
@@ -898,6 +932,7 @@ defineExpose({ openWidgetPicker, setLayout })
     cursor: grabbing;
 }
 
+.home-widget[data-widget-kind='launch'] .home-widget-content,
 .home-widget[data-widget-kind='instance'] .home-widget-content,
 .home-widget[data-widget-kind='world'] .home-widget-content,
 .home-widget[data-widget-kind='server'] .home-widget-content {
@@ -929,17 +964,63 @@ defineExpose({ openWidgetPicker, setLayout })
     will-change: transform;
 }
 
+/* Editing outlines every tile the same way, so the grid reads as one set. */
 .home-dashboard-grid.is-editing .home-widget {
-    border-color: transparent;
+    --home-widget-edit-edge: color-mix(in srgb, var(--color-text-primary) 32%, transparent);
+    border: 1px dashed var(--home-widget-edit-edge);
 }
 
-.home-dashboard-grid.is-editing .home-widget[data-widget-kind='greeting'] {
-    border-color: var(--color-divider);
-    border-style: dashed;
+.home-dashboard-grid.is-editing .home-widget:hover,
+.home-dashboard-grid.is-editing .home-widget:focus-within {
+    --home-widget-edit-edge: var(--color-brand);
+}
+
+.home-dashboard-grid.is-editing .home-widget .home-widget-content {
+    padding-top: 2.75rem;
+}
+
+.home-dashboard-grid.is-editing
+    .home-widget:is(
+        [data-widget-kind='launch'],
+        [data-widget-kind='instance'],
+        [data-widget-kind='world'],
+        [data-widget-kind='server']
+    )
+    .home-widget-content {
+    padding-top: 2.25rem;
 }
 
 .home-dashboard-grid.is-editing .home-widget-content {
     pointer-events: none;
+}
+
+/*
+ * The edit strip takes a row of the tile, and nothing in it can be clicked
+ * anyway: an empty widget keeps its picture and its title on one line and drops
+ * the hint and the next-step button, so nothing is cut off at the bottom.
+ */
+.home-dashboard-grid.is-editing :deep(.home-widget-frame-empty-action),
+.home-dashboard-grid.is-editing :deep(.home-widget-frame-empty-hint) {
+    display: none;
+}
+
+/*
+ * The calendar's day list is for clicking; while editing it gives its row to
+ * the strip. One-row calendars also drop their labels and second figure, so
+ * the squares keep their room.
+ */
+.home-dashboard-grid.is-editing :deep(.home-calendar-day),
+.home-dashboard-grid.is-editing :deep(.home-heat-weekday),
+.home-dashboard-grid.is-editing :deep(.is-strip .home-heat-legend),
+.home-dashboard-grid.is-editing :deep(.is-strip .home-calendar-stat + .home-calendar-stat) {
+    display: none;
+}
+
+.home-dashboard-grid.is-editing :deep(.home-widget-frame-empty-title) {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 1;
 }
 
 .home-dashboard-grid.is-editing
@@ -958,6 +1039,66 @@ defineExpose({ openWidgetPicker, setLayout })
     box-shadow: var(--shadow-card);
 }
 
+/*
+ * The way to add a widget. While editing it is a dashed tile in the next free
+ * slot of the grid. Otherwise a quiet line under the widgets offers it, so it
+ * can be found without opening the edit mode first.
+ */
+.home-widget-add-tile {
+    display: flex;
+    min-height: 10rem;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.625rem;
+    border: 1.5px dashed color-mix(in srgb, var(--color-text-primary) 28%, transparent);
+    border-radius: var(--radius-lg);
+    background: transparent;
+    color: var(--color-text-default);
+    cursor: pointer;
+    font-size: 0.875rem;
+    font-weight: 700;
+    transition:
+        border-color 120ms ease,
+        background-color 120ms ease,
+        color 120ms ease;
+}
+
+.home-widget-add-tile.is-wide {
+    width: 100%;
+    min-height: 4.5rem;
+    flex-direction: row;
+    margin-top: 1rem;
+}
+
+.home-widget-add-tile:hover,
+.home-widget-add-tile:focus-visible {
+    border-color: var(--color-brand);
+    background: color-mix(in srgb, var(--color-brand) 8%, transparent);
+    color: var(--color-text-primary);
+    outline: none;
+}
+
+.home-widget-add-tile:focus-visible {
+    box-shadow: 0 0 0 3px var(--color-brand-shadow);
+}
+
+.home-widget-add-tile-icon {
+    display: flex;
+    width: 2.5rem;
+    height: 2.5rem;
+    align-items: center;
+    justify-content: center;
+    border-radius: var(--radius-max);
+    background: var(--color-brand);
+    color: var(--color-accent-contrast);
+}
+
+.home-widget-add-tile-icon > svg {
+    width: 1.25rem;
+    height: 1.25rem;
+}
+
 .home-dashboard.is-dragging,
 .home-dashboard.is-dragging * {
     user-select: none;
@@ -966,6 +1107,10 @@ defineExpose({ openWidgetPicker, setLayout })
 @media (prefers-reduced-motion: reduce) {
     .home-dashboard-grid {
         scroll-behavior: auto;
+    }
+
+    .home-widget-add-tile {
+        transition: none;
     }
 }
 </style>

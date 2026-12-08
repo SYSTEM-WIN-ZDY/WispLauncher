@@ -1,18 +1,12 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import './meta'
 
 import type { RouteRecordRaw } from 'vue-router'
 
 /** Top-level utility pages that do not belong to a larger content vertical. */
 export const utilityRoutes: RouteRecordRaw[] = [
-    {
-        path: '/ai',
-        name: 'AI',
-        component: () => import('@/pages/AI.vue'),
-        meta: {
-            breadcrumb: [{ name: 'AI' }],
-            discordActivity: 'Using the AI assistant...',
-        },
-    },
     {
         path: '/worlds',
         name: 'Worlds',
@@ -25,19 +19,7 @@ export const utilityRoutes: RouteRecordRaw[] = [
         path: '/create',
         name: 'Create',
         component: () => import('@/pages/Create.vue'),
-        meta: { useRootContext: false },
-    },
-    {
-        path: '/create/version',
-        name: 'CreateVersion',
-        component: () => import('@/pages/CreateVersion.vue'),
-        meta: { useRootContext: false },
-    },
-    {
-        path: '/create/custom',
-        name: 'CreateCustom',
-        component: () => import('@/pages/CreateCustom.vue'),
-        meta: { useRootContext: false },
+        meta: { useRootContext: false, requiresNetwork: true },
     },
     {
         path: '/downloads',

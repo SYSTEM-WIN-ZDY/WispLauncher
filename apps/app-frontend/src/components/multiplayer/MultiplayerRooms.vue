@@ -1,3 +1,6 @@
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup lang="ts">
 import {
     ArrowLeftIcon,
@@ -33,10 +36,7 @@ import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 
 import hongshiIcon from '@/assets/multiplayer/hongshi.png'
-import mctierIcon from '@/assets/multiplayer/mctier.png'
-import terracottaIcon from '@/assets/multiplayer/terracotta.png'
-import Ipv6Rooms from '@/components/multiplayer/Ipv6Rooms.vue'
-import MctierRooms from '@/components/multiplayer/MctierRooms.vue'
+import terracottaIcon from '@/assets/multiplayer/terracotta.webp'
 import { useMultiplayerSession } from '@/composables/useMultiplayerSession'
 import { hongshiErrorMessage } from '@/helpers/hongshi-messages'
 import {
@@ -51,13 +51,6 @@ import {
     type TerracottaPlayer,
     type TerracottaStatus,
 } from '@/helpers/terracotta'
-
-// Inline icon for the IPv6 provider (no bundled asset).
-const ipv6Icon =
-    'data:image/svg+xml,' +
-    encodeURIComponent(
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#4aa3df" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/></svg>',
-    )
 
 const { formatMessage } = useVIntl()
 const messages = defineMessages({
@@ -295,25 +288,12 @@ const messages = defineMessages({
     },
     hongshiProvider: {
         id: 'app.multiplayer.provider.hongshi',
-        defaultMessage: 'RedStone Online 2',
-    },
-    mctierProvider: {
-        id: 'app.multiplayer.provider.mctier',
-        defaultMessage: 'MCTier rooms',
-    },
-    ipv6Provider: {
-        id: 'app.multiplayer.provider.ipv6',
-        defaultMessage: 'IPv6',
+        defaultMessage: 'RedStone Online 2.1',
     },
     hongshiUnsupported: {
         id: 'app.multiplayer.hongshi.unsupported',
         defaultMessage:
-            'RedStone Online 2 is not available for this operating system or architecture.',
-    },
-    hongshiBinaryMissing: {
-        id: 'app.multiplayer.hongshi.binary-missing',
-        defaultMessage:
-            'The RedStone Online 2 kernel will be installed when you create your first room.',
+            'RedStone Online 2.1 is not available for this operating system or architecture.',
     },
     switchWarning: {
         id: 'app.multiplayer.switch-warning',
@@ -332,9 +312,14 @@ const messages = defineMessages({
     portHint: {
         id: 'app.multiplayer.hongshi.port-hint',
         defaultMessage:
-            'Open a world to LAN. Wisp will detect the port automatically; external games can use a manual port.',
+            'Open a world to LAN. Axolotl will detect the port automatically; external games can use a manual port.',
     },
     node: { id: 'app.multiplayer.hongshi.node', defaultMessage: 'Relay node' },
+    customNode: { id: 'app.multiplayer.hongshi.node-custom', defaultMessage: 'Custom relay' },
+    customRelayAddress: {
+        id: 'app.multiplayer.hongshi.relay-address',
+        defaultMessage: 'Relay address',
+    },
     autoNode: { id: 'app.multiplayer.hongshi.node-auto', defaultMessage: 'Auto — lowest latency' },
     nodeLabel: {
         id: 'app.multiplayer.hongshi.node-label',
@@ -355,11 +340,12 @@ const messages = defineMessages({
     publicAddressHint: {
         id: 'app.multiplayer.hongshi.public-address-hint',
         defaultMessage:
-            'Friends can enter this address directly in Minecraft. They do not need RedStone Online 2.',
+            'Friends can enter this address directly in Minecraft. They do not need RedStone Online 2.1.',
     },
     noNodes: {
         id: 'app.multiplayer.hongshi.no-nodes',
-        defaultMessage: 'No relay nodes are listed right now. Refresh the list to try again.',
+        defaultMessage:
+            'No relay nodes are listed. Refresh the list or enter a custom relay address.',
     },
     cancel: {
         id: 'app.multiplayer.hongshi.cancel',
@@ -373,12 +359,12 @@ const messages = defineMessages({
     restartTunnel: { id: 'app.multiplayer.hongshi.restart', defaultMessage: 'Restart tunnel' },
     openLogs: {
         id: 'app.multiplayer.hongshi.open-logs',
-        defaultMessage: 'Open RedStone Online 2 logs',
+        defaultMessage: 'Open RedStone Online 2.1 logs',
     },
     closedTunnel: {
         id: 'app.multiplayer.hongshi.closed',
         defaultMessage:
-            'The RedStone Online 2 room has closed. Create a new room to receive a new address.',
+            'The RedStone Online 2.1 room has closed. Create a new room to receive a new address.',
     },
     selectingNode: {
         id: 'app.multiplayer.hongshi.selecting-node',
@@ -418,8 +404,8 @@ const {
     updateTerracotta,
 } = useMultiplayerSession()
 
-const providerStorageKey = 'wisp-multiplayer-provider'
-const nodeStorageKey = 'wisp-hongshi-node'
+const providerStorageKey = 'axolotl-multiplayer-provider'
+const nodeStorageKey = 'axolotl-hongshi-node'
 const route = useRoute()
 const storedProvider =
     typeof route.query.provider === 'string'
@@ -427,6 +413,7 @@ const storedProvider =
         : localStorage.getItem(providerStorageKey)
 const selectedProvider = ref<MultiplayerProvider>(storedMultiplayerProvider(storedProvider))
 const selectedNodeName = ref(localStorage.getItem(nodeStorageKey) ?? 'auto')
+const customRelay = ref('')
 const selectedInstanceId = ref('manual')
 const initialPort = typeof route.query.port === 'string' ? route.query.port : ''
 const manualPort = ref(validLocalPort(initialPort) ? initialPort : '25565')
@@ -440,7 +427,7 @@ const detectedPortOptions = computed(() => [
     'manual',
     ...detectedPorts.value.map((entry) => entry.instance_id),
 ])
-const nodeOptions = computed(() => ['auto', ...nodes.value.map((node) => node.name)])
+const nodeOptions = computed(() => ['auto', ...nodes.value.map((node) => node.name), 'custom'])
 const selectedDetectedPort = computed(() =>
     detectedPorts.value.find((entry) => entry.instance_id === selectedInstanceId.value),
 )
@@ -449,7 +436,7 @@ const effectiveLocalPort = computed(() => {
     return validLocalPort(manualPort.value)
 })
 const isHongshiBusy = computed(() =>
-    ['downloading', 'selecting_node', 'starting'].includes(hongshiState.value?.status ?? ''),
+    ['selecting_node', 'starting'].includes(hongshiState.value?.status ?? ''),
 )
 const selectedNode = computed(() =>
     selectedNodeName.value === 'auto'
@@ -470,18 +457,6 @@ const providerOptions = computed(() => [
         image: hongshiIcon,
         disabled: !hongshiSupported.value,
     },
-    {
-        id: 'mctier' as const,
-        label: messages.mctierProvider,
-        image: mctierIcon,
-        disabled: false,
-    },
-    {
-        id: 'ipv6' as const,
-        label: messages.ipv6Provider,
-        image: ipv6Icon,
-        disabled: false,
-    },
 ])
 const selectedProviderOption = computed(
     () =>
@@ -499,7 +474,9 @@ watch(
 )
 
 watch(nodes, (value) => {
-    selectedNodeName.value = selectedNodePreference(selectedNodeName.value, value)
+    if (selectedNodeName.value !== 'custom') {
+        selectedNodeName.value = selectedNodePreference(selectedNodeName.value, value)
+    }
     if (value.length > 0) hasLoadedNodes.value = true
 })
 
@@ -526,7 +503,9 @@ watch(
     { immediate: true },
 )
 
-watch(selectedNodeName, (value) => localStorage.setItem(nodeStorageKey, value))
+watch(selectedNodeName, (value) => {
+    if (value !== 'custom') localStorage.setItem(nodeStorageKey, value)
+})
 
 async function selectProvider(provider: MultiplayerProvider) {
     if (provider === selectedProvider.value || (provider === 'hongshi' && !hongshiSupported.value))
@@ -549,6 +528,7 @@ function detectedPortLabel(value: string) {
 
 function nodeOptionLabel(value: string) {
     if (value === 'auto') return formatMessage(messages.autoNode)
+    if (value === 'custom') return formatMessage(messages.customNode)
     const node = nodes.value.find((entry) => entry.name === value)
     if (!node) return value
     if (!node.reachable) {
@@ -565,9 +545,16 @@ function nodeOptionLabel(value: string) {
 
 async function startHongshiTunnel() {
     if (!effectiveLocalPort.value) return
+    const custom = selectedNodeName.value === 'custom'
+    const address = customRelay.value.trim()
+    if (custom && !address) return
     await hostHongshi(
         effectiveLocalPort.value,
-        selectedNodeName.value === 'auto' ? null : selectedNodeName.value,
+        custom
+            ? `custom:${address}`
+            : selectedNodeName.value === 'auto'
+              ? null
+              : selectedNodeName.value,
         selectedInstanceId.value === 'manual' ? null : selectedInstanceId.value,
     )
 }
@@ -1151,7 +1138,7 @@ function submitJoin() {
             </div>
         </template>
 
-        <template v-else-if="selectedProvider === 'hongshi'">
+        <template v-else>
             <Card v-if="!hongshiState" class="!m-0">
                 <div class="flex items-center gap-3">
                     <SpinnerIcon class="size-8 animate-spin text-brand" />
@@ -1243,22 +1230,11 @@ function submitJoin() {
                                 formatMessage(
                                     hongshiState.status === 'selecting_node'
                                         ? messages.selectingNode
-                                        : hongshiState.status === 'downloading'
-                                          ? messages.statusDownloading
-                                          : messages.creatingTunnel,
+                                        : messages.creatingTunnel,
                                 )
                             }}
                         </h2>
                     </div>
-                    <ProgressBar
-                        v-if="hongshiState.status === 'downloading'"
-                        full-width
-                        :progress="hongshiState.download_progress ?? 0"
-                        :max="100"
-                        :waiting="!hongshiState.download_progress"
-                        :label="formatMessage(messages.statusDownloading)"
-                        show-progress
-                    />
                     <div class="flex flex-wrap gap-2">
                         <Button
                             type="outlined"
@@ -1340,6 +1316,21 @@ function submitJoin() {
                         </div>
 
                         <label
+                            v-if="selectedNodeName === 'custom'"
+                            class="flex min-w-0 flex-col gap-2"
+                            for="hongshi-relay-address"
+                        >
+                            <span class="font-semibold text-[var(--color-text-primary)]">{{
+                                formatMessage(messages.customRelayAddress)
+                            }}</span>
+                            <StyledInput
+                                id="hongshi-relay-address"
+                                v-model="customRelay"
+                                placeholder="relay.example.com:9768"
+                            />
+                        </label>
+
+                        <label
                             v-if="selectedInstanceId === 'manual'"
                             class="flex min-w-0 flex-col gap-2"
                             for="hongshi-local-port"
@@ -1358,14 +1349,10 @@ function submitJoin() {
                     </div>
 
                     <Admonition
-                        v-if="!hongshiState.binary_installed"
-                        type="info"
-                        :header="formatMessage(messages.hongshiProvider)"
-                    >
-                        {{ formatMessage(messages.hongshiBinaryMissing) }}
-                    </Admonition>
-                    <Admonition
-                        v-if="nodesError || (nodesLoaded && nodes.length === 0)"
+                        v-if="
+                            selectedNodeName !== 'custom' &&
+                            (nodesError || (nodesLoaded && nodes.length === 0))
+                        "
                         type="warning"
                         :header="formatMessage(messages.node)"
                     >
@@ -1384,7 +1371,9 @@ function submitJoin() {
                                 !effectiveLocalPort ||
                                 isActionPending ||
                                 isStopping ||
-                                isNodesLoading ||
+                                (selectedNodeName === 'custom'
+                                    ? !customRelay.trim()
+                                    : isNodesLoading) ||
                                 !!(selectedNode && !selectedNode.reachable)
                             "
                             @click="startHongshiTunnel"
@@ -1405,14 +1394,6 @@ function submitJoin() {
             <div class="mt-auto pt-6 text-center text-xs text-[var(--color-text-tertiary)]">
                 {{ formatMessage(messages.hongshiProvider) }}
             </div>
-        </template>
-
-        <template v-else-if="selectedProvider === 'mctier'">
-            <MctierRooms />
-        </template>
-
-        <template v-else-if="selectedProvider === 'ipv6'">
-            <Ipv6Rooms />
         </template>
     </div>
 </template>

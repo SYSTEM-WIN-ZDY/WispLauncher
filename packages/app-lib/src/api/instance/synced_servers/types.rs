@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-License-Identifier: GPL-3.0-only
+
 use quartz_nbt::NbtCompound;
 use serde::{Deserialize, Serialize};
 
@@ -54,7 +57,6 @@ pub(crate) struct ServerRecord {
 }
 
 impl ServerRecord {
-    #[allow(dead_code)]
     pub fn name(&self) -> String {
         self.data
             .get::<_, &str>("name")
@@ -62,7 +64,6 @@ impl ServerRecord {
             .to_string()
     }
 
-    #[allow(dead_code)]
     pub fn address(&self) -> String {
         self.data
             .get::<_, &str>("ip")
@@ -70,7 +71,6 @@ impl ServerRecord {
             .to_string()
     }
 
-    #[allow(dead_code)]
     pub fn icon(&self) -> Option<String> {
         self.data.get::<_, &str>("icon").ok().map(ToOwned::to_owned)
     }
@@ -79,7 +79,6 @@ impl ServerRecord {
         self.data.get::<_, i8>("hidden").unwrap_or(0) != 0
     }
 
-    #[allow(dead_code)]
     pub fn accept_textures(&self) -> Option<bool> {
         self.data
             .get::<_, i8>("acceptTextures")

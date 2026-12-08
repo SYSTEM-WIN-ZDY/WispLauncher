@@ -372,9 +372,9 @@ struct LegacyInstallerArtifact {
     file_path: String,
 }
 
-struct InstallerArtifact {
-    coordinate: String,
-    data: Vec<u8>,
+pub(crate) struct InstallerArtifact {
+    pub(crate) coordinate: String,
+    pub(crate) data: Vec<u8>,
 }
 
 struct ParsedInstaller {
@@ -474,6 +474,13 @@ async fn fetch_loader_manifest_uncached(
                 )
                 .await
             }
+            ("neobric", Some(game_version)) => {
+                crate::api::neobric::fetch_manifest(
+                    Some(game_version),
+                    fetch_semaphore,
+                )
+                .await
+            }
             ("fabric", None) => fetch_fabric_manifest(fetch_semaphore).await,
             ("forge", None) => {
                 fetch_forge_manifest(fetch_semaphore, force_refresh).await
@@ -481,6 +488,9 @@ async fn fetch_loader_manifest_uncached(
             ("neo", None) => {
                 fetch_neoforge_manifest(None, fetch_semaphore, force_refresh)
                     .await
+            }
+            ("neobric", None) => {
+                crate::api::neobric::fetch_manifest(None, fetch_semaphore).await
             }
             ("quilt", None) => fetch_quilt_manifest(fetch_semaphore).await,
             ("legacy_fabric", None) => {
@@ -2329,7 +2339,7 @@ fn read_zip_entry<R: Read + std::io::Seek>(
     Ok(data)
 }
 
-async fn persist_installer_artifacts(
+pub(crate) async fn persist_installer_artifacts(
     state: &State,
     artifacts: &[InstallerArtifact],
 ) -> crate::Result<()> {

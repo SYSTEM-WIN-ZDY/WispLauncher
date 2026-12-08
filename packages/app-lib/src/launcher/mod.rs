@@ -1,11 +1,14 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 //! Logic for launching Minecraft
-use crate::api::pack::import::direct_link::direct_link_group;
 use crate::data::ModLoader;
 use crate::event::emit::{emit_instance, emit_loading, init_loading};
 use crate::event::{InstancePayloadType, LoadingBarType};
 use crate::install::{
-    InstallJavaStep, InstallPhaseDetails, InstallPhaseId, InstallProgress,
-    InstallProgressReporter,
+    InstallErrorContext, InstallJavaStep, InstallPhaseDetails, InstallPhaseId,
+    InstallProgress, InstallProgressReporter,
 };
 use crate::instance::QuickPlayType;
 pub use crate::launcher::direct_link::ExternalGameDirMode;
@@ -22,7 +25,8 @@ use crate::launcher::quick_play_version::{
     QuickPlayServerVersion, QuickPlayVersion,
 };
 use crate::server_address::{ServerAddress, parse_server_address};
-use crate::state::server_join_log::JoinLogEntry;
+use crate::state::store::Collection as _;
+use crate::state::user_state::joins::{JoinLog, JoinLogEntry, JoinLogKey};
 use crate::state::{
     CacheBehaviour, Credentials, Instance, InstanceInstallStage,
     InstanceLaunchContext, InstanceLink, JavaVersion, MemorySettings,
@@ -42,7 +46,7 @@ use serde::Deserialize;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
@@ -65,9 +69,12 @@ pub(crate) use args::get_processor_arguments;
 mod direct_ensure;
 mod direct_link;
 pub(crate) mod external_version;
+mod freetype;
+mod freetype_manifest;
 pub(crate) mod instance_runtime;
 mod local_artifact;
 mod natives;
+mod version_json;
 
 pub mod download;
 pub mod jvm_args;
@@ -75,6 +82,10 @@ pub mod language;
 pub mod local_version;
 pub(crate) mod multimc;
 pub mod optifine;
+mod pcl_ce_arguments;
+mod pcl_ce_command;
+pub(crate) mod pcl_ce_json;
+mod pcl_ce_libraries;
 pub mod quick_play_version;
 
 const UTF8_GAME_ARGUMENT_PREFIX: &str = "__THESEUS_UTF8__:";
@@ -200,7 +211,7 @@ async fn switcheroo_gpu_environment() -> crate::Result<Vec<(String, String)>> {
 
 /// Mojang/HMCL ordered rule semantics: an empty list allows, a non-empty list
 /// starts disallowed, and each matching rule replaces the previous decision.
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub fn parse_rules(
     rules: &[d::minecraft::Rule],
     java_version: &str,
@@ -219,7 +230,7 @@ pub fn parse_rules(
 
 /// Returns this rule's action only when every declared OS and feature
 /// restriction matches. OS and features on the same rule are conjunctive.
-#[tracing::instrument]
+#[tracing::instrument(skip_all, level = "info")]
 pub fn parse_rule(
     rule: &d::minecraft::Rule,
     java_version: &str,
@@ -435,7 +446,6 @@ async fn download_mojmaps_for_processor(
         None,
         None,
         &state.download_semaphore,
-        &state.pool,
     )
     .await?;
     if bytes.len() as u64 != u64::from(*download_size) {
@@ -464,12 +474,10 @@ pub async fn get_java_version_from_launch_context(
 ) -> crate::Result<Option<JavaVersion>> {
     if let Some(java) = context.launch_overrides.java_path.as_ref() {
         let java =
-            crate::api::jre::check_jre(std::path::PathBuf::from(java)).await;
-
-        if let Ok(java) = java {
-            validate_loader_java_version(version_info, &java)?;
-            return Ok(Some(java));
-        }
+            crate::api::jre::check_jre(std::path::PathBuf::from(java)).await?;
+        crate::api::jre::ensure_java_storage_approved(&java).await?;
+        validate_loader_java_version(version_info, &java)?;
+        return Ok(Some(java));
     }
 
     let key = required_java_major(version_info);
@@ -510,6 +518,110 @@ fn has_client_processors(processors: Option<&[d::modded::Processor]>) -> bool {
                 .is_none_or(|sides| sides.iter().any(|side| side == "client"))
         })
     })
+}
+
+/// Processor output is decoded as UTF-8. Java otherwise writes piped output
+/// in the system code page (GBK on Chinese Windows). Java 18+ reads the
+/// first pair of properties, older runtimes the `sun.` pair.
+const PROCESSOR_OUTPUT_ENCODING_ARGS: [&str; 4] = [
+    "-Dstdout.encoding=UTF-8",
+    "-Dstderr.encoding=UTF-8",
+    "-Dsun.stdout.encoding=UTF-8",
+    "-Dsun.stderr.encoding=UTF-8",
+];
+
+/// Lines kept from each end of a failed processor's output stream.
+const PROCESSOR_OUTPUT_EDGE_LINES: usize = 20;
+
+/// Characters kept from each line of a failed processor's output.
+const PROCESSOR_OUTPUT_LINE_CHARS: usize = 500;
+
+/// Bytes kept from each end of a failed processor's stream in the log.
+const PROCESSOR_OUTPUT_LOG_EDGE_BYTES: usize = 32 * 1024;
+
+/// javaw.exe shows JVM startup errors in a modal dialog instead of writing
+/// them to stderr, so processors run on the runtime's console executable.
+/// A runtime without one, or a bare command that may not have a console
+/// sibling on `PATH`, keeps the selected executable.
+fn processor_java_executable(java: &str) -> PathBuf {
+    match java_environment::console_java_executable(java) {
+        Ok(console) if console.is_file() => console,
+        _ => PathBuf::from(java),
+    }
+}
+
+/// One failed processor stream for the launcher log, without its middle
+/// when it is too large to keep whole.
+fn processor_output_for_log(bytes: &[u8]) -> String {
+    if bytes.len() <= PROCESSOR_OUTPUT_LOG_EDGE_BYTES * 2 {
+        return String::from_utf8_lossy(bytes).into_owned();
+    }
+    let omitted = bytes.len() - PROCESSOR_OUTPUT_LOG_EDGE_BYTES * 2;
+    format!(
+        "{}\n... {omitted} bytes omitted\n{}",
+        String::from_utf8_lossy(&bytes[..PROCESSOR_OUTPUT_LOG_EDGE_BYTES]),
+        String::from_utf8_lossy(
+            &bytes[bytes.len() - PROCESSOR_OUTPUT_LOG_EDGE_BYTES..]
+        ),
+    )
+}
+
+/// Processors print their own errors to stderr, but a JVM that dies while
+/// starting (a fatal error report, or no memory for the heap) prints to
+/// stdout. The message keeps the exit status and both streams.
+fn processor_failure_message(
+    processor: &d::modded::Processor,
+    status: impl std::fmt::Display,
+    stdout: &[u8],
+    stderr: &[u8],
+) -> String {
+    let task = processor
+        .args
+        .windows(2)
+        .find(|args| args[0] == "--task")
+        .map(|args| format!(" {}", args[1]))
+        .unwrap_or_default();
+    let mut message = format!(
+        "Processor error: {}{task} exited with {status}",
+        processor.jar
+    );
+    let mut printed = false;
+    for (stream, bytes) in [("stderr", stderr), ("stdout", stdout)] {
+        let text = String::from_utf8_lossy(bytes);
+        let lines = text.trim().lines().collect::<Vec<_>>();
+        if lines.is_empty() {
+            continue;
+        }
+        printed = true;
+        let _ = write!(message, "\n{stream}:");
+        let omitted =
+            lines.len().saturating_sub(PROCESSOR_OUTPUT_EDGE_LINES * 2);
+        for (index, line) in lines.iter().enumerate() {
+            if omitted > 0
+                && (PROCESSOR_OUTPUT_EDGE_LINES
+                    ..PROCESSOR_OUTPUT_EDGE_LINES + omitted)
+                    .contains(&index)
+            {
+                if index == PROCESSOR_OUTPUT_EDGE_LINES {
+                    let _ = write!(message, "\n... {omitted} lines omitted");
+                }
+                continue;
+            }
+            let line = line.trim_end();
+            match line.char_indices().nth(PROCESSOR_OUTPUT_LINE_CHARS) {
+                Some((end, _)) => {
+                    let _ = write!(message, "\n{}...", &line[..end]);
+                }
+                None => {
+                    let _ = write!(message, "\n{line}");
+                }
+            }
+        }
+    }
+    if !printed {
+        message.push_str(" without printing any output");
+    }
+    message
 }
 
 fn is_liteloader_library(name: &str) -> bool {
@@ -564,21 +676,92 @@ pub async fn get_loader_version_from_profile_with_cache(
             .await;
     }
 
-    let versions =
-        crate::api::metadata::get_loader_versions_for_game_with_cache(
-            loader.as_meta_str(),
-            game_version,
-            cache_behaviour,
-        )
-        .await?;
-
-    if let Some(loaders) =
-        loader_versions_for_game_version(&versions, game_version)
+    let result = resolve_loader_version_with_refresh(
+        game_version,
+        loader_version,
+        cache_behaviour,
+        |behaviour| {
+            crate::api::metadata::get_loader_versions_for_game_with_cache(
+                loader.as_meta_str(),
+                game_version,
+                behaviour,
+            )
+        },
+    )
+    .await;
+    if loader == ModLoader::Forge
+        && cache_behaviour != Some(CacheBehaviour::CacheOnly)
+        && let Some(requested) = explicit_loader_version(loader_version)
+        && !matches!(&result, Ok(Some(_)))
     {
-        Ok(select_loader_version(loaders, loader_version).cloned())
-    } else {
-        Ok(None)
+        return resolve_exact_loader_fallback(result, || {
+            crate::api::loader_metadata::find_forge_version_in_fallback(
+                game_version,
+                requested,
+            )
+        })
+        .await;
     }
+    result
+}
+
+async fn resolve_exact_loader_fallback<F, Fut>(
+    primary: crate::Result<Option<LoaderVersion>>,
+    fallback: F,
+) -> crate::Result<Option<LoaderVersion>>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = crate::Result<Option<LoaderVersion>>>,
+{
+    if matches!(&primary, Ok(Some(_))) {
+        return primary;
+    }
+    match fallback().await {
+        Ok(Some(version)) => Ok(Some(version)),
+        Ok(None) => primary,
+        Err(error) => {
+            tracing::warn!(%error, "Independent loader catalog lookup failed");
+            match primary {
+                Err(primary_error) => Err(primary_error),
+                Ok(_) => Err(error),
+            }
+        }
+    }
+}
+
+async fn resolve_loader_version_with_refresh<F, Fut>(
+    game_version: &str,
+    requested: Option<&str>,
+    cache_behaviour: Option<CacheBehaviour>,
+    mut fetch: F,
+) -> crate::Result<Option<LoaderVersion>>
+where
+    F: FnMut(Option<CacheBehaviour>) -> Fut,
+    Fut: std::future::Future<Output = crate::Result<Manifest>>,
+{
+    let select = |manifest: &Manifest| {
+        loader_versions_for_game_version(manifest, game_version)
+            .and_then(|loaders| select_loader_version(loaders, requested))
+            .cloned()
+    };
+    let manifest = fetch(cache_behaviour).await?;
+    if let Some(version) = select(&manifest) {
+        return Ok(Some(version));
+    }
+    if matches!(
+        cache_behaviour,
+        Some(CacheBehaviour::CacheOnly | CacheBehaviour::Bypass)
+    ) {
+        return Ok(None);
+    }
+
+    tracing::info!(
+        game_version,
+        requested,
+        "Loader version missing from catalog; forcing metadata refresh"
+    );
+    let refreshed = fetch(Some(CacheBehaviour::Bypass)).await?;
+    Ok(select(&refreshed))
 }
 
 fn select_loader_version<'a>(
@@ -644,14 +827,138 @@ fn installed_offline_loader_version(
     })
 }
 
+async fn load_managed_launch_profile(
+    state: &State,
+    version: &d::minecraft::Version,
+    loader: ModLoader,
+    requested: Option<&str>,
+    offline: bool,
+) -> crate::Result<(Option<LoaderVersion>, d::minecraft::VersionInfo)> {
+    let local_loader = if loader == ModLoader::OptiFine
+        && explicit_loader_version(requested).is_some()
+    {
+        optifine::resolve_loader_version(&version.id, requested).await?
+    } else {
+        installed_offline_loader_version(loader, requested)
+    };
+    if offline {
+        let loader_version =
+            if loader == ModLoader::Vanilla || local_loader.is_some() {
+                local_loader
+            } else {
+                get_loader_version_from_profile_with_cache(
+                    &version.id,
+                    loader,
+                    requested,
+                    Some(CacheBehaviour::CacheOnly),
+                )
+                .await?
+            };
+        ensure_launch_loader_selected(
+            loader,
+            &version.id,
+            requested,
+            loader_version.as_ref(),
+        )?;
+        let info = download::load_local_version_info(
+            state,
+            version,
+            loader,
+            loader_version.as_ref(),
+        )
+        .await?;
+        return Ok((loader_version, info));
+    }
+
+    let local = if loader == ModLoader::Vanilla || local_loader.is_some() {
+        download::try_load_launch_version_info(
+            state,
+            version,
+            loader,
+            local_loader.as_ref(),
+        )
+        .await
+    } else {
+        None
+    };
+    prefer_local_launch_profile(
+        local.map(|info| (local_loader, info)),
+        || async {
+            let loader_version =
+                get_loader_version_from_profile(&version.id, loader, requested)
+                    .await?;
+            ensure_launch_loader_selected(
+                loader,
+                &version.id,
+                requested,
+                loader_version.as_ref(),
+            )?;
+            // The local profile was absent, invalid or obsolete; do not read it again
+            // through the download cache when recovering it.
+            let info = download::download_version_info(
+                state,
+                version,
+                loader,
+                loader_version.as_ref(),
+                Some(true),
+                None,
+                None,
+            )
+            .await?;
+            Ok((loader_version, info))
+        },
+    )
+    .await
+}
+
+async fn prefer_local_launch_profile<T, F, Fut>(
+    local: Option<T>,
+    fetch: F,
+) -> crate::Result<T>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = crate::Result<T>>,
+{
+    match local {
+        Some(profile) => Ok(profile),
+        None => fetch().await,
+    }
+}
+
+fn ensure_launch_loader_selected(
+    loader: ModLoader,
+    game_version: &str,
+    requested: Option<&str>,
+    selected: Option<&LoaderVersion>,
+) -> crate::Result<()> {
+    if loader != ModLoader::Vanilla && selected.is_none() {
+        missing_loader_version_fallback(loader, game_version, requested)
+            .map_err(crate::ErrorKind::LauncherError)?;
+        return Err(crate::ErrorKind::LauncherError(format!(
+            "No loader version selected for {}",
+            loader.as_str()
+        ))
+        .into());
+    }
+    Ok(())
+}
+
 fn loader_versions_for_game_version<'a>(
     manifest: &'a Manifest,
     game_version: &str,
 ) -> Option<&'a [LoaderVersion]> {
-    let version = manifest.game_versions.iter().find(|x| {
-        x.id.replace(daedalus::modded::DUMMY_REPLACE_STRING, game_version)
-            == game_version
-    })?;
+    let version = manifest
+        .game_versions
+        .iter()
+        .find(|version| version.id == game_version)
+        .or_else(|| {
+            manifest.game_versions.iter().find(|version| {
+                version.id.replace(
+                    daedalus::modded::DUMMY_REPLACE_STRING,
+                    game_version,
+                ) == game_version
+            })
+        })?;
 
     if let Some(version_group) = &version.version_group {
         manifest
@@ -674,19 +981,6 @@ pub async fn resolve_minecraft_manifest(
     resolve_minecraft_manifest_with_cache(game_version, state, None).await
 }
 
-/// Resolves the `latest` alias to the newest release version id; any other
-/// version string passes through unchanged.
-pub async fn resolve_game_version_alias(
-    game_version: &str,
-) -> crate::Result<String> {
-    if !game_version.eq_ignore_ascii_case("latest") {
-        return Ok(game_version.to_string());
-    }
-    let manifest =
-        crate::api::metadata::get_minecraft_versions_with_cache(None).await?;
-    Ok(manifest.latest.release)
-}
-
 pub async fn resolve_minecraft_manifest_with_cache(
     game_version: &str,
     state: &State,
@@ -697,16 +991,10 @@ pub async fn resolve_minecraft_manifest_with_cache(
     )
     .await?;
 
-    // The `latest` alias resolves to the manifest's newest release so
-    // callers can request the newest game without a concrete version id.
-    let requested = if game_version.eq_ignore_ascii_case("latest") {
-        minecraft.latest.release.clone()
-    } else {
-        game_version.to_string()
-    };
-
-    if let Some(idx) =
-        minecraft.versions.iter().position(|it| it.id == requested)
+    if let Some(idx) = minecraft
+        .versions
+        .iter()
+        .position(|it| it.id == game_version)
     {
         return Ok((minecraft, idx));
     }
@@ -720,7 +1008,7 @@ pub async fn resolve_minecraft_manifest_with_cache(
         } else {
             Some(CacheBehaviour::MustRevalidate)
         },
-        &state.pool,
+        state.cache_pool(),
         &state.api_semaphore,
     )
     .await?
@@ -731,7 +1019,7 @@ pub async fn resolve_minecraft_manifest_with_cache(
     let idx = refreshed
         .versions
         .iter()
-        .position(|it| it.id == requested)
+        .position(|it| it.id == game_version)
         .ok_or(crate::ErrorKind::LauncherError(format!(
             "Invalid game version: {game_version}"
         )))?;
@@ -777,18 +1065,32 @@ async fn promote_external_instance_link(
         )
     })?;
     let root = direct.dot_minecraft.to_string_lossy().to_string();
+    let launcher = if direct.dialect == LinkedLauncherDialect::PclCe {
+        "pcl2_ce"
+    } else {
+        "generic"
+    };
+    let launcher_root = direct.launcher_root.as_deref().map_or_else(
+        || root.clone(),
+        |path| path.to_string_lossy().into_owned(),
+    );
     let version_json = direct
         .version_json
         .as_deref()
         .map(io::canonicalize)
         .transpose()?
         .map(|path| path.to_string_lossy().to_string());
-    let mut tx = state.pool.begin().await?;
+    let (mut tx, tx_diagnostics) =
+        crate::state::store::lock_diagnostics::begin(
+            &state.pool,
+            "BEGIN IMMEDIATE",
+        )
+        .await?;
     crate::state::instances::adapters::sqlite::instance_rows::set_direct_link_fields(
         &instance.id,
         &crate::state::instances::adapters::sqlite::instance_rows::DirectLinkFields {
-            launcher: Some("generic".to_string()),
-            launcher_root: Some(root.clone()),
+            launcher: Some(launcher.into()),
+            launcher_root: Some(launcher_root),
             dot_minecraft: Some(root.clone()),
             version_id: Some(direct.version_id.clone()),
             version_json_path: version_json,
@@ -797,15 +1099,8 @@ async fn promote_external_instance_link(
         &mut tx,
     )
     .await?;
-    if let Some(group) = direct_link_group(&direct.dot_minecraft) {
-        crate::state::instances::adapters::sqlite::instance_rows::replace_instance_groups(
-            &instance.id,
-            &[group],
-            &mut tx,
-        )
-        .await?;
-    }
-    tx.commit().await?;
+    tx_diagnostics.observe("commit_wait", tx.commit()).await?;
+    tx_diagnostics.complete("committed");
     emit_instance(&instance.id, InstancePayloadType::Edited).await?;
     Ok(())
 }
@@ -857,107 +1152,8 @@ async fn run_install_database_write<T>(
 }
 
 #[cfg(test)]
-mod install_database_write_tests {
-    use super::*;
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::time::Duration;
-    use tokio::sync::Semaphore;
-
-    #[tokio::test]
-    async fn minecraft_database_operation_starts_only_after_permit() {
-        let semaphore = Semaphore::new(0);
-        let cancellation = CancellationToken::new();
-        let operation_polled = Arc::new(AtomicBool::new(false));
-        let operation_flag = Arc::clone(&operation_polled);
-
-        let result = tokio::time::timeout(
-            Duration::from_millis(50),
-            run_install_database_write(&semaphore, &cancellation, async move {
-                operation_flag.store(true, Ordering::SeqCst);
-                Ok::<(), crate::Error>(())
-            }),
-        )
-        .await;
-
-        assert!(result.is_err());
-        assert!(!operation_polled.load(Ordering::SeqCst));
-    }
-
-    #[tokio::test]
-    async fn minecraft_database_wait_is_cancelable() {
-        let semaphore = Semaphore::new(0);
-        let cancellation = CancellationToken::new();
-        let trigger = cancellation.clone();
-        let cancel_task = tokio::spawn(async move {
-            tokio::task::yield_now().await;
-            trigger.cancel();
-        });
-
-        let error = tokio::time::timeout(
-            Duration::from_millis(100),
-            run_install_database_write(&semaphore, &cancellation, async {
-                Ok::<(), crate::Error>(())
-            }),
-        )
-        .await
-        .expect("database semaphore wait should stop on cancellation")
-        .unwrap_err();
-        cancel_task.await.unwrap();
-
-        assert!(error.to_string().contains("canceled"));
-    }
-
-    #[tokio::test]
-    async fn minecraft_database_operation_runs_with_permit() {
-        let semaphore = Semaphore::new(1);
-        let cancellation = CancellationToken::new();
-        let operation_polled = Arc::new(AtomicBool::new(false));
-        let operation_flag = Arc::clone(&operation_polled);
-
-        run_install_database_write(&semaphore, &cancellation, async move {
-            operation_flag.store(true, Ordering::SeqCst);
-            Ok::<(), crate::Error>(())
-        })
-        .await
-        .unwrap();
-
-        assert!(operation_polled.load(Ordering::SeqCst));
-        assert_eq!(semaphore.available_permits(), 1);
-    }
-
-    #[tokio::test]
-    async fn minecraft_database_cancellation_waits_for_started_operation() {
-        let semaphore = Arc::new(Semaphore::new(1));
-        let cancellation = CancellationToken::new();
-        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
-        let (finish_tx, finish_rx) = tokio::sync::oneshot::channel();
-        let task_semaphore = Arc::clone(&semaphore);
-        let task_cancellation = cancellation.clone();
-        let task = tokio::spawn(async move {
-            run_install_database_write(
-                &task_semaphore,
-                &task_cancellation,
-                async move {
-                    let _ = started_tx.send(());
-                    let _ = finish_rx.await;
-                    Ok::<(), crate::Error>(())
-                },
-            )
-            .await
-        });
-
-        started_rx.await.unwrap();
-        cancellation.cancel();
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        assert!(!task.is_finished());
-
-        finish_tx.send(()).unwrap();
-        let error = task.await.unwrap().unwrap_err();
-        assert!(error.to_string().contains("canceled"));
-        assert_eq!(semaphore.available_permits(), 1);
-    }
-}
+#[path = "install_database_write_tests.rs"]
+mod install_database_write_tests;
 
 pub(crate) async fn run_instance_install_command(
     instance_id: String,
@@ -1034,9 +1230,25 @@ pub async fn install_minecraft_with_reporter(
         repairing,
         reporter,
         None,
-        completion_policy,
+        Some(completion_policy),
     )
     .await
+    .map(|_| ())
+}
+
+pub(crate) struct PreparedMinecraftRuntime {
+    pub(crate) fallback_loader_version: Option<String>,
+    pub(crate) protocol_version: Option<u32>,
+}
+
+/// Installs the shared runtime before an existing managed instance publishes
+/// its new game and loader target.
+pub(crate) async fn prepare_minecraft_runtime(
+    context: &InstanceLaunchContext,
+    reporter: Option<InstallProgressReporter>,
+) -> crate::Result<PreparedMinecraftRuntime> {
+    install_minecraft_with_local_source(context, false, reporter, None, None)
+        .await
 }
 
 async fn install_minecraft_with_local_source(
@@ -1044,8 +1256,8 @@ async fn install_minecraft_with_local_source(
     repairing: bool,
     reporter: Option<InstallProgressReporter>,
     local_source: Option<&LocalRuntimeSource>,
-    completion_policy: InstanceCompletionPolicy,
-) -> crate::Result<()> {
+    completion_policy: Option<InstanceCompletionPolicy>,
+) -> crate::Result<PreparedMinecraftRuntime> {
     let _metadata_usage = crate::storage::usage::lease().await?;
     let instance = &context.instance;
     let content_set = &context.applied_content_set;
@@ -1076,22 +1288,30 @@ async fn install_minecraft_with_local_source(
         .map(InstallProgressReporter::cancellation_token)
         .unwrap_or_default();
 
-    run_install_database_write(
-        &state.install_db_semaphore,
-        &database_cancellation,
-        crate::state::instances::commands::set_instance_install_stage(
-            &instance.id,
-            InstanceInstallStage::MinecraftInstalling,
-            &state.pool,
-        ),
-    )
-    .await?;
-    emit_instance(&instance.id, InstancePayloadType::Edited).await?;
+    if completion_policy.is_some() {
+        run_install_database_write(
+            &state.install_db_semaphore,
+            &database_cancellation,
+            crate::state::instances::commands::set_instance_install_stage(
+                &instance.id,
+                InstanceInstallStage::MinecraftInstalling,
+                &state.pool,
+            ),
+        )
+        .await?;
+        emit_instance(&instance.id, InstancePayloadType::Edited).await?;
+    }
 
-    let instance_path = io::canonicalize(
-        InstanceRuntimeAdapter::for_instance(instance, &state.directories)?
-            .game_dir(),
-    )?;
+    let instance_runtime =
+        InstanceRuntimeAdapter::for_instance(instance, &state.directories)?;
+    if completion_policy.is_none() && instance_runtime.direct_link().is_some() {
+        return Err(crate::ErrorKind::InputError(
+            "Cannot replace the runtime target of a directly linked instance"
+                .to_string(),
+        )
+        .into());
+    }
+    let instance_path = io::canonicalize(instance_runtime.game_dir())?;
     if let Some(reporter) = &reporter {
         reporter
             .update(
@@ -1140,6 +1360,7 @@ async fn install_minecraft_with_local_source(
         content_set.loader_version.as_deref(),
     )
     .await?;
+    let mut fallback_loader_version = None;
 
     // If no loader version is selected, try to select the stable version!
     if metadata_loader != ModLoader::Vanilla && loader_version.is_none() {
@@ -1156,16 +1377,20 @@ async fn install_minecraft_with_local_source(
         )
         .await?;
 
-        run_install_database_write(
-            &state.install_db_semaphore,
-            &database_cancellation,
-            crate::state::instances::commands::set_applied_content_set_loader_version(
-                &instance.id,
-                loader_version.as_ref().map(|x| x.id.as_str()),
-                &state.pool,
-            ),
-        )
-        .await?;
+        fallback_loader_version =
+            loader_version.as_ref().map(|version| version.id.clone());
+        if completion_policy.is_some() {
+            run_install_database_write(
+                &state.install_db_semaphore,
+                &database_cancellation,
+                crate::state::instances::commands::set_applied_content_set_loader_version(
+                    &instance.id,
+                    fallback_loader_version.as_deref(),
+                    &state.pool,
+                ),
+            )
+            .await?;
+        }
     }
 
     let version_jar =
@@ -1237,31 +1462,37 @@ async fn install_minecraft_with_local_source(
     let java_installation = if let Some(java_version) =
         get_java_version_from_launch_context(context, &version_info).await?
     {
-        Some((std::path::PathBuf::from(java_version.path), false))
-    } else if let Some(discovered) = crate::api::jre::find_java_for_version(key)
-        .await
-        .unwrap_or_default()
+        (std::path::PathBuf::from(java_version.path), false)
+    } else if let Some(discovered) =
+        crate::api::jre::find_java_for_install(key, &database_cancellation)
+            .await?
     {
         tracing::info!(
             "Reusing discovered Java {} at {}",
             discovered.version,
             discovered.path
         );
-        Some((std::path::PathBuf::from(discovered.path), true))
+        (std::path::PathBuf::from(discovered.path), true)
     } else {
+        // Cancel the job itself so parallel modpack downloads stop as well.
+        let warning = crate::event::emit::emit_missing_java_warning(
+            &instance.id,
+            &instance.name,
+            key,
+        )
+        .await;
         if let Some(reporter) = &reporter {
-            crate::api::jre::auto_install_java_with_reporter(
-                key,
-                reporter.clone(),
-            )
-            .await?
-        } else {
-            crate::api::jre::auto_install_java_with_loading(key, true).await?
+            reporter.cancel_job();
         }
-        .map(|path| (path, true))
+        warning?;
+        return Err(crate::ErrorKind::LauncherError(format!(
+            "Installation canceled: Java {key} is required. Install or configure Java {key} and try again."
+        ))
+        .into());
     };
 
-    let java_version = if let Some((java_path, set_java)) = java_installation {
+    let (java_path, set_java) = java_installation;
+    let java_version = {
         if let Some(reporter) = &reporter {
             reporter
                 .update(
@@ -1282,17 +1513,16 @@ async fn install_minecraft_with_local_source(
         validate_loader_java_version(&version_info, &java_version)?;
 
         if set_java {
+            let documents = crate::state::documents::Documents::new(&state);
             run_install_database_write(
                 &state.install_db_semaphore,
                 &database_cancellation,
-                java_version.upsert(&state.pool),
+                java_version.upsert(&documents),
             )
             .await?;
         }
 
-        Some(java_version)
-    } else {
-        None
+        java_version
     };
 
     // Download minecraft (5-90)
@@ -1311,10 +1541,7 @@ async fn install_minecraft_with_local_source(
         &content_set.game_version,
         &version_info,
         loading_bar.as_ref(),
-        java_version
-            .as_ref()
-            .map(|java| java.architecture.as_str())
-            .unwrap_or(std::env::consts::ARCH),
+        &java_version.architecture,
         repairing,
         minecraft_updated,
         reporter.clone(),
@@ -1322,81 +1549,24 @@ async fn install_minecraft_with_local_source(
     )
     .await?;
 
-    let client_path = state
+    let mut client_path = state
         .directories
         .version_dir(&version_jar)
         .join(format!("{version_jar}.jar"));
 
-    let Some(java_version) = java_version else {
-        if content_set.loader == ModLoader::OptiFine
-            || has_client_processors(version_info.processors.as_deref())
-        {
-            return Err(crate::ErrorKind::LauncherError(format!(
-                "Java {key} is required to finish installing {}",
-                content_set.loader.as_str()
-            ))
-            .into());
-        }
-        external_version::finalize_external_version(
-            instance,
-            &version_jar,
-            &content_set.game_version,
-            &version_info,
-            &state,
-            std::env::consts::ARCH,
-            minecraft_updated,
-            minecraft_progress.as_ref(),
-            &database_cancellation,
-        )
-        .await?;
-        if let Some(progress) = minecraft_progress {
-            progress.finish().await?;
-        }
-        let protocol_version =
-            read_protocol_version_from_jar(client_path).await?;
-        run_install_database_write(
-            &state.install_db_semaphore,
-            &database_cancellation,
-            crate::state::instances::commands::set_applied_content_set_protocol_version(
-                &instance.id,
-                protocol_version,
-                &state.pool,
-            ),
-        )
-        .await?;
-        run_install_database_write(
-            &state.install_db_semaphore,
-            &database_cancellation,
-            promote_external_instance_link(instance, &state),
-        )
-        .await?;
-        if completion_policy == InstanceCompletionPolicy::FinalizeHere {
-            run_install_database_write(
-                &state.install_db_semaphore,
-                &database_cancellation,
-                crate::state::instances::commands::set_instance_install_stage(
-                    &instance.id,
-                    InstanceInstallStage::Installed,
-                    &state.pool,
-                ),
+    if let Some(profile) = &mmc_profile {
+        client_path = profile
+            .prepare_runtime(
+                &state,
+                &client_path,
+                &java_version.architecture,
+                minecraft_updated,
+                false,
             )
+            .await?
+            .assemble(&client_path, &instance_path)
             .await?;
-            emit_instance(&instance.id, InstancePayloadType::Edited).await?;
-        }
-        if let Some(loading_bar) = &loading_bar {
-            emit_loading(
-                loading_bar,
-                1.0,
-                Some("Finished downloading Minecraft resources"),
-            )?;
-        }
-        tracing::info!(
-            java_version = key,
-            instance_id = instance.id,
-            "Postponed Java setup after downloading Minecraft resources"
-        );
-        return Ok(());
-    };
+    }
 
     // Loader processors are separate JVMs. Pass the launcher's configured
     // custom proxy explicitly because child Java processes do not inherit
@@ -1434,6 +1604,7 @@ async fn install_minecraft_with_local_source(
     }
     if let Some(processors) = &version_info.processors {
         let libraries_dir = state.directories.libraries_dir();
+        let processor_java = processor_java_executable(&java_version.path);
         let client_mappings = version_info
             .downloads
             .get(&d::minecraft::DownloadType::ClientMappings)
@@ -1576,6 +1747,23 @@ async fn install_minecraft_with_local_source(
                     continue;
                 }
 
+                // Downloads leave their own context behind; a processor
+                // failure must not be reported as the last library download.
+                if let Some(reporter) = &reporter {
+                    reporter
+                        .set_transient_context(
+                            InstallErrorContext::new("run loader processor")
+                                .minecraft_version(
+                                    content_set.game_version.clone(),
+                                )
+                                .loader(content_set.loader.as_str())
+                                .file_path(processor.jar.clone())
+                                .java_version(java_version.parsed_version)
+                                .build(),
+                        )
+                        .await?;
+                }
+
                 let cp = {
                     let mut cp = processor.classpath.clone();
                     cp.push(processor.jar.clone());
@@ -1583,9 +1771,12 @@ async fn install_minecraft_with_local_source(
                 };
 
                 let mut command =
-                    java_environment::tokio_command(&java_version.path);
+                    java_environment::tokio_command(&processor_java);
+                #[cfg(windows)]
+                command.creation_flags(0x0800_0000);
                 command
                     .args(&java_proxy_args)
+                    .args(PROCESSOR_OUTPUT_ENCODING_ARGS)
                     .arg("-cp")
                     .arg(args::get_class_paths_jar(
                         &libraries_dir,
@@ -1633,10 +1824,22 @@ async fn install_minecraft_with_local_source(
                 })?;
 
                 if !child.status.success() {
-                    return Err(crate::ErrorKind::LauncherError(format!(
-                        "Processor error: {}",
-                        String::from_utf8_lossy(&child.stderr)
-                    ))
+                    tracing::warn!(
+                        processor = %processor.jar,
+                        index,
+                        status = %child.status,
+                        stdout = %processor_output_for_log(&child.stdout),
+                        stderr = %processor_output_for_log(&child.stderr),
+                        "Forge processor failed"
+                    );
+                    return Err(crate::ErrorKind::LauncherError(
+                        processor_failure_message(
+                            processor,
+                            child.status,
+                            &child.stdout,
+                            &child.stderr,
+                        ),
+                    )
                     .as_error());
                 }
                 tracing::info!(
@@ -1669,6 +1872,11 @@ async fn install_minecraft_with_local_source(
                         .await?;
                 }
             }
+            // Later steps set no context of their own and must not be
+            // reported as the last processor or download.
+            if let Some(reporter) = &reporter {
+                reporter.clear_context().await?;
+            }
         }
     }
 
@@ -1689,40 +1897,45 @@ async fn install_minecraft_with_local_source(
     }
     let protocol_version = read_protocol_version_from_jar(client_path).await?;
 
-    run_install_database_write(
-        &state.install_db_semaphore,
-        &database_cancellation,
-        crate::state::instances::commands::set_applied_content_set_protocol_version(
-            &instance.id,
-            protocol_version,
-            &state.pool,
-        ),
-    )
-    .await?;
-    run_install_database_write(
-        &state.install_db_semaphore,
-        &database_cancellation,
-        promote_external_instance_link(instance, &state),
-    )
-    .await?;
-    if completion_policy == InstanceCompletionPolicy::FinalizeHere {
+    if let Some(completion_policy) = completion_policy {
         run_install_database_write(
             &state.install_db_semaphore,
             &database_cancellation,
-            crate::state::instances::commands::set_instance_install_stage(
+            crate::state::instances::commands::set_applied_content_set_protocol_version(
                 &instance.id,
-                InstanceInstallStage::Installed,
+                protocol_version,
                 &state.pool,
             ),
         )
         .await?;
-        emit_instance(&instance.id, InstancePayloadType::Edited).await?;
+        run_install_database_write(
+            &state.install_db_semaphore,
+            &database_cancellation,
+            promote_external_instance_link(instance, &state),
+        )
+        .await?;
+        if completion_policy == InstanceCompletionPolicy::FinalizeHere {
+            run_install_database_write(
+                &state.install_db_semaphore,
+                &database_cancellation,
+                crate::state::instances::commands::set_instance_install_stage(
+                    &instance.id,
+                    InstanceInstallStage::Installed,
+                    &state.pool,
+                ),
+            )
+            .await?;
+            emit_instance(&instance.id, InstancePayloadType::Edited).await?;
+        }
     }
     if let Some(loading_bar) = &loading_bar {
         emit_loading(loading_bar, 1.0, Some("Finished installing"))?;
     }
 
-    Ok(())
+    Ok(PreparedMinecraftRuntime {
+        fallback_loader_version,
+        protocol_version,
+    })
 }
 
 pub async fn install_minecraft_for_instance_id_with_reporter(
@@ -1778,9 +1991,10 @@ pub async fn install_minecraft_for_instance_id_with_local_source(
         repairing,
         reporter,
         local_source.as_ref(),
-        completion_policy,
+        Some(completion_policy),
     )
     .await
+    .map(|_| ())
 }
 
 pub async fn read_protocol_version_from_jar(
@@ -1902,7 +2116,57 @@ fn link_project_and_version(
     }
 }
 
-#[tracing::instrument(skip_all)]
+const FREETYPE_REPAIR_BUDGET: Duration = Duration::from_secs(5);
+
+pub(crate) fn freetype_repair_budget(
+    game_version: &str,
+    local_runtime_only: bool,
+) -> Duration {
+    if !local_runtime_only && freetype::affected_game_version(game_version) {
+        FREETYPE_REPAIR_BUDGET
+    } else {
+        Duration::ZERO
+    }
+}
+
+fn freetype_repair_deadline(
+    launch_deadline: tokio::time::Instant,
+    repair_budget: Duration,
+) -> Option<tokio::time::Instant> {
+    if repair_budget.is_zero() {
+        return None;
+    }
+    // Leave time for normal dependency preparation and process startup.
+    let now = tokio::time::Instant::now();
+    let latest = launch_deadline.checked_sub(Duration::from_secs(10))?;
+    (latest > now).then(|| latest.min(now + repair_budget))
+}
+
+async fn run_optional_freetype_step<T>(
+    deadline: tokio::time::Instant,
+    step: &str,
+    work: impl Future<Output = crate::Result<T>>,
+) -> Option<T> {
+    if deadline <= tokio::time::Instant::now() {
+        return None;
+    }
+    match tokio::time::timeout_at(deadline, work).await {
+        Ok(Ok(value)) => Some(value),
+        Ok(Err(error)) => {
+            tracing::warn!(step, %error, "FreeType repair could not finish; continuing launch");
+            None
+        }
+        Err(_) => {
+            tracing::warn!(
+                step,
+                "FreeType repair timed out; continuing launch"
+            );
+            None
+        }
+    }
+}
+
+#[tracing::instrument(skip_all, level = "info")]
 #[allow(clippy::too_many_arguments)]
 pub async fn launch_minecraft(
     java_args: &[String],
@@ -1914,6 +2178,7 @@ pub async fn launch_minecraft(
     maximize_window: bool,
     window_title: Option<String>,
     launch_preparation_timeout: u64,
+    launch_deadline: tokio::time::Instant,
     credentials: &Credentials,
     post_exit_hook: Option<String>,
     context: &InstanceLaunchContext,
@@ -1926,8 +2191,10 @@ pub async fn launch_minecraft(
     let instance = &context.instance;
     let content_set = &context.applied_content_set;
 
-    if instance.install_stage == InstanceInstallStage::PackInstalling
-        || instance.install_stage == InstanceInstallStage::MinecraftInstalling
+    if !crate::state::recovery::coordinator::fail_ok(&instance.id)
+        && (instance.install_stage == InstanceInstallStage::PackInstalling
+            || instance.install_stage
+                == InstanceInstallStage::MinecraftInstalling)
     {
         return Err(crate::ErrorKind::LauncherError(
             "Instance is still installing".to_string(),
@@ -1935,7 +2202,9 @@ pub async fn launch_minecraft(
         .into());
     }
 
-    if instance.install_stage != InstanceInstallStage::Installed {
+    if instance.install_stage != InstanceInstallStage::Installed
+        && !crate::state::recovery::coordinator::fail_ok(&instance.id)
+    {
         return Err(crate::ErrorKind::LauncherError(
             "Instance is not installed; start an install job first".to_string(),
         )
@@ -1943,11 +2212,17 @@ pub async fn launch_minecraft(
     }
 
     let state = State::get().await?;
+    let recovery_mode =
+        crate::state::store::recovery_mode::root(&state.pool).is_some();
+    // Storage recovery restricts repair/downloads; authentication keeps the
+    // caller's chosen online/offline mode.
+    let local_runtime_only = offline_mode || recovery_mode;
 
     let runtime =
         InstanceRuntimeAdapter::for_instance(instance, &state.directories)?;
     let direct_launch = runtime.direct_link().cloned();
-    if direct_launch.is_some() && !instance.is_direct_linked() {
+    if !recovery_mode && direct_launch.is_some() && !instance.is_direct_linked()
+    {
         // Instances created before direct-link metadata was introduced retain
         // their external `game_dir_override`. Their adapter above already
         // launches them in place; persist the resolved identity now so future
@@ -1980,8 +2255,12 @@ pub async fn launch_minecraft(
         .await?
     };
 
-    let cache_behaviour = offline_mode.then_some(CacheBehaviour::CacheOnly);
+    let cache_behaviour =
+        local_runtime_only.then_some(CacheBehaviour::CacheOnly);
     let mut linked_libraries = None;
+    let manifest_paths;
+    let mut pcl_ce_client = None;
+    let mut mmc_profile = None;
 
     // PCL/PCL-CE expose per-instance launch preferences (Java, memory, custom
     // arguments) in their own config files; load them once for this launch.
@@ -1994,9 +2273,23 @@ pub async fn launch_minecraft(
             )
         })
         .map(DirectLinkedLaunch::pcl_launch_settings);
+    let pcl_ce = direct_launch
+        .as_ref()
+        .zip(pcl_launch.as_ref())
+        .filter(|(direct, _)| direct.dialect == LinkedLauncherDialect::PclCe);
+    if matches!(quick_play_type, QuickPlayType::None)
+        && let Some((_, settings)) = pcl_ce
+        && let Some(server) =
+            settings.pcl_ce_instance_value("VersionServerEnter")
+        && !server.trim().is_empty()
+    {
+        quick_play_type = QuickPlayType::Server(ServerAddress::Unresolved(
+            server.trim().to_owned(),
+        ));
+    }
 
     let (
-        version_info,
+        mut version_info,
         minecraft_updated,
         version_jar,
         launch_version_id,
@@ -2005,12 +2298,18 @@ pub async fn launch_minecraft(
         hmcl_settings,
         launch_release_time,
     ) = if let Some(direct) = &direct_launch {
-        // The dialect-specific resolver has already folded the linked manifest;
-        // no version metadata is downloaded and no repair pass runs.
+        // The dialect-specific resolver has already folded the external
+        // version JSONs into the manifest used for this launch.
         let mut merged = resolved_linked
             .take()
             .expect("direct launch resolution accompanies direct metadata")
             .merged;
+        manifest_paths = std::mem::take(&mut merged.manifest_paths);
+        pcl_ce_client = direct.pcl_ce_client_jar(
+            &mut merged,
+            content_set.loader,
+            &content_set.game_version,
+        )?;
         // Same loader normalization the managed install path applies. The
         // merged list drives the ensure pass, native extraction, the launch
         // classpath, and the VersionInfo projection below, so dropping the
@@ -2089,12 +2388,24 @@ pub async fn launch_minecraft(
             chrono::DateTime::<Utc>::MIN_UTC,
         )
     } else {
-        let (minecraft, version_index) = resolve_minecraft_manifest_with_cache(
+        let cached_minecraft = resolve_minecraft_manifest_with_cache(
             &content_set.game_version,
             &state,
-            cache_behaviour,
+            Some(CacheBehaviour::CacheOnly),
         )
-        .await?;
+        .await;
+        let (minecraft, version_index) = match cached_minecraft {
+            Ok(value) => value,
+            Err(error) if local_runtime_only => return Err(error),
+            Err(_) => {
+                resolve_minecraft_manifest_with_cache(
+                    &content_set.game_version,
+                    &state,
+                    cache_behaviour,
+                )
+                .await?
+            }
+        };
         let version = &minecraft.versions[version_index];
         let minecraft_updated = version_index
             <= minecraft
@@ -2103,7 +2414,7 @@ pub async fn launch_minecraft(
                 .position(|x| x.id == "22w16a")
                 .unwrap_or(0);
 
-        let mmc_profile = multimc::MultiMcProfile::load(
+        mmc_profile = multimc::MultiMcProfile::load(
             &instance_path,
             &content_set.game_version,
             content_set.loader,
@@ -2114,64 +2425,25 @@ pub async fn launch_minecraft(
             mmc_profile.as_ref().map_or(content_set.loader, |profile| {
                 profile.metadata_loader(content_set.loader)
             });
-        let loader_version = if offline_mode {
-            if let Some(loader_version) = installed_offline_loader_version(
-                metadata_loader,
-                content_set.loader_version.as_deref(),
-            ) {
-                Some(loader_version)
-            } else {
-                get_loader_version_from_profile_with_cache(
-                    &content_set.game_version,
-                    metadata_loader,
-                    content_set.loader_version.as_deref(),
-                    cache_behaviour,
-                )
-                .await?
-            }
-        } else {
-            get_loader_version_from_profile_with_cache(
-                &content_set.game_version,
-                metadata_loader,
-                content_set.loader_version.as_deref(),
-                cache_behaviour,
-            )
-            .await?
-        };
-
-        if metadata_loader != ModLoader::Vanilla && loader_version.is_none() {
-            return Err(crate::ErrorKind::LauncherError(format!(
-                "No loader version selected for {}",
-                content_set.loader.as_str()
-            ))
-            .into());
-        }
-
+        let (loader_version, mut version_info) = load_managed_launch_profile(
+            &state,
+            version,
+            metadata_loader,
+            content_set.loader_version.as_deref(),
+            local_runtime_only,
+        )
+        .await?;
         let version_jar =
             loader_version.as_ref().map_or(version.id.clone(), |it| {
                 format!("{}-{}", version.id.clone(), it.id.clone())
             });
+        manifest_paths = vec![
+            state
+                .directories
+                .version_dir(&version_jar)
+                .join(format!("{version_jar}.json")),
+        ];
 
-        let mut version_info = if offline_mode {
-            download::load_local_version_info(
-                &state,
-                version,
-                metadata_loader,
-                loader_version.as_ref(),
-            )
-            .await?
-        } else {
-            download::download_version_info(
-                &state,
-                version,
-                metadata_loader,
-                loader_version.as_ref(),
-                None,
-                None,
-                None,
-            )
-            .await?
-        };
         if version_info.logging.is_none() {
             let requires_logging_info = version_index
                 <= minecraft
@@ -2179,17 +2451,18 @@ pub async fn launch_minecraft(
                     .iter()
                     .position(|x| x.id == "13w39a")
                     .unwrap_or(0);
-            if requires_logging_info && !offline_mode {
-                version_info = download::download_version_info(
+            if requires_logging_info && !local_runtime_only {
+                // Logging belongs to the base game; recovering it must not
+                // reintroduce an online loader catalog dependency.
+                let (_, vanilla) = load_managed_launch_profile(
                     &state,
                     version,
-                    metadata_loader,
-                    loader_version.as_ref(),
-                    Some(true),
+                    ModLoader::Vanilla,
                     None,
-                    None,
+                    false,
                 )
                 .await?;
+                version_info.logging = vanilla.logging;
             }
         }
 
@@ -2197,7 +2470,7 @@ pub async fn launch_minecraft(
             let vanilla = if profile.replaces_minecraft()
                 && metadata_loader != ModLoader::Vanilla
             {
-                Some(if offline_mode {
+                Some(if local_runtime_only {
                     download::load_local_version_info(
                         &state,
                         version,
@@ -2251,7 +2524,7 @@ pub async fn launch_minecraft(
     };
 
     if direct_launch.is_none() {
-        if offline_mode {
+        if local_runtime_only {
             download::ensure_local_log_config(&state, &version_info)?;
         } else {
             let _ = download_log_config(
@@ -2318,18 +2591,25 @@ pub async fn launch_minecraft(
     // Test jre version
     let java_version =
         crate::api::jre::check_jre(java_version.path.clone().into()).await?;
+    crate::api::jre::ensure_java_storage_approved(&java_version).await?;
     validate_loader_java_version(&version_info, &java_version)?;
 
     // Runtime-verify and fall back for GC arguments against the *actual* JVM
     // that will run Minecraft. The frontend supplies an ordered candidate
     // chain; we keep the preferred strategy only if this JVM understands it,
     // pruning unsupported tuning flags and falling back down the chain as
-    // needed. A `None` keeps the args passed in untouched.
+    // needed. Without an intent, keep the user's arguments but do not pass
+    // the launcher's automatic-preset marker to Java.
     let mut resolved_java_args = java_args.to_vec();
     // Custom JVM arguments from the linked launcher enter the same GC
     // compatibility pipeline below: unsupported tuning flags are pruned
     // against the actual JVM instead of reaching it unvalidated.
-    if let Some(pcl) = &pcl_launch {
+    if let Some((_, pcl_ce_settings)) = pcl_ce {
+        if let Some(custom) = pcl_ce_settings.extra_jvm_arguments_text() {
+            resolved_java_args
+                .extend(pcl_ce_command::split_windows_arguments(custom));
+        }
+    } else if let Some(pcl) = &pcl_launch {
         resolved_java_args.extend(pcl.extra_jvm_args());
     }
     if let Some(gc_intent) = gc_intent {
@@ -2398,15 +2678,45 @@ pub async fn launch_minecraft(
             );
             effective_memory.maximum = maximum;
         }
-        extra_game_args.extend(pcl.extra_game_args());
+        if pcl_ce.is_none() {
+            extra_game_args.extend(pcl.extra_game_args());
+        }
     }
+    if let Some((_, settings)) = pcl_ce
+        && let Some(window_mode) =
+            settings.pcl_ce_global_value("LaunchArgumentWindowType")
+    {
+        if window_mode == "3" || window_mode.eq_ignore_ascii_case("custom") {
+            let dimension = |key, default| {
+                settings
+                    .pcl_ce_global_value(key)
+                    .and_then(|value| value.parse::<u16>().ok())
+                    .unwrap_or(default)
+                    .max(100)
+            };
+            effective_resolution = WindowSize(
+                dimension("LaunchArgumentWindowWidth", 854),
+                dimension("LaunchArgumentWindowHeight", 480),
+            );
+        } else if matches!(window_mode, "0" | "1" | "4")
+            || ["fullscreen", "default", "maximized"]
+                .iter()
+                .any(|mode| window_mode.eq_ignore_ascii_case(mode))
+        {
+            effective_resolution = WindowSize(854, 480);
+        }
+    }
+    jvm_args::remove_unresolved_auto_gc_marker(&mut resolved_java_args);
 
-    let settings = crate::state::Settings::get(&state.pool).await?;
+    let settings = crate::state::Settings::get(&state.data).await?;
+    let minecraft_java = java_environment::minecraft_java_executable(
+        &java_version.path,
+        settings.minecraft_use_console_java,
+    )?;
 
     #[cfg(target_os = "windows")]
     if settings.auto_set_java_high_performance_mode {
-        if let Err(error) =
-            set_high_performance_gpu_preference(&java_version.path)
+        if let Err(error) = set_high_performance_gpu_preference(&minecraft_java)
         {
             tracing::warn!(%error, java = %java_version.path, "Failed to set Java high-performance GPU preference");
         }
@@ -2435,12 +2745,28 @@ pub async fn launch_minecraft(
 
     let client_path = if let Some(direct) = &direct_launch {
         // The game jar lives inside the linked installation.
-        direct.client_jar(&version_jar)
+        pcl_ce_client.as_ref().map_or_else(
+            || direct.client_jar(&version_jar),
+            |client| client.path.clone(),
+        )
     } else {
-        let vanilla_client_path = state
+        let mut vanilla_client_path = state
             .directories
             .version_dir(&version_jar)
             .join(format!("{version_jar}.jar"));
+        if let Some(profile) = &mmc_profile {
+            vanilla_client_path = profile
+                .prepare_runtime(
+                    &state,
+                    &vanilla_client_path,
+                    &java_version.architecture,
+                    minecraft_updated,
+                    local_runtime_only,
+                )
+                .await?
+                .assemble(&vanilla_client_path, &instance_path)
+                .await?;
+        }
         match crate::api::instance::assemble_for_launch(
             &instance_path,
             &content_set.game_version,
@@ -2469,10 +2795,10 @@ pub async fn launch_minecraft(
                 ),
             )?);
             command.args(cmd);
-            command.arg(&java_version.path);
+            command.arg(&minecraft_java);
             command
         }
-        None => Command::new(&java_version.path),
+        None => Command::new(&minecraft_java),
     };
 
     let env_args = Vec::from(env_args);
@@ -2488,24 +2814,140 @@ pub async fn launch_minecraft(
         .as_error());
     }
 
+    let game_version = &content_set.game_version;
+    if !recovery_mode && freetype::affected_game_version(game_version) {
+        let java_arch = &java_version.architecture;
+        if pcl_ce.is_some()
+            && let Some(libraries) = &mut linked_libraries
+        {
+            // PCL-CE normalizes for the host and then discards library rules.
+            libraries.retain(|linked| {
+                freetype::matches_fixed_native_target(
+                    &linked.library,
+                    java_arch,
+                )
+            });
+            version_info.libraries = libraries
+                .iter()
+                .map(|linked| linked.library.clone())
+                .collect();
+        }
+        if let Some(repair_deadline) = freetype_repair_deadline(
+            launch_deadline,
+            freetype_repair_budget(game_version, local_runtime_only),
+        ) {
+            let mut candidate_linked = linked_libraries.clone();
+            let candidate = if let Some(libraries) = &mut candidate_linked {
+                freetype::patch_linked_libraries(
+                    game_version,
+                    libraries,
+                    java_arch,
+                )
+                .then(|| {
+                    if pcl_ce.is_some() {
+                        libraries.retain(|linked| {
+                            freetype::matches_fixed_native_target(
+                                &linked.library,
+                                java_arch,
+                            )
+                        });
+                    }
+                    libraries
+                        .iter()
+                        .map(|linked| linked.library.clone())
+                        .collect()
+                })
+            } else {
+                let mut libraries = version_info.libraries.clone();
+                freetype::patch_libraries(
+                    game_version,
+                    &mut libraries,
+                    java_arch,
+                )
+                .then_some(libraries)
+            };
+            if let Some(candidate) = candidate {
+                let libraries_dir = runtime.libraries_dir(&state.directories);
+                let repair = download::ensure_launch_freetype(
+                    &state,
+                    &libraries_dir,
+                    &candidate,
+                    game_version,
+                    java_arch,
+                    minecraft_updated,
+                );
+                if run_optional_freetype_step(
+                    repair_deadline,
+                    "prepare libraries",
+                    repair,
+                )
+                .await
+                .is_some()
+                {
+                    version_info.libraries = candidate;
+                    linked_libraries = candidate_linked;
+
+                    let versions_dir = direct_launch.as_ref().map_or_else(
+                        || state.directories.versions_dir(),
+                        |direct| direct.dot_minecraft.join("versions"),
+                    );
+                    let persist = async {
+                        let repair = freetype_manifest::prepare(
+                            &manifest_paths,
+                            &versions_dir,
+                            direct_launch.as_ref().map(|direct| direct.dialect),
+                        )
+                        .await?;
+                        download::ensure_freetype_artifacts(
+                            &state,
+                            &libraries_dir,
+                            repair.downloads(),
+                            game_version,
+                        )
+                        .await?;
+                        repair.persist().await
+                    };
+                    run_optional_freetype_step(
+                        repair_deadline,
+                        "save manifests",
+                        persist,
+                    )
+                    .await;
+                }
+            }
+        }
+    }
+
     // Ensure phase (HMCL/PCL parity): before anything reads from the linked
     // installation, complete its missing libraries, assets, and logging
-    // config in the standard shared locations. Version JSONs, launcher
-    // private configuration, and game data are never written. Offline mode
-    // forbids network fetches, so it keeps the previous strict behavior.
-    if !offline_mode
+    // config in the standard shared locations. Offline mode forbids fetching
+    // any of these dependencies.
+    if !local_runtime_only
         && let (Some(direct), Some(libraries)) =
             (&direct_launch, linked_libraries.as_deref())
     {
-        direct_ensure::ensure_direct_launch_dependencies(
-            &state,
-            direct,
-            libraries,
-            &version_info,
-            &java_version.architecture,
-            minecraft_updated,
-        )
-        .await?;
+        if let Some(client) = &pcl_ce_client {
+            direct_ensure::ensure_pcl_ce_launch_dependencies(
+                &state,
+                direct,
+                libraries,
+                &version_info,
+                &java_version.architecture,
+                minecraft_updated,
+                client,
+            )
+            .await?;
+        } else {
+            direct_ensure::ensure_direct_launch_dependencies(
+                &state,
+                direct,
+                libraries,
+                &version_info,
+                &java_version.architecture,
+                minecraft_updated,
+            )
+            .await?;
+        }
     }
 
     let natives_dir = if let Some(direct) = &direct_launch {
@@ -2541,7 +2983,7 @@ pub async fn launch_minecraft(
         })
         .await??;
     } else if direct_launch.is_none() {
-        if offline_mode {
+        if local_runtime_only {
             natives::prepare_native_libraries(
                 &state.directories.natives_dir(),
                 &state.directories.libraries_dir(),
@@ -2574,7 +3016,9 @@ pub async fn launch_minecraft(
         content_set.game_version
     );
     if let QuickPlayType::Server(address) = &mut quick_play_type
-        && quick_play_version.server >= QuickPlayServerVersion::BuiltinLegacy
+        && (pcl_ce.is_some()
+            || quick_play_version.server
+                >= QuickPlayServerVersion::BuiltinLegacy)
     {
         // Record last-played for the original server address immediately so
         // recent-worlds can match without DNS/SRV resolution.
@@ -2589,19 +3033,25 @@ pub async fn launch_minecraft(
             } => Some((original_host.clone(), *original_port)),
         };
         if let Some((host, port)) = original
-            && let Err(e) = (JoinLogEntry {
-                instance_id: instance.id.clone(),
-                host,
-                port,
-                join_time: Utc::now(),
-            })
-            .upsert(&state.pool)
+            && let Err(e) = JoinLog::set(
+                &state.data,
+                &JoinLogKey {
+                    instance_id: instance.id.clone(),
+                    host,
+                    port,
+                },
+                Some(&JoinLogEntry {
+                    join_time: Utc::now(),
+                }),
+            )
             .await
         {
             tracing::warn!("Failed to write server join log entry: {e}");
         }
 
-        address.resolve().await?;
+        if pcl_ce.is_none() {
+            address.resolve().await?;
+        }
     }
 
     let (main_class_keep_alive, main_class_path) =
@@ -2641,13 +3091,25 @@ pub async fn launch_minecraft(
     let class_paths = if let (Some(direct), Some(libraries)) =
         (&direct_launch, linked_libraries.as_deref())
     {
-        args::get_linked_class_paths(
-            direct,
-            libraries,
-            &[&main_class_path, &client_path],
-            &java_version.architecture,
-            minecraft_updated,
-        )?
+        if let Some((_, settings)) = pcl_ce {
+            args::get_pcl_ce_class_paths(
+                direct,
+                libraries,
+                &main_class_path,
+                &client_path,
+                &instance_path,
+                settings.pcl_ce_classpath_head(),
+                &java_version.architecture,
+            )?
+        } else {
+            args::get_linked_class_paths(
+                direct,
+                libraries,
+                &[&main_class_path, &client_path],
+                &java_version.architecture,
+                minecraft_updated,
+            )?
+        }
     } else {
         args::get_class_paths(
             &launch_libraries_dir,
@@ -2657,6 +3119,59 @@ pub async fn launch_minecraft(
             minecraft_updated,
         )?
     };
+
+    let launch_assets_dir = runtime.assets_dir(&state.directories);
+    let game_assets_dir = runtime.game_assets_dir(
+        &state.directories,
+        pcl_ce.is_some() || version_info.assets == "legacy",
+    );
+    let pcl_ce_values = if let Some((direct, pcl_ce_settings)) = pcl_ce {
+        let version_dir = direct.version_dir();
+        let context = args::PclCeArgumentContext {
+            version_name: version_dir
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or(&direct.version_id),
+            version_type: pcl_ce_settings.pcl_ce_version_type(),
+            natives: &natives_dir,
+            libraries: &launch_libraries_dir,
+            classpath: &class_paths,
+            game_directory: &instance_path,
+            assets: &launch_assets_dir,
+            game_assets: &game_assets_dir,
+            asset_index: &version_info.asset_index.id,
+            resolution: effective_resolution,
+            java_arch: &java_version.architecture,
+        };
+        Some(context.replacements(credentials).await)
+    } else {
+        None
+    };
+    let pcl_ce_replacements = pcl_ce_values.as_ref().map(|values| {
+        values
+            .iter()
+            .map(|(key, value)| (*key, value.as_str()))
+            .collect::<Vec<_>>()
+    });
+
+    let pcl_ce_jvm = pcl_ce.zip(pcl_ce_replacements.as_deref()).map(
+        |((_, settings), replacements)| args::PclCeJvmOptions {
+            replacements,
+            initial_heap_mb: pcl_ce_command::initial_heap_mb(
+                effective_memory.maximum,
+                settings
+                    .pcl_ce_global_value("LaunchAdvanceLockMemory")
+                    .is_some_and(|value| {
+                        value.eq_ignore_ascii_case("true") || value == "1"
+                    }),
+                settings.pcl_ce_instance_value("VersionRamType"),
+                settings.pcl_ce_global_value("LaunchRamType"),
+                settings.pcl_ce_instance_value("VersionRamCustomInitial"),
+                settings.pcl_ce_global_value("LaunchRamCustomInitial"),
+            ),
+            java_major: java_version.parsed_version,
+        },
+    );
 
     command.args(
         args::get_jvm_arguments(
@@ -2672,12 +3187,20 @@ pub async fn launch_minecraft(
             resolved_java_args.clone(),
             &java_version.architecture,
             &quick_play_type,
-            quick_play_version,
+            if pcl_ce.is_some() {
+                QuickPlayVersion {
+                    server: QuickPlayServerVersion::Unsupported,
+                    ..quick_play_version
+                }
+            } else {
+                quick_play_version
+            },
             version_info
                 .logging
                 .as_ref()
                 .and_then(|x| x.get(&LoggingSide::Client)),
             rpc_server.address(),
+            pcl_ce_jvm,
         )?
         .into_iter(),
     );
@@ -2685,7 +3208,7 @@ pub async fn launch_minecraft(
     // loader. Append these after profile-provided JVM arguments so custom
     // arguments cannot accidentally replace the launcher's identity.
     command
-        .arg("-Dminecraft.launcher.brand=WispLauncher")
+        .arg("-Dminecraft.launcher.brand=Axolotl Launcher")
         .arg(format!(
             "-Dminecraft.launcher.version={}",
             env!("CARGO_PKG_VERSION")
@@ -2725,18 +3248,53 @@ pub async fn launch_minecraft(
             ));
     }
 
-    let launch_assets_dir = runtime.assets_dir(&state.directories);
-    let game_assets_dir = runtime
-        .game_assets_dir(&state.directories, version_info.assets == "legacy");
-
-    command
-        .arg("com.modrinth.theseus.MinecraftLaunch")
-        .arg(version_info.main_class.clone())
-        .args(
+    let manifest_game_arguments = args
+        .get(&d::minecraft::ArgumentType::Game)
+        .map(Vec::as_slice);
+    let legacy_game_arguments = version_info.minecraft_arguments.as_deref();
+    let game_arguments =
+        if let (Some((_, pcl_ce_settings)), Some(replacements)) =
+            (pcl_ce, pcl_ce_replacements.as_deref())
+        {
+            let has_library = |prefix: &str| {
+                version_info.libraries.iter().any(|library| {
+                    library.name.to_ascii_lowercase().starts_with(prefix)
+                })
+            };
+            let game_options = pcl_ce_command::GameOptions {
+                legacy_window_size: version_info.release_time.date_naive()
+                    >= chrono::NaiveDate::from_ymd_opt(2013, 6, 17).unwrap(),
+                optifine_with_forge_or_liteloader: (content_set.loader
+                    == ModLoader::OptiFine
+                    || has_library("optifine:optifine:"))
+                    && (matches!(
+                        content_set.loader,
+                        ModLoader::Forge | ModLoader::LiteLoader
+                    ) || has_library("net.minecraftforge:forge:")
+                        || has_library("com.mumfrey:liteloader:")),
+                fullscreen: pcl_ce_settings
+                    .pcl_ce_global_value("LaunchArgumentWindowType")
+                    .is_some_and(|value| {
+                        value == "0" || value.eq_ignore_ascii_case("fullscreen")
+                    }),
+            };
+            let mut arguments = pcl_ce_command::game_arguments_with_options(
+                legacy_game_arguments,
+                manifest_game_arguments,
+                pcl_ce_settings.extra_game_arguments_text(),
+                replacements,
+                &game_options,
+            );
+            args::append_pcl_ce_quick_play(
+                &mut arguments,
+                &quick_play_type,
+                version_info.release_time,
+            )?;
+            arguments
+        } else {
             args::get_minecraft_arguments(
-                args.get(&d::minecraft::ArgumentType::Game)
-                    .map(|x| x.as_slice()),
-                version_info.minecraft_arguments.as_deref(),
+                manifest_game_arguments,
+                legacy_game_arguments,
                 credentials,
                 &launch_version_id,
                 &version_info.asset_index.id,
@@ -2750,9 +3308,11 @@ pub async fn launch_minecraft(
                 quick_play_version,
             )
             .await?
-            .into_iter()
-            .map(encode_game_argument),
-        )
+        };
+    command
+        .arg("com.modrinth.theseus.MinecraftLaunch")
+        .arg(version_info.main_class.clone())
+        .args(game_arguments.into_iter().map(encode_game_argument))
         // Linked-launcher game arguments (PCL VersionAdvanceGame, HMCL
         // auto-connect server) ride at the tail of the vanilla arguments.
         .args(extra_game_args)
@@ -2791,7 +3351,8 @@ pub async fn launch_minecraft(
         && (!mc_set_options.is_empty()
             || offline_skin_pack.enabled_pack_id.is_some()
             || options_existed
-            || !settings.locale.is_empty())
+            || !settings.locale.is_empty()
+            || !settings.default_game_language.is_empty())
     {
         let (mut options_string, input_encoding) = if options_existed {
             io::read_any_encoding_to_string(&options_path).await?
@@ -2814,6 +3375,7 @@ pub async fn launch_minecraft(
         }
 
         let language_options = language::game_language_options(
+            &settings.default_game_language,
             &settings.locale,
             launch_release_time,
             &options_string,
@@ -2920,44 +3482,72 @@ pub async fn launch_minecraft(
 }
 
 #[cfg(test)]
-mod game_argument_encoding_tests {
-    use super::*;
+mod freetype_launch_tests {
+    use super::{
+        freetype_repair_budget, freetype_repair_deadline,
+        run_optional_freetype_step,
+    };
+    use std::time::Duration;
+    use tokio::time::Instant;
 
-    #[test]
-    fn ascii_game_argument_stays_unchanged() {
-        assert_eq!(
-            encode_game_argument("--username".to_string()),
-            "--username"
-        );
+    #[tokio::test(start_paused = true)]
+    async fn optional_repair_leaves_time_for_normal_launch() {
+        let now = Instant::now();
+        let launch_deadline = now + Duration::from_secs(12);
+        let budget = freetype_repair_budget("26.3", false);
+        let repair_deadline =
+            freetype_repair_deadline(launch_deadline, budget).unwrap();
+        let result = run_optional_freetype_step::<()>(
+            repair_deadline,
+            "prepare libraries",
+            std::future::pending(),
+        )
+        .await;
+
+        assert!(result.is_none());
+        assert_eq!(Instant::now() - now, Duration::from_secs(2));
+        assert!(freetype_repair_deadline(launch_deadline, budget).is_none());
     }
 
     #[test]
-    fn non_ascii_game_argument_uses_ascii_transport() {
-        let original = r"E:\Games\Minecraft\profiles\Prominence™ II";
-        let encoded = encode_game_argument(original.to_string());
-
-        assert!(encoded.is_ascii());
-        let payload = encoded
-            .strip_prefix(UTF8_GAME_ARGUMENT_PREFIX)
-            .expect("non-ASCII argument should be encoded");
-        assert_eq!(
-            BASE64_STANDARD.decode(payload).unwrap(),
-            original.as_bytes()
-        );
+    fn offline_launch_does_not_schedule_freetype_repair() {
+        let budget = freetype_repair_budget("26.3", true);
+        assert!(budget.is_zero());
+        let launch_deadline = Instant::now() + Duration::from_secs(60);
+        assert!(freetype_repair_deadline(launch_deadline, budget).is_none());
     }
 
-    #[test]
-    fn reserved_prefix_is_escaped() {
-        let original = format!("{UTF8_GAME_ARGUMENT_PREFIX}literal");
-        let encoded = encode_game_argument(original.clone());
-        let payload = encoded.strip_prefix(UTF8_GAME_ARGUMENT_PREFIX).unwrap();
+    #[tokio::test(start_paused = true)]
+    async fn failed_optional_repair_returns_no_replacement() {
+        let now = Instant::now();
+        let repair_deadline = freetype_repair_deadline(
+            now + Duration::from_secs(60),
+            freetype_repair_budget("26.3", false),
+        )
+        .unwrap();
+        assert_eq!(repair_deadline - now, Duration::from_secs(5));
 
-        assert_eq!(
-            BASE64_STANDARD.decode(payload).unwrap(),
-            original.as_bytes()
-        );
+        let result = run_optional_freetype_step::<()>(
+            repair_deadline,
+            "prepare libraries",
+            async {
+                Err(crate::ErrorKind::LauncherError("offline".into()).into())
+            },
+        )
+        .await;
+
+        assert!(result.is_none());
+        assert_eq!(Instant::now(), now);
     }
 }
+
+#[cfg(test)]
+#[path = "processor_failure_tests.rs"]
+mod processor_failure_tests;
+
+#[cfg(test)]
+#[path = "game_argument_encoding_tests.rs"]
+mod game_argument_encoding_tests;
 
 fn update_offline_skin_resource_pack_option(
     options_string: &mut String,
@@ -3016,543 +3606,17 @@ fn update_offline_skin_resource_pack_option(
 }
 
 #[cfg(test)]
-mod loader_resolution_tests {
-    use super::*;
-    use daedalus::minecraft::RuleAction;
-
-    #[test]
-    fn disallow_only_library_rules_are_not_downloaded() {
-        let rules = [d::minecraft::Rule {
-            action: RuleAction::Disallow,
-            os: None,
-            features: None,
-        }];
-
-        assert!(!parse_rules(&rules, "8", &QuickPlayType::None, false,));
-        assert!(parse_rules(&[], "8", &QuickPlayType::None, false,));
-    }
-
-    fn loader_version(id: &str, stable: bool) -> LoaderVersion {
-        LoaderVersion {
-            id: id.to_string(),
-            url: format!("https://example.invalid/{id}"),
-            stable,
-            profile_source: Default::default(),
-            fallback_url: None,
-        }
-    }
-
-    #[test]
-    fn liteloader_runtime_detection_uses_the_maven_coordinate() {
-        assert!(is_liteloader_library(
-            "com.mumfrey:liteloader:1.12.2-SNAPSHOT"
-        ));
-        assert!(!is_liteloader_library("example:liteloader:1.12.2-SNAPSHOT"));
-        assert!(!is_liteloader_library("com.mumfrey:liteloader"));
-    }
-
-    #[test]
-    fn repair_exact_loader_selection_never_substitutes_or_persists_fallback() {
-        let versions = vec![
-            loader_version("47.4.22", true),
-            loader_version("47.2.0", false),
-        ];
-
-        assert_eq!(
-            select_loader_version(&versions, Some("47.2.0"))
-                .map(|version| version.id.as_str()),
-            Some("47.2.0")
-        );
-        assert!(select_loader_version(&versions, Some("47.1.0")).is_none());
-        assert_eq!(
-            select_loader_version(&versions, None)
-                .map(|version| version.id.as_str()),
-            Some("47.4.22")
-        );
-        assert_eq!(explicit_loader_version(Some("47.1.0")), Some("47.1.0"));
-        assert_eq!(explicit_loader_version(None), None);
-        assert_eq!(explicit_loader_version(Some("latest")), None);
-        assert_eq!(explicit_loader_version(Some("stable")), None);
-        assert_eq!(
-            missing_loader_version_fallback(
-                ModLoader::Forge,
-                "1.20.1",
-                Some("47.1.0")
-            ),
-            Err("Loader version 47.1.0 is not available for forge 1.20.1"
-                .to_string())
-        );
-        assert_eq!(
-            missing_loader_version_fallback(ModLoader::Forge, "1.20.1", None),
-            Ok("stable")
-        );
-    }
-
-    #[test]
-    fn installed_instances_use_persisted_exact_loader_offline() {
-        for loader in [
-            ModLoader::Fabric,
-            ModLoader::Forge,
-            ModLoader::NeoForge,
-            ModLoader::Quilt,
-        ] {
-            let version = installed_offline_loader_version(
-                loader,
-                Some("persisted-exact-version"),
-            )
-            .expect("installed exact loader should not require metadata");
-            assert_eq!(version.id, "persisted-exact-version", "{loader:?}");
-            assert!(version.url.is_empty(), "{loader:?}");
-        }
-
-        assert!(
-            installed_offline_loader_version(ModLoader::Forge, Some("latest"))
-                .is_none()
-        );
-        assert!(
-            installed_offline_loader_version(ModLoader::Forge, None).is_none()
-        );
-    }
-}
+#[path = "loader_resolution_tests.rs"]
+mod loader_resolution_tests;
 
 #[cfg(test)]
-mod processor_output_tests {
-    use super::*;
-    use std::collections::HashMap;
-
-    fn processor(
-        path: impl Into<String>,
-        hash: impl Into<String>,
-    ) -> d::modded::Processor {
-        d::modded::Processor {
-            jar: "example:processor:1.0".to_string(),
-            classpath: Vec::new(),
-            args: Vec::new(),
-            outputs: Some(HashMap::from([(path.into(), hash.into())])),
-            sides: None,
-        }
-    }
-
-    fn data(
-        path: impl Into<String>,
-        hash: impl Into<String>,
-    ) -> HashMap<String, d::modded::SidedDataEntry> {
-        HashMap::from([
-            (
-                "OUTPUT".to_string(),
-                d::modded::SidedDataEntry {
-                    client: path.into(),
-                    server: String::new(),
-                },
-            ),
-            (
-                "HASH".to_string(),
-                d::modded::SidedDataEntry {
-                    client: hash.into(),
-                    server: String::new(),
-                },
-            ),
-        ])
-    }
-
-    #[test]
-    fn client_processor_detection_respects_sides() {
-        let mut processors = vec![d::modded::Processor {
-            jar: "example:processor:1.0".to_string(),
-            classpath: Vec::new(),
-            args: Vec::new(),
-            outputs: None,
-            sides: Some(vec!["server".to_string()]),
-        }];
-        assert!(!has_client_processors(Some(&processors)));
-
-        processors[0].sides = Some(vec!["client".to_string()]);
-        assert!(has_client_processors(Some(&processors)));
-
-        processors[0].sides = None;
-        assert!(has_client_processors(Some(&processors)));
-        assert!(!has_client_processors(None));
-    }
-
-    #[test]
-    fn detects_download_mojmaps_processor_by_task_argument() {
-        let mut processor = d::modded::Processor {
-            jar: "net.minecraftforge:installertools:1.4.1".to_string(),
-            classpath: Vec::new(),
-            args: vec![
-                "--task".to_string(),
-                "DOWNLOAD_MOJMAPS".to_string(),
-                "--output".to_string(),
-                "{MOJMAPS}".to_string(),
-            ],
-            outputs: None,
-            sides: None,
-        };
-        assert!(is_download_mojmaps_processor(&processor));
-
-        processor.args[1] = "MCP_DATA".to_string();
-        assert!(!is_download_mojmaps_processor(&processor));
-    }
-
-    #[tokio::test]
-    async fn valid_processor_output_skips_execution() {
-        let directory = tempfile::tempdir().unwrap();
-        let libraries = directory.path().join("libraries");
-        tokio::fs::create_dir_all(&libraries).await.unwrap();
-        let output = libraries.join("output.jar");
-        tokio::fs::write(&output, b"valid processor output")
-            .await
-            .unwrap();
-        let hash = sha1_smol::Sha1::from(b"valid processor output").hexdigest();
-        let data = data(output.to_string_lossy(), format!("'{hash}'"));
-
-        assert!(
-            processor_outputs_are_current(
-                &processor("{OUTPUT}", "{HASH}"),
-                &libraries,
-                &data,
-                &[&libraries],
-            )
-            .await
-        );
-    }
-
-    #[tokio::test]
-    async fn binary_patcher_uses_the_matching_output_sha() {
-        let directory = tempfile::tempdir().unwrap();
-        let libraries = directory.path().join("libraries");
-        tokio::fs::create_dir_all(&libraries).await.unwrap();
-        let output = libraries.join("patched.jar");
-        tokio::fs::write(&output, b"patched minecraft")
-            .await
-            .unwrap();
-        let hash = sha1_smol::Sha1::from(b"patched minecraft").hexdigest();
-        let data = HashMap::from([
-            (
-                "PATCHED".to_string(),
-                d::modded::SidedDataEntry {
-                    client: output.to_string_lossy().into_owned(),
-                    server: String::new(),
-                },
-            ),
-            (
-                "PATCHED_SHA".to_string(),
-                d::modded::SidedDataEntry {
-                    client: format!("'{hash}'"),
-                    server: String::new(),
-                },
-            ),
-        ]);
-        let processor = d::modded::Processor {
-            jar: "net.minecraftforge:binarypatcher:1.1.1".to_string(),
-            classpath: Vec::new(),
-            args: vec!["--output".to_string(), "{PATCHED}".to_string()],
-            outputs: None,
-            sides: None,
-        };
-
-        assert!(
-            processor_outputs_are_current(
-                &processor,
-                &libraries,
-                &data,
-                &[&libraries],
-            )
-            .await
-        );
-    }
-
-    #[tokio::test]
-    async fn missing_processor_output_runs_execution() {
-        let directory = tempfile::tempdir().unwrap();
-        let libraries = directory.path().join("libraries");
-        tokio::fs::create_dir_all(&libraries).await.unwrap();
-        let output = libraries.join("missing.jar");
-        let data = data(
-            output.to_string_lossy(),
-            "0000000000000000000000000000000000000000",
-        );
-
-        assert!(
-            !processor_outputs_are_current(
-                &processor("{OUTPUT}", "{HASH}"),
-                &libraries,
-                &data,
-                &[&libraries],
-            )
-            .await
-        );
-    }
-
-    #[tokio::test]
-    async fn wrong_processor_output_hash_runs_execution() {
-        let directory = tempfile::tempdir().unwrap();
-        let libraries = directory.path().join("libraries");
-        tokio::fs::create_dir_all(&libraries).await.unwrap();
-        let output = libraries.join("output.jar");
-        tokio::fs::write(&output, b"wrong hash").await.unwrap();
-        let data = data(
-            output.to_string_lossy(),
-            "0000000000000000000000000000000000000000",
-        );
-
-        assert!(
-            !processor_outputs_are_current(
-                &processor("{OUTPUT}", "{HASH}"),
-                &libraries,
-                &data,
-                &[&libraries],
-            )
-            .await
-        );
-    }
-
-    #[tokio::test]
-    async fn malformed_or_escaped_processor_outputs_run_execution() {
-        let directory = tempfile::tempdir().unwrap();
-        let libraries = directory.path().join("libraries");
-        tokio::fs::create_dir_all(&libraries).await.unwrap();
-        let outside = directory.path().join("outside.jar");
-        tokio::fs::write(&outside, b"outside").await.unwrap();
-        let hash = sha1_smol::Sha1::from(b"outside").hexdigest();
-        let escaped_data = data(outside.to_string_lossy(), &hash);
-
-        assert!(
-            !processor_outputs_are_current(
-                &processor("{OUTPUT}", "{HASH}"),
-                &libraries,
-                &escaped_data,
-                &[&libraries],
-            )
-            .await
-        );
-        let malformed_data = data(outside.to_string_lossy(), "not-a-sha1");
-        assert!(
-            !processor_outputs_are_current(
-                &processor("{OUTPUT}", "{HASH}"),
-                &libraries,
-                &malformed_data,
-                &[directory.path()],
-            )
-            .await
-        );
-    }
-}
+#[path = "processor_output_tests.rs"]
+mod processor_output_tests;
 
 #[cfg(test)]
-mod offline_skin_resource_pack_tests {
-    use super::*;
-
-    #[test]
-    fn enables_offline_skin_pack_when_options_file_is_new() {
-        let mut options = String::new();
-
-        update_offline_skin_resource_pack_option(
-            &mut options,
-            crate::minecraft_skins::OfflineSkinPackOptions {
-                enabled_pack_id: Some(
-                    crate::minecraft_skins::OFFLINE_SKIN_PACK_MODERN_ID,
-                ),
-            },
-        )
-        .unwrap();
-
-        assert_eq!(
-            options,
-            "resourcePacks:[\"vanilla\",\"file/Axolotl Offline Skin.zip\"]"
-        );
-    }
-
-    #[test]
-    fn adds_modern_offline_skin_pack_without_removing_existing_packs() {
-        let mut options =
-            "resourcePacks:[\"vanilla\",\"file/user-pack.zip\"]".to_string();
-
-        update_offline_skin_resource_pack_option(
-            &mut options,
-            crate::minecraft_skins::OfflineSkinPackOptions {
-                enabled_pack_id: Some(
-                    crate::minecraft_skins::OFFLINE_SKIN_PACK_MODERN_ID,
-                ),
-            },
-        )
-        .unwrap();
-
-        assert_eq!(
-            options,
-            "resourcePacks:[\"vanilla\",\"file/user-pack.zip\",\"file/Axolotl Offline Skin.zip\"]"
-        );
-    }
-
-    #[test]
-    fn removes_both_offline_skin_pack_id_variants() {
-        let mut options = "resourcePacks:[\"vanilla\",\"Axolotl Offline Skin.zip\",\"file/Axolotl Offline Skin.zip\"]".to_string();
-
-        update_offline_skin_resource_pack_option(
-            &mut options,
-            crate::minecraft_skins::OfflineSkinPackOptions {
-                enabled_pack_id: None,
-            },
-        )
-        .unwrap();
-
-        assert_eq!(options, "resourcePacks:[\"vanilla\"]");
-    }
-}
+#[path = "offline_skin_resource_pack_tests.rs"]
+mod offline_skin_resource_pack_tests;
 
 #[cfg(test)]
-mod linked_rule_tests {
-    use super::*;
-    use d::minecraft::{FeatureRule, OsRule, Rule};
-
-    #[test]
-    fn freebsd_rules_do_not_enable_foreign_libraries_or_disable_host_libraries()
-    {
-        for arch in ["x86", "x86_64", "aarch64", "arm"] {
-            let allowed: Vec<Rule> =
-                serde_json::from_value(serde_json::json!([
-                    {"action": "allow", "os": {"name": "freebsd"}}
-                ]))
-                .unwrap();
-            assert_eq!(
-                parse_rules(&allowed, arch, &QuickPlayType::None, true),
-                cfg!(target_os = "freebsd")
-            );
-            let excluded: Vec<Rule> =
-                serde_json::from_value(serde_json::json!([
-                    {"action": "allow"},
-                    {"action": "disallow", "os": {"name": "freebsd"}}
-                ]))
-                .unwrap();
-            assert_eq!(
-                parse_rules(&excluded, arch, &QuickPlayType::None, true),
-                !cfg!(target_os = "freebsd")
-            );
-        }
-    }
-
-    #[test]
-    fn linux_ppc64le_rules_only_apply_to_the_matching_java_architecture() {
-        for arch in
-            ["x86", "x86_64", "aarch64", "arm", "ppc64le", "powerpc64le"]
-        {
-            let allowed: Vec<Rule> =
-                serde_json::from_value(serde_json::json!([
-                    {"action": "allow", "os": {"name": "linux-ppc64le"}}
-                ]))
-                .unwrap();
-            let matches = cfg!(target_os = "linux")
-                && matches!(arch, "ppc64le" | "powerpc64le");
-            assert_eq!(
-                parse_rules(&allowed, arch, &QuickPlayType::None, true),
-                matches
-            );
-        }
-    }
-
-    fn rule(
-        action: RuleAction,
-        os: Option<OsRule>,
-        features: Option<FeatureRule>,
-    ) -> Rule {
-        Rule {
-            action,
-            os,
-            features,
-        }
-    }
-
-    #[test]
-    fn ordered_rules_use_the_last_matching_action() {
-        let rules = [
-            rule(RuleAction::Allow, None, None),
-            rule(RuleAction::Disallow, None, None),
-            rule(RuleAction::Allow, None, None),
-        ];
-        assert!(parse_rules(
-            &rules,
-            std::env::consts::ARCH,
-            &QuickPlayType::None,
-            true
-        ));
-        assert!(!parse_rules(
-            &rules[..2],
-            std::env::consts::ARCH,
-            &QuickPlayType::None,
-            true
-        ));
-        assert!(parse_rules(
-            &[],
-            std::env::consts::ARCH,
-            &QuickPlayType::None,
-            true
-        ));
-    }
-
-    #[test]
-    fn os_and_features_on_one_rule_are_conjunctive() {
-        let matching_os = OsRule {
-            name: Some(d::minecraft::Os::native_arch(std::env::consts::ARCH)),
-            version: None,
-            arch: Some(std::env::consts::ARCH.to_string()),
-        };
-        let custom_resolution = FeatureRule {
-            is_demo_user: None,
-            has_custom_resolution: Some(true),
-            has_quick_plays_support: None,
-            is_quick_play_singleplayer: None,
-            is_quick_play_multiplayer: None,
-            is_quick_play_realms: None,
-        };
-        let matching_rule = rule(
-            RuleAction::Allow,
-            Some(matching_os),
-            Some(custom_resolution),
-        );
-        assert!(parse_rules(
-            &[matching_rule],
-            std::env::consts::ARCH,
-            &QuickPlayType::None,
-            true
-        ));
-
-        let mismatched = rule(
-            RuleAction::Allow,
-            Some(OsRule {
-                name: Some(d::minecraft::Os::native_arch(
-                    std::env::consts::ARCH,
-                )),
-                version: None,
-                arch: Some("definitely-not-this-architecture".to_string()),
-            }),
-            Some(FeatureRule {
-                is_demo_user: None,
-                has_custom_resolution: Some(true),
-                has_quick_plays_support: None,
-                is_quick_play_singleplayer: None,
-                is_quick_play_multiplayer: None,
-                is_quick_play_realms: None,
-            }),
-        );
-        assert!(!parse_rules(
-            &[mismatched],
-            std::env::consts::ARCH,
-            &QuickPlayType::None,
-            true
-        ));
-    }
-
-    #[test]
-    fn symlink_profile_is_not_eligible_for_direct_link_promotion() {
-        assert!(!external_link_promotion_allowed(
-            false,
-            Some(r"D:\Minecraft\.minecraft"),
-        ));
-    }
-
-    #[test]
-    fn ordinary_external_override_remains_eligible_for_promotion() {
-        assert!(external_link_promotion_allowed(false, None));
-        assert!(!external_link_promotion_allowed(true, None));
-    }
-}
+#[path = "linked_rule_tests.rs"]
+mod linked_rule_tests;

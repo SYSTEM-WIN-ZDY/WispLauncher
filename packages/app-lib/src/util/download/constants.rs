@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 //! Central download configuration and protocol data.
 //!
 //! Durations, byte counts, budgets and stable strings belong here. Structural
@@ -6,8 +9,8 @@
 use std::time::Duration;
 
 /// Automatic file concurrency; the user-adjusted limits are retained.
-pub(crate) const AUTO_DOWNLOAD_CONCURRENCY_INITIAL: usize = 64;
-pub(crate) const AUTO_DOWNLOAD_CONCURRENCY_MAX: usize = 128;
+pub(crate) const AUTO_DOWNLOAD_CONCURRENCY_INITIAL: usize = 96;
+pub(crate) const AUTO_DOWNLOAD_CONCURRENCY_MAX: usize = 256;
 pub(crate) const AUTO_DOWNLOAD_CONCURRENCY_MIN: usize = 32;
 pub(crate) const AUTO_DOWNLOAD_CONCURRENCY_STEP: usize = 8;
 pub(crate) const AUTO_DOWNLOAD_EXPANSION_ERROR_RATE: f64 = 0.1;
@@ -22,16 +25,35 @@ pub(crate) const AUTO_DOWNLOAD_SAMPLE_INTERVAL: Duration =
 pub(crate) const AUTO_DOWNLOAD_TRIAL_WINDOWS: usize = 2;
 pub(crate) const AUTO_DOWNLOAD_UTILIZATION_WINDOWS: usize = 2;
 pub(crate) const DOWNLOAD_CONCURRENCY_HARD_MAX: usize = 256;
+pub(crate) const FORCED_DOWNLOAD_CONCURRENCY_DEFAULT: usize = 72;
+pub(crate) const FORCED_DOWNLOAD_CONCURRENCY_MAX: usize = 256;
 
 /// Per-file Range splitting, retry and tail recovery.
 pub(crate) const ADAPTIVE_RANGE_BYTES: u64 = 4 * 1024 * 1024;
+pub(crate) const BULK_ADAPTIVE_RANGE_BYTES: u64 = 1024 * 1024;
+pub(crate) const BULK_SEGMENTED_DOWNLOAD_THRESHOLD: u64 = 10_000_000;
+pub(crate) const DOWNLOAD_RANGE_TARGET_TIME: Duration = Duration::from_secs(35);
+pub(crate) const DOWNLOAD_RANGE_CONNECTION_FLOOR: usize = 16;
+pub(crate) const DOWNLOAD_RANGE_RECOVERY_INTERVAL: Duration =
+    Duration::from_millis(500);
+pub(crate) const BATCH_DOWNLOAD_CONNECTION_FLOOR: usize = 8;
+pub(crate) const BATCH_TAIL_RECOVERY_WINDOW: Duration = Duration::from_secs(3);
+pub(crate) const BULK_DOWNLOAD_RESERVED_PERMITS: usize = 8;
+pub(crate) const INITIAL_BULK_SEGMENT_CONCURRENCY: usize = 16;
 pub(crate) const DOWNLOAD_FAIR_SHARE_DIVISOR: usize = 2;
 pub(crate) const INITIAL_SEGMENT_CONCURRENCY: usize = 4;
+pub(crate) const LARGE_FILE_RANGE_CONNECTION_FLOOR: usize = 32;
 pub(crate) const MAX_GLOBAL_TAIL_HEDGES: usize = 8;
-pub(crate) const MAX_SEGMENT_CONCURRENCY: usize = 16;
+pub(crate) const MAX_SEGMENT_CONCURRENCY: usize = 64;
 pub(crate) const MAX_TAIL_HEDGES_PER_FILE: usize = 2;
 pub(crate) const MIN_PARALLEL_RANGES: usize = 2;
-pub(crate) const MIN_SEGMENT_SIZE: u64 = 256 * 1024;
+/// Each segment should carry at least 1 MiB so the TLS/TCP handshake cost
+/// stays negligible next to the bytes transferred (FluxDown-style tuning).
+pub(crate) const MIN_SEGMENT_SIZE: u64 = 1024 * 1024;
+/// Smallest useful tail micro-split for rescuing a slow straggler.
+pub(crate) const TAIL_MIN_SPLIT_BYTES: u64 = 64 * 1024;
+/// Explicit aggressive mode trades request overhead for more independent connections.
+pub(crate) const FORCED_MIN_SEGMENT_SIZE: u64 = 16 * 1024;
 pub(crate) const RANGE_CHECKPOINT_BYTES: u64 = 4 * 1024 * 1024;
 pub(crate) const RANGE_FULL_FAILURE_LIMIT: u32 = 1;
 #[cfg(not(test))]
@@ -41,11 +63,15 @@ pub(crate) const RANGE_JOURNAL_MAX_BYTES: u64 = 16 * 1024;
 pub(crate) const RANGE_REDUCED_CONCURRENCY: usize = 2;
 pub(crate) const RANGE_REDUCED_FAILURE_LIMIT: u32 = 3;
 pub(crate) const RANGE_SPLITTING_DISABLE_THRESHOLD: u32 = 2;
-pub(crate) const SEGMENTED_DOWNLOAD_THRESHOLD: u64 = 4 * 1024 * 1024;
+/// Broadband links benefit from two connections even on 2–4 MiB files.
+pub(crate) const SEGMENTED_DOWNLOAD_THRESHOLD: u64 = 2 * 1024 * 1024;
 pub(crate) const SEGMENT_EXPANSION_INTERVAL: Duration =
     Duration::from_millis(1500);
 pub(crate) const SEGMENT_EXPANSION_SAMPLE_COUNT: usize = 3;
+pub(crate) const SEGMENT_EXPANSION_GAIN_PERCENT: u128 = 115;
+pub(crate) const SEGMENT_EXPANSION_RETRY_SPEED_PERCENT: u128 = 50;
 pub(crate) const SEGMENT_RETRY_ATTEMPTS: usize = 3;
+pub(crate) const SEGMENT_RECOVERY_ROUNDS: usize = 2;
 #[cfg(not(test))]
 pub(crate) const TAIL_HEDGE_IDLE_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) const TAIL_HEDGE_MIN_REMAINING: u64 = 16 * 1024 * 1024;
@@ -68,14 +94,14 @@ pub(crate) const CONNECTION_GROWTH_FACTOR: usize = 2;
 pub(crate) const CONNECTION_STABILITY_WINDOW: Duration =
     Duration::from_millis(500);
 pub(crate) const INITIAL_CONNECTION_TARGET: usize = 4;
-pub(crate) const MAX_ASSET_H2_STREAMS_PER_AUTHORITY: usize = 24;
-pub(crate) const MAX_CONNECTIONS_PER_AUTHORITY: usize = 32;
+pub(crate) const MAX_ASSET_H2_STREAMS_PER_AUTHORITY: usize = 32;
+pub(crate) const MAX_CONNECTIONS_PER_AUTHORITY: usize = 64;
 pub(crate) const MAX_CONNECTION_TARGET: usize = 64;
 pub(crate) const MAX_H2_STREAMS_PER_AUTHORITY: usize = 256;
 pub(crate) const MAX_PHYSICAL_DOWNLOAD_CONNECTIONS: usize = 256;
 
 /// HTTP/2 transport, receive flow control and asset batches.
-pub(crate) const ASSET_BATCH_CONCURRENCY: usize = 128;
+pub(crate) const ASSET_BATCH_CONCURRENCY: usize = 512;
 pub(crate) const ASSET_BATCH_RETRY_PASSES: usize = 3;
 pub(crate) const ASSET_RESOURCE_WAIT_TIMEOUT: Duration =
     Duration::from_secs(30);
@@ -100,7 +126,7 @@ pub(crate) const H2_LARGE_PREFERRED_SPEED_RATIO: f64 = 1.25;
 pub(crate) const H2_MEDIUM_FILE_LIMIT: u64 = 4 * 1024 * 1024;
 pub(crate) const H2_MIN_SUCCESS_SAMPLES: u32 = 2;
 pub(crate) const H2_PREFERRED_SPEED_RATIO: f64 = 1.1;
-pub(crate) const H2_RANGE_FILE_THRESHOLD: u64 = 4 * 1024 * 1024;
+pub(crate) const H2_RANGE_FILE_THRESHOLD: u64 = 2 * 1024 * 1024;
 pub(crate) const H2_RANGE_MAX_WORKERS: usize = 8;
 pub(crate) const H2_RANGE_RETRY_ATTEMPTS: usize = 4;
 pub(crate) const H2_RANGE_RETRY_DELAY_MS: u64 = 100;
@@ -113,6 +139,8 @@ pub(crate) const STREAM_RECV_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Disk admission, pressure sampling and output buffering.
 pub(crate) const HDD_RANGE_CONCURRENCY: usize = 1;
+pub(crate) const HTTP1_SSD_RANGE_CONCURRENCY: usize = 64;
+pub(crate) const HTTP1_UNKNOWN_DISK_RANGE_CONCURRENCY: usize = 32;
 pub(crate) const LOCAL_CPU_PRESSURE_PERCENT: u32 = 95;
 pub(crate) const LOCAL_FALLBACK_WRITE_CONCURRENCY: usize = 4;
 pub(crate) const LOCAL_PRESSURE_SAMPLE_TTL: Duration = Duration::from_secs(10);
@@ -166,7 +194,7 @@ pub(crate) const FILE_TRANSFER_FIRST_BYTE_TIMEOUT: Duration =
     Duration::from_secs(20);
 #[cfg(not(test))]
 pub(crate) const FILE_TRANSFER_READ_TIMEOUT: Duration = Duration::from_secs(60);
-pub(crate) const FILE_VALIDATION_CONCURRENCY: usize = 4;
+pub(crate) const FILE_VALIDATION_CONCURRENCY: usize = 8;
 pub(crate) const HTTPS_PORT: u16 = 443;
 #[cfg(not(test))]
 pub(crate) const JOB_PROBE_WINDOW: Duration = Duration::from_secs(5 * 60);
@@ -178,11 +206,14 @@ pub(crate) const MAX_FAILURE_COOLDOWN: Duration = Duration::from_secs(1);
 pub(crate) const MAX_H2_RANGES_PER_FILE: usize = 16;
 pub(crate) const MAX_REDIRECT_LOCATION_BYTES: usize = 8 * 1024;
 pub(crate) const MAX_TASK_PROBE_STATES: usize = 64;
+/// MCIM re-checks every cached entry at least daily: its status page buckets
+/// freshness at 2 h and 24 h, and tags refresh once a day. An entry older than
+/// two days means its refresh has stalled, which the MCIM guide warns upstream
+/// risk control can cause.
+pub(crate) const MCIM_STALE_AFTER: Duration =
+    Duration::from_secs(2 * 24 * 60 * 60);
 pub(crate) const METADATA_ATTEMPT_BUDGET: usize = 4;
-// Cold mirror proxy fetches (e.g. a loader maven index the mirror has not
-// cached yet) can take well over ten seconds before the upstream settles;
-// the budget covers that while still bounding failed requests.
-pub(crate) const METADATA_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const METADATA_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 #[cfg(not(test))]
 pub(crate) const METADATA_HEDGE_DELAY: Duration = Duration::from_secs(2);
 pub(crate) const MINECRAFT_DOWNLOAD_PROGRESS_MIN_BYTES: u64 = 256 * 1024;
@@ -299,7 +330,9 @@ pub(crate) const ENDPOINT_VALIDATION_CONCURRENCY: usize = 3;
 pub(crate) const ENDPOINT_VALIDATION_TIMEOUT: Duration = Duration::from_secs(3);
 pub(crate) const FASTLY_CATALOG_LIFETIME: Duration =
     Duration::from_secs(90 * 24 * 60 * 60);
-pub(crate) const FASTLY_CATALOG_VERSION: u32 = 1;
+pub(crate) const FASTLY_CATALOG_VERSION: u32 = 2;
+pub(crate) const FASTLY_ATLAS_SEED_PREFIXES: [[u8; 3]; 3] =
+    [[146, 75, 21], [146, 75, 49], [146, 75, 25]];
 pub(crate) const FASTLY_POOL_THIRD_OCTETS: [u8; 4] = [1, 65, 129, 193];
 pub(crate) const FASTLY_REVIEWED_UNIX_SECONDS: u64 = 1_792_540_800;
 pub(crate) const FASTLY_SEED_PREFIXES: [[u8; 3]; 3] =
@@ -308,6 +341,8 @@ pub(crate) const FASTLY_SEED_PREFIXES: [[u8; 3]; 3] =
 /// Installation download pipelines and content finalization.
 pub(crate) const AGGREGATE_FAILURE_PATH_CHAR_LIMIT: usize = 160;
 pub(crate) const AGGREGATE_FAILURE_PATH_LIMIT: usize = 3;
+pub(crate) const AUTO_RETRY_BACKOFF_DELAYS: [Duration; 2] =
+    [Duration::from_secs(1), Duration::from_secs(2)];
 pub(crate) const AUTO_RETRY_PASSES: usize = 2;
 pub(crate) const CONTENT_CHECKPOINT_FILE_COUNT: usize = 25;
 pub(crate) const CONTENT_CHECKPOINT_INTERVAL: Duration = Duration::from_secs(2);
@@ -325,7 +360,7 @@ pub(crate) const LIVE_PROGRESS_EMIT_INTERVAL: Duration =
     Duration::from_millis(100);
 pub(crate) const LIVE_PROGRESS_MAX_WAIT: Duration = Duration::from_secs(1);
 pub(crate) const LIVE_PROGRESS_MIN_BYTES: u64 = 64 * 1024;
-pub(crate) const MAX_CONCURRENT_INSTALL_JOBS: usize = 1;
+pub(crate) const MAX_CONCURRENT_INSTALL_JOBS: usize = 2;
 pub(crate) const MAX_PACK_FILE_DOWNLOAD_CONCURRENCY: usize = 4;
 pub(crate) const MODPACK_DATABASE_BATCH_SIZE: usize = 25;
 pub(crate) const MODPACK_DATABASE_FLUSH_INTERVAL: Duration =
@@ -343,25 +378,9 @@ pub(crate) const PROGRESS_GRANULARITY: u64 = 1024 * 1024;
 /// Origin hosts, repositories and download URL components.
 pub(crate) const ALIYUN_MAVEN_BASE_URL: &str =
     "https://maven.aliyun.com/repository/public";
-pub(crate) const TUNA_MAVEN_BASE_URL: &str =
-    "https://mirrors.tuna.tsinghua.edu.cn/maven";
-pub(crate) const USTC_MAVEN_BASE_URL: &str =
-    "https://mirrors.ustc.edu.cn/maven/repository/maven-central";
-pub(crate) const HUAWEI_MAVEN_BASE_URL: &str =
-    "https://mirrors.huaweicloud.com/repository/maven";
 pub(crate) const BMCLAPI_BASE_URL: &str = "https://bmclapi2.bangbang93.com";
-/// Self-hosted BMCLAPI-compatible mirror with full Minecraft metadata,
-/// assets and Maven coverage. Preferred over other mirrors when healthy.
-pub(crate) const MCMIRROR_BASE_URL: &str = "https://mirror.minguncle.cn";
-/// University-hosted BMCLAPI Maven trees. They mirror loader artifacts
-/// (Forge/Fabric/NeoForge) but not Mojang's own library jars, so they are
-/// only used for loader Maven paths.
-pub(crate) const HIT_MAVEN_BASE_URL: &str = "https://mirrors.hit.edu.cn";
-pub(crate) const NJU_MAVEN_BASE_URL: &str = "https://mirror.nju.edu.cn";
-pub(crate) const SJTU_MAVEN_BASE_URL: &str = "https://mirror.sjtu.edu.cn";
-pub(crate) const NYIST_MAVEN_BASE_URL: &str = "https://mirror.nyist.edu.cn";
-pub(crate) const HA_MAVEN_BASE_URL: &str = "https://mirrors.ha.edu.cn";
 pub(crate) const CURSEFORGE_API_HOST: &str = "api.curseforge.com";
+pub(crate) const CURSEFORGE_API_V1_PREFIX: &str = "/v1/";
 pub(crate) const CURSEFORGE_EDGE_HOST: &str = "edge.forgecdn.net";
 pub(crate) const FABRIC_MAVEN: &str = "https://maven.fabricmc.net";
 pub(crate) const FETCH_MAVEN: &str = "/maven/";
@@ -376,7 +395,10 @@ pub(crate) const LIBRARIES_MAVEN: &str = "https://libraries.minecraft.net";
 pub(crate) const MACHINA_LWJGL_RELEASE: &str = "https://github.com/MinecraftMachina/lwjgl/releases/download/2.9.4-20150209-mmachina.2/";
 pub(crate) const MAVEN_CENTRAL: &str = "https://repo.maven.apache.org/maven2";
 pub(crate) const MCIM_BASE_URL: &str = "https://mod.mcimirror.top";
+pub(crate) const MCIM_CURSEFORGE_PREFIX: &str = "/curseforge";
+pub(crate) const MCIM_MODRINTH_PREFIX: &str = "/modrinth";
 pub(crate) const MODRINTH_API_HOST: &str = "api.modrinth.com";
+pub(crate) const MODRINTH_API_V2_PREFIX: &str = "/v2/";
 pub(crate) const MODRINTH_CDN_AUTHORITY: &str = "cdn.modrinth.com:443";
 pub(crate) const MODRINTH_CDN_HOST: &str = "cdn.modrinth.com";
 pub(crate) const MODRINTH_CDN_ORIGIN: &str = "https://cdn.modrinth.com/";
@@ -432,6 +454,7 @@ pub(crate) const DIAGNOSTICS_PROXY_INELIGIBLE: &str = "proxy_ineligible";
 pub(crate) const DIAGNOSTICS_RANGE: &str = "range";
 pub(crate) const DIAGNOSTICS_RANGE_UNSUPPORTED: &str = "range_unsupported";
 pub(crate) const DIAGNOSTICS_RESOLVE: &str = "resolve";
+pub(crate) const DIAGNOSTICS_RESOURCE_WAIT: &str = "resource_wait";
 pub(crate) const DIAGNOSTICS_ROLLBACK: &str = "rollback";
 pub(crate) const DIAGNOSTICS_RULE_INELIGIBLE: &str = "rule_ineligible";
 pub(crate) const DIAGNOSTICS_SELECTED: &str = "selected";
@@ -486,9 +509,6 @@ pub(crate) const FASTLY_KNOWN_CNAME: &str = "72b69f.atlas.fastly.net";
 pub(crate) const FETCH_ABORT: &str = "abort";
 pub(crate) const FETCH_ACTIVE_SEGMENT_BODY: &str = "active segment body";
 pub(crate) const FETCH_ALIYUN: &str = "aliyun";
-pub(crate) const FETCH_TUNA: &str = "tuna";
-pub(crate) const FETCH_USTC: &str = "ustc";
-pub(crate) const FETCH_HUAWEI: &str = "huawei";
 pub(crate) const FETCH_ALTERNATE: &str = "alternate";
 pub(crate) const FETCH_API: &str = "API";
 pub(crate) const FETCH_AUTHORIZATION: &str = "authorization";
@@ -496,14 +516,6 @@ pub(crate) const FETCH_AXOLOTL_RETRY: &str = "axolotl_retry";
 pub(crate) const FETCH_BMCLAPI: &str = "bmclapi";
 pub(crate) const FETCH_BMCLAPI2_BANGBANG93_COM: &str =
     "bmclapi2.bangbang93.com";
-pub(crate) const FETCH_MCMIRROR: &str = "mcmirror";
-pub(crate) const FETCH_CAMPUS: &str = "campus";
-pub(crate) const FETCH_MIRROR_MINGUNCLE_CN: &str = "mirror.minguncle.cn";
-pub(crate) const FETCH_MIRRORS_HIT_EDU_CN: &str = "mirrors.hit.edu.cn";
-pub(crate) const FETCH_MIRROR_NJU_EDU_CN: &str = "mirror.nju.edu.cn";
-pub(crate) const FETCH_MIRROR_SJTU_EDU_CN: &str = "mirror.sjtu.edu.cn";
-pub(crate) const FETCH_MIRROR_NYIST_EDU_CN: &str = "mirror.nyist.edu.cn";
-pub(crate) const FETCH_MIRRORS_HA_EDU_CN: &str = "mirrors.ha.edu.cn";
 pub(crate) const FETCH_BYTES: &str = "bytes ";
 pub(crate) const FETCH_CDN: &str = "CDN";
 pub(crate) const FETCH_CHECKPOINT_RESUME_FAILED_DUE_TO_LOCAL_I_O: &str =
@@ -636,7 +648,7 @@ pub(crate) const FETCH_V3_FRIEND: &str = "/v3/friend/";
 pub(crate) const FETCH_V3_FRIENDS: &str = "/v3/friends";
 pub(crate) const FETCH_V3_NOTIFICATION: &str = "/v3/notification";
 pub(crate) const H2_DOWNLOAD_ASSET: &str = "asset";
-pub(crate) const H2_DOWNLOAD_AXOLOTL_LAUNCHER: &str = "WispLauncher";
+pub(crate) const H2_DOWNLOAD_AXOLOTL_LAUNCHER: &str = "Axolotl Launcher";
 pub(crate) const H2_DOWNLOAD_BELOW_EXPECTATION: &str = "below expectation";
 pub(crate) const H2_DOWNLOAD_BYTES_0_0: &str = "bytes=0-0";
 pub(crate) const H2_DOWNLOAD_CONTENT_RANGE: &str = "Content-Range";
@@ -695,8 +707,6 @@ pub(crate) const MODRINTH_CDN_REPLACING_A_VALIDATED_HOSTNAME_PRESERVES_URL_VALID
 pub(crate) const MODRINTH_REDIRECT_HTTPS: &str = "https://";
 pub(crate) const NATIVE_AUTHORITY_IS_TEMPORARILY_USING_HTTP_1_1: &str =
     "authority is temporarily using HTTP/1.1";
-#[allow(dead_code)]
-#[cfg(windows)]
 pub(crate) const NATIVE_AUTOCONFIGURL: &str = "AutoConfigURL";
 pub(crate) const NATIVE_BUDGET_AUTHORITY_BATCH_CONTAINS_ENOUGH_PERMITS: &str =
     "authority batch contains enough permits";
@@ -704,23 +714,14 @@ pub(crate) const NATIVE_BUDGET_GLOBAL_BATCH_CONTAINS_ENOUGH_PERMITS: &str =
     "global batch contains enough permits";
 pub(crate) const NATIVE_BUDGET_REGULAR_BATCH_CONTAINS_ENOUGH_PERMITS: &str =
     "regular batch contains enough permits";
-pub(crate) const NATIVE_CERTIFICATE_POLICY_REQUIRES_THE_REQWEST_TRANSPORT:
-    &str = "certificate policy requires the reqwest transport";
-pub(crate) const NATIVE_CONFIGURED_PROXY_REQUIRES_THE_REQWEST_TRANSPORT: &str =
-    "configured proxy requires the reqwest transport";
 pub(crate) const NATIVE_DOWNLOAD_SOURCE_HAS_BEEN_RETIRED: &str =
     "download source has been retired";
-#[cfg(windows)]
 pub(crate) const NATIVE_PROXYENABLE: &str = "ProxyEnable";
 pub(crate) const NATIVE_REPUTATION_FILE_NAME: &str =
     "native-download-reputation.json";
-#[allow(dead_code)]
 pub(crate) const NATIVE_REPUTATION_TMP: &str = ".tmp";
 pub(crate) const NATIVE_REQUEST_TIMED_OUT_WAITING_FOR_CDN_RESPONSE_CONNECTION_BUDGET: &str = "timed out waiting for CDN response connection budget";
-#[cfg(windows)]
 pub(crate) const NATIVE_SOFTWARE_MICROSOFT_WINDOWS_CURRENTVERSION_INTERNET_SETTINGS: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings";
-pub(crate) const NATIVE_SYSTEM_PROXY_REQUIRES_THE_REQWEST_TRANSPORT: &str =
-    "system proxy requires the reqwest transport";
 pub(crate) const PARTIAL_FILE_SUFFIX: &str = ".part";
 pub(crate) const PROBE_CERTNOTVALIDFORNAME: &str = "certnotvalidforname";
 pub(crate) const PROBE_X_CACHE: &str = "x-cache";
@@ -791,6 +792,19 @@ pub(crate) const H2_POOL_TEST_INVALID_443: &str = "test.invalid:443";
 pub(crate) const JOB_PROBE_WINDOW: Duration = Duration::from_secs(10);
 #[cfg(test)]
 pub(crate) const METADATA_HEDGE_DELAY: Duration = Duration::from_millis(100);
+/// Slow-detection window used by the download fixtures.
+///
+/// `NATIVE_SLOW_REQUIRED_WINDOWS` windows must complete before the policy
+/// probes, so the matching `TEST_SLOW_MIN_FLOW` stays strictly below
+/// `TEST_SLOW_WINDOW * NATIVE_SLOW_REQUIRED_WINDOWS`. Driving both from these
+/// two constants keeps that relation in one place: a test that sets the
+/// minimum flow equal to two windows makes the decision depend on which clock
+/// is read first, and an instrumented run then reports `NoGain` for a
+/// transfer that is genuinely slow.
+#[cfg(test)]
+pub(crate) const TEST_SLOW_WINDOW: Duration = Duration::from_millis(75);
+#[cfg(test)]
+pub(crate) const TEST_SLOW_MIN_FLOW: Duration = Duration::from_millis(100);
 #[cfg(test)]
 pub(crate) const NATIVE_SLOW_IDLE_TIMEOUT: Duration =
     Duration::from_millis(500);

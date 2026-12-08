@@ -1,3 +1,7 @@
+; SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+; SPDX-FileCopyrightText: 2026 Axolotl Team
+; SPDX-License-Identifier: GPL-3.0-only
+
 ; https://nsis.sourceforge.io/ShellExecWait
 !ifndef AXL_INSTALLER_UI_PATH
   !if /FileExists "$%AXOLOTL_INSTALLER_UI_PATH%"
@@ -6,6 +10,8 @@
     !define AXL_INSTALLER_UI_PATH "${__FILEDIR__}\..\..\..\target\release\axolotl-installer-ui.exe"
   !endif
 !endif
+
+!include "${__FILEDIR__}\executable-install.nsh"
 
 !macro AxlCheckReparseRemoved PATH
     System::Call 'kernel32::GetFileAttributes(t "${PATH}") i.r5'
@@ -46,7 +52,7 @@
 
 Var /GLOBAL OldInstallDir
 
-!macro NSIS_HOOK_PREINSTALL
+!macro AxlPrepareUpdatePrivileges
     ; The updater is normally launched silently by the Tauri updater plugin.
     ; A current-user install can still target a protected directory, so elevate
     ; only the in-place update process instead of requiring UAC for first-time
@@ -62,6 +68,10 @@ Var /GLOBAL OldInstallDir
         ${EndIf}
       ${EndIf}
     ${EndIf}
+!macroend
+
+!macro NSIS_HOOK_PREINSTALL
+    !insertmacro AxlPrepareUpdatePrivileges
 
     ; The updater already stops the running process and passes /UPDATE. Do not
     ; run the legacy uninstall/migration path during an in-place update, since
@@ -73,7 +83,7 @@ Var /GLOBAL OldInstallDir
         UserInfo::GetAccountType
         Pop $0
         ${If} $0 != "Admin"
-            MessageBox MB_ICONINFORMATION|MB_OK "An old installation of the Wisp Launcher was detected that requires administrator permission to update from. You will be prompted with an admin prompt shortly."
+            MessageBox MB_ICONINFORMATION|MB_OK "An old installation of the Axolotl Launcher was detected that requires administrator permission to update from. You will be prompted with an admin prompt shortly."
         ${EndIf}
 
         ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""

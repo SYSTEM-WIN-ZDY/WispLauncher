@@ -29,7 +29,8 @@ use crate::util::download::constants::{
     RANGE_REDUCED_CONCURRENCY, RANGE_REDUCED_FAILURE_LIMIT,
     REASSIGNABLE_FIRST_BYTE_TIMEOUT, SEGMENT_EXPANSION_GAIN_PERCENT,
     SEGMENT_EXPANSION_RETRY_SPEED_PERCENT, SEGMENT_EXPANSION_SAMPLE_COUNT,
-    SEGMENTED_DOWNLOAD_THRESHOLD, TAIL_HEDGE_IDLE_TIMEOUT, TAIL_SPLIT_PERCENT,
+    SEGMENTED_DOWNLOAD_THRESHOLD, TAIL_HEDGE_IDLE_TIMEOUT,
+    TAIL_MIN_SPLIT_BYTES, TAIL_SPLIT_PERCENT,
 };
 use crate::util::download_manager::SpeedSnapshot;
 use parking_lot::Mutex;
@@ -84,6 +85,13 @@ impl DownloadRange {
 
     pub(crate) fn split_tail(&self, index: usize) -> Option<Self> {
         self.split_tail_at_size(index, DOWNLOAD_PROGRESS_MIN_BYTES, false)
+    }
+
+    /// Rescue a straggler at the very end of a download by taking a slice down
+    /// to `TAIL_MIN_SPLIT_BYTES`. Callers must only invoke this while a genuine
+    /// slower segment exists, otherwise idle workers cascade-split tiny peers.
+    pub(crate) fn split_tail_micro(&self, index: usize) -> Option<Self> {
+        self.split_tail_at_size(index, TAIL_MIN_SPLIT_BYTES, true)
     }
 
     pub(crate) fn split_remaining_in_half(

@@ -1,21 +1,30 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
+use super::content_file_operations;
 use super::sync_content_files::{instance_content_root, join_content_path};
 use crate::api::content_search::{
     chinese_file_title_for_modrinth_slug, localized_content_file_name,
 };
+use crate::install::critical_section;
 use crate::state::instances::{
     ContentOwnershipKind, ContentRequirement, ContentSourceKind, Instance,
     InstanceFile, PackMember, PackMemberMaterializationState,
     PackMemberOverrideKind,
     adapters::{
         filesystem::project_type_from_relative_path,
-        sqlite::{content_rows, instance_rows},
+        sqlite::{
+            content_entries, content_store_files, files, instance_rows,
+            pack_members, rollback_journals,
+        },
     },
 };
 use crate::state::{
     CacheBehaviour, CacheValue, CachedEntry, CachedFileHash, ContentProvider,
     ContentProviderRef, CurseForgeFileId, CurseForgeProjectId, Dependency,
     DependencyType, KnownModrinthFile, ModLoader, ModrinthProjectId,
-    ModrinthVersionId, Project, ProjectType, State, Version, cache_file_hash,
+    ModrinthVersionId, Project, ProjectType, State, Version,
 };
 use crate::util::fetch::{
     self, ContentValidation, DownloadMeta, DownloadReason, DownloadRequest,
@@ -39,6 +48,8 @@ use tracing::warn;
 use zip::CompressionMethod;
 use zip::write::SimpleFileOptions;
 
+use crate::state::instances::adapters::sqlite::{content_sets, write_guards};
+
 pub(crate) struct ContentScope {
     pub instance: Instance,
     pub content_set_id: String,
@@ -46,6 +57,7 @@ pub(crate) struct ContentScope {
 
 #[derive(Clone, Debug)]
 pub(crate) struct ToggledContentEntry {
+    pub revision: u64,
     pub content_id: String,
     pub path: String,
     pub enabled: bool,
@@ -114,7 +126,7 @@ impl ContentMetadataProvider for CachedEntryContentProvider<'_> {
             &ModrinthVersionId::new(version_id.to_string())
                 .map_err(resolve_provider_error)?,
             self.cache_behaviour,
-            &self.state.pool,
+            self.state.cache_pool(),
             &self.state.api_semaphore,
         )
         .await
@@ -131,7 +143,7 @@ impl ContentMetadataProvider for CachedEntryContentProvider<'_> {
             &ModrinthProjectId::new(project_id.to_string())
                 .map_err(resolve_provider_error)?,
             self.cache_behaviour,
-            &self.state.pool,
+            self.state.cache_pool(),
             &self.state.api_semaphore,
         )
         .await
@@ -254,6 +266,45 @@ pub(crate) async fn resolve_update_plan(
     .await
 }
 
+async fn enrich_install_plan_metadata(
+    plan: &mut ResolveContentPlan,
+    cache_behaviour: Option<CacheBehaviour>,
+    state: &State,
+) -> crate::Result<()> {
+    let project_ids: Vec<ModrinthProjectId> =
+        std::iter::once(&plan.primary.project_id)
+            .chain(plan.dependencies.iter().map(|d| &d.project_id))
+            .filter_map(|id| ModrinthProjectId::new(id.clone()).ok())
+            .collect();
+
+    if !project_ids.is_empty() {
+        let projects = CachedEntry::get_project_many(
+            &project_ids,
+            cache_behaviour,
+            state.cache_pool(),
+            &state.api_semaphore,
+        )
+        .await?;
+
+        let project_map: HashMap<String, &Project> =
+            projects.iter().map(|p| (p.id.clone(), p)).collect();
+
+        let enrich = |rc: &mut ResolvedContent| {
+            let meta = rc.metadata.get_or_insert_with(Default::default);
+            if let Some(project) = project_map.get(&rc.project_id) {
+                meta.title = Some(project.title.clone());
+                meta.icon_url = project.icon_url.clone();
+            }
+        };
+
+        enrich(&mut plan.primary);
+        for dep in &mut plan.dependencies {
+            enrich(dep);
+        }
+    }
+    Ok(())
+}
+
 async fn resolve_install_plan_with_cache(
     instance_id: &str,
     request: InstanceInstallProjectRequest,
@@ -262,7 +313,7 @@ async fn resolve_install_plan_with_cache(
     state: &State,
 ) -> crate::Result<ResolveContentPlan> {
     let content_set =
-        content_rows::get_applied_content_set(instance_id, &state.pool)
+        content_sets::get_applied_content_set(instance_id, &state.pool)
             .await?
             .ok_or_else(|| {
                 crate::ErrorKind::InputError(format!(
@@ -304,40 +355,7 @@ async fn resolve_install_plan_with_cache(
     .await
     .map_err(resolver_error)?;
 
-    // Enrich plan with project-level metadata from cache
-    {
-        let project_ids: Vec<ModrinthProjectId> =
-            std::iter::once(&plan.primary.project_id)
-                .chain(plan.dependencies.iter().map(|d| &d.project_id))
-                .filter_map(|id| ModrinthProjectId::new(id.clone()).ok())
-                .collect();
-
-        if !project_ids.is_empty() {
-            let projects = CachedEntry::get_project_many(
-                &project_ids,
-                cache_behaviour,
-                &state.pool,
-                &state.api_semaphore,
-            )
-            .await?;
-
-            let project_map: HashMap<String, &Project> =
-                projects.iter().map(|p| (p.id.clone(), p)).collect();
-
-            let enrich = |rc: &mut ResolvedContent| {
-                let meta = rc.metadata.get_or_insert_with(Default::default);
-                if let Some(project) = project_map.get(&rc.project_id) {
-                    meta.title = Some(project.title.clone());
-                    meta.icon_url = project.icon_url.clone();
-                }
-            };
-
-            enrich(&mut plan.primary);
-            for dep in &mut plan.dependencies {
-                enrich(dep);
-            }
-        }
-    }
+    enrich_install_plan_metadata(&mut plan, cache_behaviour, state).await?;
 
     Ok(plan)
 }
@@ -374,40 +392,7 @@ pub(crate) async fn resolve_install_plan_for_target_with_policy(
     .await
     .map_err(resolver_error)?;
 
-    // Enrich plan with project-level metadata from cache
-    {
-        let project_ids: Vec<ModrinthProjectId> =
-            std::iter::once(&plan.primary.project_id)
-                .chain(plan.dependencies.iter().map(|d| &d.project_id))
-                .filter_map(|id| ModrinthProjectId::new(id.clone()).ok())
-                .collect();
-
-        if !project_ids.is_empty() {
-            let projects = CachedEntry::get_project_many(
-                &project_ids,
-                cache_behaviour,
-                &state.pool,
-                &state.api_semaphore,
-            )
-            .await?;
-
-            let project_map: HashMap<String, &Project> =
-                projects.iter().map(|p| (p.id.clone(), p)).collect();
-
-            let enrich = |rc: &mut ResolvedContent| {
-                let meta = rc.metadata.get_or_insert_with(Default::default);
-                if let Some(project) = project_map.get(&rc.project_id) {
-                    meta.title = Some(project.title.clone());
-                    meta.icon_url = project.icon_url.clone();
-                }
-            };
-
-            enrich(&mut plan.primary);
-            for dep in &mut plan.dependencies {
-                enrich(dep);
-            }
-        }
-    }
+    enrich_install_plan_metadata(&mut plan, cache_behaviour, state).await?;
 
     Ok(plan)
 }
@@ -498,7 +483,7 @@ async fn resolved_content_file_size(
     let version = CachedEntry::get_version(
         &ModrinthVersionId::new(content.version_id.clone())?,
         None,
-        &state.pool,
+        state.cache_pool(),
         &state.api_semaphore,
     )
     .await?
@@ -527,7 +512,7 @@ pub(crate) async fn switch_project_version_with_dependencies_preserving_name(
     let version = CachedEntry::get_version(
         &ModrinthVersionId::new(version_id.to_string())?,
         Some(CacheBehaviour::MustRevalidate),
-        &state.pool,
+        state.cache_pool(),
         &state.api_semaphore,
     )
     .await?
@@ -557,7 +542,7 @@ pub(crate) async fn switch_project_version_with_dependencies_preserving_name(
         Some(current_version_id) => CachedEntry::get_version(
             &ModrinthVersionId::new(current_version_id.to_string())?,
             Some(CacheBehaviour::MustRevalidate),
-            &state.pool,
+            state.cache_pool(),
             &state.api_semaphore,
         )
         .await?
@@ -672,7 +657,7 @@ pub(crate) async fn prepare_modrinth_content_change_action(
     let version = CachedEntry::get_version(
         &ModrinthVersionId::new(action.target_release_id.clone())?,
         None,
-        &state.pool,
+        state.cache_pool(),
         &state.api_semaphore,
     )
     .await?
@@ -706,7 +691,7 @@ pub(crate) async fn prepare_modrinth_content_change_action(
         Some(version_id) => CachedEntry::get_version(
             &ModrinthVersionId::new(version_id.to_string())?,
             None,
-            &state.pool,
+            state.cache_pool(),
             &state.api_semaphore,
         )
         .await?
@@ -725,7 +710,7 @@ pub(crate) async fn prepare_modrinth_content_change_action(
             current_path,
             current_provider_file_name.as_deref(),
             &target_provider_file_name,
-            &state.pool,
+            state,
         )
         .await?,
     );
@@ -818,9 +803,7 @@ pub(crate) fn preserved_update_relative_path(
         .strip_suffix(".disabled")
         .unwrap_or(current_name);
     let replacement = match old_provider_file_name.as_deref() {
-        Some(old_name) if current_base == old_name => {
-            new_provider_file_name.to_string()
-        }
+        Some(old_name) if current_base == old_name => new_provider_file_name,
         Some(old_name)
             if !old_name.is_empty()
                 && current_base.match_indices(old_name).count() == 1 =>
@@ -857,13 +840,13 @@ pub(crate) fn preserved_update_relative_path(
     Ok(relative_path)
 }
 
-async fn configured_update_relative_path(
+pub(crate) async fn configured_update_relative_path(
     current_path: &str,
     old_name: Option<&str>,
     new_name: &str,
-    pool: &sqlx::SqlitePool,
+    state: &State,
 ) -> crate::Result<String> {
-    let settings = crate::state::Settings::get(pool).await?;
+    let settings = crate::state::Settings::get(&state.data).await?;
     let current_name = current_path.rsplit('/').next().unwrap_or(current_path);
     let current_name = current_name
         .strip_suffix(".disabled")
@@ -891,7 +874,7 @@ pub(crate) async fn finalize_updated_project_path(
         old_path,
         old_provider_file_name,
         new_provider_file_name,
-        &state.pool,
+        state,
     )
     .await?;
     let mut old_archived = false;
@@ -946,7 +929,7 @@ pub(crate) async fn finalize_updated_project_path(
     Ok(final_path)
 }
 
-async fn rename_project_file(
+pub(crate) async fn rename_project_file(
     instance_id: &str,
     current_path: &str,
     new_path: &str,
@@ -1006,15 +989,16 @@ async fn add_resolved_content_with_progress(
     .await?;
     if auto_dependency {
         let scope = resolve_content_scope(instance_id, None, state).await?;
-        if let Some(entry) = content_rows::get_content_entry_by_relative_path(
-            &scope.content_set_id,
-            &path,
-            &state.pool,
-        )
-        .await?
+        if let Some(entry) =
+            content_entries::get_content_entry_by_relative_path(
+                &scope.content_set_id,
+                &path,
+                &state.pool,
+            )
+            .await?
         {
             let _database_permit = state.acquire_install_db_permit().await?;
-            content_rows::set_content_entry_auto_dependency(
+            content_entries::set_content_entry_auto_dependency(
                 &entry.id,
                 true,
                 &state.pool,
@@ -1060,7 +1044,12 @@ pub(crate) async fn persist_resolved_plan_dependency_edges(
         .chain(plan.dependencies.iter())
         .collect::<Vec<_>>();
 
-    let mut tx = state.pool.begin().await?;
+    let (mut tx, tx_diagnostics) =
+        crate::state::store::lock_diagnostics::begin(
+            &state.pool,
+            "BEGIN IMMEDIATE",
+        )
+        .await?;
     for (index, dependency) in plan.dependencies.iter().enumerate() {
         let Some(parent) = dependency
             .dependent_on_version_id
@@ -1081,7 +1070,7 @@ pub(crate) async fn persist_resolved_plan_dependency_edges(
             continue;
         };
         let Some(parent_entry) =
-            content_rows::get_content_entry_by_relative_path(
+            content_entries::get_content_entry_by_relative_path(
                 &scope.content_set_id,
                 parent_path,
                 &state.pool,
@@ -1091,7 +1080,7 @@ pub(crate) async fn persist_resolved_plan_dependency_edges(
             continue;
         };
         let Some(child_entry) =
-            content_rows::get_content_entry_by_relative_path(
+            content_entries::get_content_entry_by_relative_path(
                 &scope.content_set_id,
                 &paths[index + 1],
                 &state.pool,
@@ -1101,7 +1090,7 @@ pub(crate) async fn persist_resolved_plan_dependency_edges(
             continue;
         };
         let now = chrono::Utc::now();
-        content_rows::upsert_content_dependency_edge_in_transaction(
+        content_entries::upsert_content_dependency_edge_in_transaction(
             &crate::state::instances::ContentDependencyEdge {
                 id: format!("content-dependency:{}", uuid::Uuid::new_v4()),
                 content_set_id: scope.content_set_id.clone(),
@@ -1149,7 +1138,7 @@ pub(crate) async fn persist_resolved_plan_dependency_edges(
             continue;
         };
         let Some(parent_entry) =
-            content_rows::get_content_entry_by_relative_path(
+            content_entries::get_content_entry_by_relative_path(
                 &scope.content_set_id,
                 parent_path,
                 &state.pool,
@@ -1162,7 +1151,7 @@ pub(crate) async fn persist_resolved_plan_dependency_edges(
             continue;
         };
         let Some(child_entry) =
-            content_rows::get_content_entry_by_provider_ref(
+            content_entries::get_content_entry_by_provider_ref(
                 &scope.content_set_id,
                 crate::state::ContentProvider::Modrinth,
                 &skipped.project_id,
@@ -1174,7 +1163,7 @@ pub(crate) async fn persist_resolved_plan_dependency_edges(
             continue;
         };
         let now = chrono::Utc::now();
-        content_rows::upsert_content_dependency_edge_in_transaction(
+        content_entries::upsert_content_dependency_edge_in_transaction(
             &crate::state::instances::ContentDependencyEdge {
                 id: format!("content-dependency:{}", uuid::Uuid::new_v4()),
                 content_set_id: scope.content_set_id.clone(),
@@ -1196,7 +1185,8 @@ pub(crate) async fn persist_resolved_plan_dependency_edges(
         )
         .await?;
     }
-    tx.commit().await?;
+    tx_diagnostics.observe("commit_wait", tx.commit()).await?;
+    tx_diagnostics.complete("committed");
     drop(database_permit);
     Ok(())
 }
@@ -1206,6 +1196,11 @@ pub(crate) async fn resolve_content_scope(
     content_set_id: Option<&str>,
     state: &State,
 ) -> crate::Result<ContentScope> {
+    crate::state::store::compatibility::ensure_instance_supported(
+        &state.pool,
+        instance_id,
+    )
+    .await?;
     let instance = instance_rows::get_instance_by_id(instance_id, &state.pool)
         .await?
         .ok_or_else(|| {
@@ -1431,7 +1426,6 @@ async fn download_project_version_with_reporting(
         request,
         &prepared.path,
         &state.download_semaphore,
-        &state.pool,
         progress,
     )
     .await?;
@@ -1499,7 +1493,7 @@ pub(crate) async fn prepare_version_download(
 ) -> crate::Result<PreparedVersionDownload> {
     let scope = resolve_content_scope(instance_id, None, state).await?;
     let content_set =
-        content_rows::get_content_set(&scope.content_set_id, &state.pool)
+        content_sets::get_content_set(&scope.content_set_id, &state.pool)
             .await?
             .ok_or_else(|| {
                 crate::ErrorKind::InputError(format!(
@@ -1510,7 +1504,7 @@ pub(crate) async fn prepare_version_download(
     let version = CachedEntry::get_version(
         &ModrinthVersionId::new(version_id.to_string())?,
         None,
-        &state.pool,
+        state.cache_pool(),
         &state.api_semaphore,
     )
     .await?
@@ -1580,12 +1574,13 @@ pub(crate) async fn resolve_content_install_relative_path(
     instance_id: &str,
     original_relative_path: String,
     localized_candidate: Option<String>,
-    pool: &sqlx::SqlitePool,
+    resource_chinese_filenames: Option<bool>,
+    state: &State,
 ) -> crate::Result<String> {
-    if content_rows::get_instance_file_by_relative_path(
+    if files::get_instance_file_by_relative_path(
         instance_id,
         &original_relative_path,
-        pool,
+        &state.pool,
     )
     .await?
     .is_some()
@@ -1595,20 +1590,25 @@ pub(crate) async fn resolve_content_install_relative_path(
     let Some(localized_candidate) = localized_candidate else {
         return Ok(original_relative_path);
     };
-    if content_rows::get_instance_file_by_relative_path(
+    if files::get_instance_file_by_relative_path(
         instance_id,
         &localized_candidate,
-        pool,
+        &state.pool,
     )
     .await?
     .is_some()
     {
         return Ok(localized_candidate);
     }
-    if crate::state::Settings::get(pool)
-        .await?
-        .resource_chinese_filenames
-    {
+    let resource_chinese_filenames = match resource_chinese_filenames {
+        Some(value) => value,
+        None => {
+            crate::state::Settings::get(&state.data)
+                .await?
+                .resource_chinese_filenames
+        }
+    };
+    if resource_chinese_filenames {
         return Ok(localized_candidate);
     }
     Ok(original_relative_path)
@@ -1619,19 +1619,16 @@ pub(crate) async fn resolve_content_install_relative_path(
 async fn modrinth_chinese_file_name_candidate(
     project_id: &str,
     file_name: &str,
+    resource_chinese_filenames: bool,
     state: &State,
 ) -> Option<String> {
-    if !crate::state::Settings::get(&state.pool)
-        .await
-        .ok()?
-        .resource_chinese_filenames
-    {
+    if !resource_chinese_filenames {
         return None;
     }
     let project = CachedEntry::get_project(
         &ModrinthProjectId::new(project_id.to_string()).ok()?,
         None,
-        &state.pool,
+        state.cache_pool(),
         &state.api_semaphore,
     )
     .await
@@ -1655,74 +1652,53 @@ pub(crate) async fn add_downloaded_project_version(
         )
         .await?;
 
-    let DownloadedProjectVersion {
-        file_name,
-        path,
-        sha1,
-        size,
-        project_type,
-        project_id,
-        version_id,
-    } = downloaded;
+    let file_name = &downloaded.file_name;
+    let project_type = downloaded.project_type;
+    let project_id = &downloaded.project_id;
     let scope = resolve_content_scope(instance_id, None, state).await?;
+    let resource_chinese_filenames = if project_type == ProjectType::Mod {
+        None
+    } else {
+        crate::state::Settings::get(&state.data)
+            .await
+            .ok()
+            .map(|settings| settings.resource_chinese_filenames)
+    };
     let localized_candidate = if project_type == ProjectType::Mod {
         None
     } else {
-        modrinth_chinese_file_name_candidate(&project_id, &file_name, state)
-            .await
-            .map(|file_name| {
-                format!("{}/{}", project_type.get_folder(), file_name)
-            })
+        modrinth_chinese_file_name_candidate(
+            project_id,
+            file_name,
+            resource_chinese_filenames.unwrap_or(false),
+            state,
+        )
+        .await
+        .map(|file_name| format!("{}/{}", project_type.get_folder(), file_name))
     };
     let relative_path = resolve_content_install_relative_path(
         instance_id,
         format!("{}/{}", project_type.get_folder(), file_name),
         localized_candidate,
-        &state.pool,
+        resource_chinese_filenames,
+        state,
     )
     .await?;
     let full_path = join_content_path(
         &instance_full_path(state, &scope.instance),
         &relative_path,
     );
-    let previous_path = materialize_project_download(&path, &full_path).await?;
-    let provider_ref = ContentProviderRef::Modrinth {
-        project_id: ModrinthProjectId::new(project_id.clone())?,
-        version_id: Some(ModrinthVersionId::new(version_id.clone())?),
-    };
-    let record_result = record_project_files_atomic_with_permit(
+    commit_downloaded_project_version(
         instance_id,
-        &[ProjectFileRecord {
-            relative_path: relative_path.clone(),
-            sha1: sha1.clone(),
-            size,
-            project_type,
-            source_kind,
-            ownership_kind,
-            provider_ref: Some(provider_ref),
-            origin: true,
-            known_modrinth_project_id: Some(project_id.clone()),
-            known_modrinth_version_id: Some(version_id.clone()),
-        }],
-        &[],
+        &relative_path,
+        &full_path,
+        downloaded,
+        source_kind,
+        ownership_kind,
         database_permit,
         state,
     )
-    .await;
-    match record_result {
-        Ok(()) => {
-            finalize_project_materialization(previous_path.as_deref()).await?
-        }
-        Err(error) => {
-            restore_project_materialization(
-                &full_path,
-                previous_path.as_deref(),
-            )
-            .await?;
-            return Err(error);
-        }
-    }
-    Ok(relative_path)
+    .await
 }
 
 pub(crate) async fn apply_downloaded_project_version_at_path(
@@ -1740,6 +1716,35 @@ pub(crate) async fn apply_downloaded_project_version_at_path(
             std::time::Duration::from_secs(20),
         )
         .await?;
+    let scope = resolve_content_scope(instance_id, None, state).await?;
+    let full_path = join_content_path(
+        &instance_full_path(state, &scope.instance),
+        relative_path,
+    );
+    commit_downloaded_project_version(
+        instance_id,
+        relative_path,
+        &full_path,
+        downloaded,
+        source_kind,
+        ownership_kind,
+        database_permit,
+        state,
+    )
+    .await
+}
+
+// The caller holds the instance lock and has already resolved the destination.
+async fn commit_downloaded_project_version(
+    instance_id: &str,
+    relative_path: &str,
+    full_path: &Path,
+    downloaded: DownloadedProjectVersion,
+    source_kind: ContentSourceKind,
+    ownership_kind: ContentOwnershipKind,
+    database_permit: Option<tokio::sync::SemaphorePermit<'_>>,
+    state: &State,
+) -> crate::Result<String> {
     let DownloadedProjectVersion {
         path,
         sha1,
@@ -1749,12 +1754,7 @@ pub(crate) async fn apply_downloaded_project_version_at_path(
         version_id,
         ..
     } = downloaded;
-    let scope = resolve_content_scope(instance_id, None, state).await?;
-    let full_path = join_content_path(
-        &instance_full_path(state, &scope.instance),
-        relative_path,
-    );
-    let previous_path = materialize_project_download(&path, &full_path).await?;
+    let previous_path = materialize_project_download(&path, full_path).await?;
     let provider_ref = ContentProviderRef::Modrinth {
         project_id: ModrinthProjectId::new(project_id.clone())?,
         version_id: Some(ModrinthVersionId::new(version_id.clone())?),
@@ -1784,7 +1784,7 @@ pub(crate) async fn apply_downloaded_project_version_at_path(
         }
         Err(error) => {
             restore_project_materialization(
-                &full_path,
+                full_path,
                 previous_path.as_deref(),
             )
             .await?;
@@ -1799,26 +1799,14 @@ pub(crate) async fn content_ownership_for_path(
     project_path: &str,
     state: &State,
 ) -> crate::Result<ContentOwnershipKind> {
-    let ownership = sqlx::query_scalar::<_, String>(
-        "SELECT entry.ownership_kind
-         FROM instance_files file
-         INNER JOIN instance_content_entries entry ON entry.file_id = file.id
-         INNER JOIN instances instance ON instance.id = entry.instance_id
-         WHERE file.instance_id = ? AND file.relative_path = ?
-            AND entry.content_set_id = instance.applied_content_set_id
-         ORDER BY entry.modified_at DESC
-         LIMIT 1",
+    let ownership = content_entries::get_ownership_kind_for_path(
+        instance_id,
+        project_path,
+        &state.pool,
     )
-    .bind(instance_id)
-    .bind(project_path)
-    .fetch_optional(&state.pool)
     .await?;
 
-    ownership
-        .as_deref()
-        .map(ContentOwnershipKind::from_str)
-        .transpose()
-        .map(|ownership| ownership.unwrap_or_default())
+    Ok(ownership.unwrap_or_default())
 }
 
 pub(crate) async fn materialize_project_download(
@@ -1875,6 +1863,17 @@ pub(crate) async fn materialize_project_download_batch(
     let mut records = Vec::with_capacity(downloads.len());
     let mut sources = Vec::with_capacity(downloads.len());
     let mut destinations = std::collections::HashSet::new();
+    let resource_chinese_filenames = if downloads
+        .iter()
+        .any(|download| download.project_type != ProjectType::Mod)
+    {
+        crate::state::Settings::get(&state.data)
+            .await
+            .ok()
+            .map(|settings| settings.resource_chinese_filenames)
+    } else {
+        None
+    };
     for download in downloads {
         let localized = if download.project_type == ProjectType::Mod {
             None
@@ -1882,6 +1881,7 @@ pub(crate) async fn materialize_project_download_batch(
             modrinth_chinese_file_name_candidate(
                 &download.project_id,
                 &download.file_name,
+                resource_chinese_filenames.unwrap_or(false),
                 state,
             )
             .await
@@ -1897,7 +1897,8 @@ pub(crate) async fn materialize_project_download_batch(
                 download.file_name
             ),
             localized,
-            &state.pool,
+            resource_chinese_filenames,
+            state,
         )
         .await?;
         if !destinations.insert(materialization_path_key(&relative_path)) {
@@ -1927,57 +1928,66 @@ pub(crate) async fn materialize_project_download_batch(
             known_modrinth_version_id: Some(download.version_id),
         });
     }
-    let _critical = crate::install::critical_section::enter();
-    let mut materialized = Vec::with_capacity(sources.len());
-    let result: crate::Result<()> = async {
-        for (source, destination) in &sources {
-            let backup =
-                materialize_project_download(source, destination).await?;
-            materialized.push((destination.clone(), backup));
-        }
-        record_project_files_atomic_with_plan(
-            instance_id,
-            &records,
-            Some(database_permit),
-            plan,
-            state,
-        )
-        .await
-    }
-    .await;
-    if let Err(error) = result {
-        let mut rollback_errors = Vec::new();
-        for (destination, backup) in materialized.iter().rev() {
-            if let Err(error) =
-                restore_project_materialization(destination, backup.as_deref())
-                    .await
-            {
-                rollback_errors.push(error.to_string());
+    let work = critical_section::SharedWork::new(
+        async |_access: critical_section::WriteAccess<'_>| -> crate::Result<Vec<String>> {
+            let mut materialized = Vec::with_capacity(sources.len());
+            let result: crate::Result<()> = async {
+                for (source, destination) in &sources {
+                    let backup =
+                        materialize_project_download(source, destination).await?;
+                    materialized.push((destination.clone(), backup));
+                }
+                record_project_files_atomic_with_plan(
+                    instance_id,
+                    &records,
+                    Some(database_permit),
+                    plan,
+                    state,
+                )
+                .await
             }
-        }
-        if !rollback_errors.is_empty() {
-            return Err(crate::ErrorKind::OtherError(format!(
-                "{error}; file rollback failed: {}",
-                rollback_errors.join("; ")
-            ))
-            .into());
-        }
-        return Err(error);
-    }
-    for (_, backup) in &materialized {
-        if let Err(error) =
-            finalize_project_materialization(backup.as_deref()).await
-        {
-            tracing::warn!(%error, "Could not remove committed content backup");
-        }
-    }
-    Ok(records
-        .into_iter()
-        .map(|record| record.relative_path)
-        .collect())
+            .await;
+            if let Err(error) = result {
+                let mut rollback_errors = Vec::new();
+                for (destination, backup) in materialized.iter().rev() {
+                    if let Err(error) =
+                        restore_project_materialization(destination, backup.as_deref())
+                            .await
+                    {
+                        rollback_errors.push(error.to_string());
+                    }
+                }
+                if !rollback_errors.is_empty() {
+                    return Err(crate::ErrorKind::OtherError(format!(
+                        "{error}; file rollback failed: {}",
+                        rollback_errors.join("; ")
+                    ))
+                    .into());
+                }
+                return Err(error);
+            }
+            for (_, backup) in &materialized {
+                if let Err(error) =
+                    finalize_project_materialization(backup.as_deref()).await
+                {
+                    tracing::warn!(%error, "Could not remove committed content backup");
+                }
+            }
+            Ok(records
+                .into_iter()
+                .map(|record| record.relative_path)
+                .collect())
+        },
+    );
+    critical_section::with_critical_section(
+        async |guard| work.run(guard.into()).await,
+        async |unscoped| work.run(unscoped.into()).await,
+        async |_closing| Err(critical_section::closing_error()),
+    )
+    .await
 }
 
-fn materialization_path_key(path: &str) -> String {
+pub(crate) fn materialization_path_key(path: &str) -> String {
     if cfg!(any(windows, target_os = "macos")) {
         path.replace('\\', "/").to_lowercase()
     } else {
@@ -1998,6 +2008,7 @@ async fn record_project_files_atomic_with_plan(
         &[],
         database_permit,
         plan,
+        None,
         state,
     )
     .await
@@ -2008,7 +2019,10 @@ pub(crate) async fn materialize_verified_project_download_copy(
     destination: &Path,
     verified_size: u64,
     verified_sha1: &str,
-) -> crate::Result<Option<PathBuf>> {
+) -> crate::Result<(
+    Option<PathBuf>,
+    Option<crate::state::store::content_file_fingerprints::FileModifiedTime>,
+)> {
     if let Some(parent) = destination.parent() {
         io::create_dir_all(parent).await?;
     }
@@ -2059,25 +2073,31 @@ pub(crate) async fn materialize_verified_project_download_copy(
         .exists()
         .then_some(backup)
         .filter(|path| path.exists());
-    if let Err(error) = verify_project_download_identity(
+    let modified = match verify_project_download_identity(
         destination,
         verified_size,
         verified_sha1,
     )
     .await
     {
-        restore_project_materialization(destination, previous.as_deref())
-            .await?;
-        return Err(error);
-    }
-    Ok(previous)
+        Ok(modified) => modified,
+        Err(error) => {
+            restore_project_materialization(destination, previous.as_deref())
+                .await?;
+            return Err(error);
+        }
+    };
+    Ok((previous, modified))
 }
 
 async fn verify_project_download_identity(
     path: &Path,
     verified_size: u64,
     verified_sha1: &str,
-) -> crate::Result<()> {
+) -> crate::Result<
+    Option<crate::state::store::content_file_fingerprints::FileModifiedTime>,
+> {
+    let before = tokio::fs::metadata(path).await?;
     let (actual_size, actual_sha1) = fetch::sha1_file_async(path).await?;
     if actual_size != verified_size {
         return Err(crate::ErrorKind::OtherError(format!(
@@ -2092,7 +2112,16 @@ async fn verify_project_download_identity(
         )
         .into());
     }
-    Ok(())
+    let after = tokio::fs::metadata(path).await?;
+    if before.len() != after.len()
+        || before.modified().ok() != after.modified().ok()
+    {
+        return Err(crate::ErrorKind::InputError(
+            "Copied file changed during verification".into(),
+        )
+        .into());
+    }
+    Ok(after.modified().ok().and_then(crate::state::store::content_file_fingerprints::FileModifiedTime::from_system_time))
 }
 
 pub(crate) async fn finalize_project_materialization(
@@ -2432,7 +2461,6 @@ pub(crate) async fn add_project_bytes(
     .await
 }
 
-#[allow(dead_code)]
 pub(crate) async fn add_project_bytes_from_provider(
     instance_id: &str,
     file_name: &str,
@@ -2467,6 +2495,8 @@ async fn add_project_bytes_with_provider(
     provider_ref: Option<&ContentProviderRef>,
     state: &State,
 ) -> crate::Result<String> {
+    let cache = state.resource_cache();
+    let cache_generation = cache.generation().await;
     let _instance_lock = state.lock_instance_content(instance_id).await;
 
     let scope = resolve_content_scope(instance_id, None, state).await?;
@@ -2513,17 +2543,21 @@ async fn add_project_bytes_with_provider(
         None => fetch::sha1_async(bytes.clone()).await?,
     };
 
-    cache_file_hash(
-        bytes.clone(),
-        &scope.instance.path,
-        &relative_path,
-        Some(&sha1),
-        Some(project_type),
-        None,
-        &state.pool,
-    )
-    .await?;
     fetch::write(&full_path, &bytes, &state.io_semaphore).await?;
+    let hash_cache = CacheValue::FileHash(CachedFileHash {
+        path: format!("{}/{}", scope.instance.path, relative_path),
+        size: bytes.len() as u64,
+        hash: sha1.clone(),
+        project_type: Some(project_type),
+        project_id: None,
+        version_id: None,
+    })
+    .get_entry();
+    CachedEntry::invalidate_install_hashes(
+        cache,
+        std::slice::from_ref(&hash_cache),
+    )
+    .await;
 
     let local_mod_data = if project_type == ProjectType::Mod {
         crate::mod_metadata::extract_mod_metadata(&bytes)
@@ -2532,8 +2566,8 @@ async fn add_project_bytes_with_provider(
         None
     };
 
-    let file = content_rows::upsert_instance_file_from_parts(
-        content_rows::UpsertInstanceFile {
+    let file = files::upsert_instance_file_from_parts(
+        files::UpsertInstanceFile {
             instance_id: &scope.instance.id,
             relative_path: &relative_path,
             file_name: &file_name,
@@ -2558,6 +2592,20 @@ async fn add_project_bytes_with_provider(
         state,
     )
     .await?;
+
+    CachedEntry::store_install_hashes(cache, cache_generation, &[hash_cache])
+        .await;
+    if let Ok(size) = i64::try_from(file.size) {
+        crate::state::store::content_evidence::remember_parsed(
+            cache,
+            cache_generation,
+            &sha1,
+            size,
+            local_mod_data.as_deref(),
+            None,
+        )
+        .await;
+    }
 
     Ok(relative_path)
 }
@@ -2841,7 +2889,6 @@ pub(crate) async fn record_verified_curseforge_project_file_atomic(
     .await
 }
 
-#[allow(dead_code)]
 pub(crate) async fn record_project_files_with_verified_curseforge_atomic(
     instance_id: &str,
     records: &[ProjectFileRecord],
@@ -2875,6 +2922,31 @@ pub(crate) async fn record_project_files_atomic_with_permit(
     .await
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MrpackFileSource {
+    Download,
+    Override,
+}
+
+pub(crate) async fn record_mrpack_files(
+    instance_id: &str,
+    records: &[ProjectFileRecord],
+    database_permit: tokio::sync::SemaphorePermit<'_>,
+    source: MrpackFileSource,
+    state: &State,
+) -> crate::Result<()> {
+    record_project_files_transaction(
+        instance_id,
+        records,
+        &[],
+        Some(database_permit),
+        None,
+        Some(source),
+        state,
+    )
+    .await
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn record_project_files_atomic_with_pending_completion(
     instance_id: &str,
@@ -2889,6 +2961,7 @@ async fn record_project_files_atomic_with_pending_completion(
         verified_pending,
         database_permit,
         None,
+        None,
         state,
     )
     .await
@@ -2900,11 +2973,13 @@ async fn record_project_files_transaction(
     verified_pending: &[(CurseForgeProjectId, CurseForgeFileId)],
     database_permit: Option<tokio::sync::SemaphorePermit<'_>>,
     plan: Option<&ResolveContentPlan>,
+    mrpack_source: Option<MrpackFileSource>,
     state: &State,
 ) -> crate::Result<()> {
     if records.is_empty() {
         return Ok(());
     }
+    let mrpack_overrides = mrpack_source == Some(MrpackFileSource::Override);
     let verified_artifacts = crate::resources::packs::artifacts(
         state,
         records,
@@ -2921,39 +2996,70 @@ async fn record_project_files_transaction(
     let _instance_lock = state.lock_instance_content(instance_id).await;
 
     let scope = resolve_content_scope(instance_id, None, state).await?;
-    let mut tx = begin_content_write(&state.pool).await?;
-    content_rows::ensure_content_write_parents(
+    let hash_cache_entries: Vec<_> = records
+        .iter()
+        .map(|record| {
+            CacheValue::FileHash(CachedFileHash {
+                path: format!(
+                    "{}/{}",
+                    scope.instance.path, record.relative_path
+                ),
+                size: record.size,
+                hash: record.sha1.clone(),
+                project_type: Some(record.project_type),
+                project_id: record.known_modrinth_project_id.clone(),
+                version_id: record.known_modrinth_version_id.clone(),
+            })
+            .get_entry()
+        })
+        .collect();
+    CachedEntry::invalidate_install_hashes(
+        state.resource_cache(),
+        &hash_cache_entries,
+    )
+    .await;
+    let (mut tx, tx_diagnostics) = begin_content_write(&state.pool).await?;
+    write_guards::ensure_content_write_parents(
         &scope.instance.id,
         &scope.content_set_id,
         &mut tx,
     )
     .await?;
-    let mut hash_cache_entries = Vec::with_capacity(records.len());
     for record in records {
+        let override_changed_file = if mrpack_overrides {
+            files::get_instance_file_by_relative_path(
+                &scope.instance.id,
+                &record.relative_path,
+                &mut *tx,
+            )
+            .await?
+            .is_none_or(|file| !file.sha1.eq_ignore_ascii_case(&record.sha1))
+        } else {
+            false
+        };
         let file_name = Path::new(&record.relative_path)
             .file_name()
             .unwrap_or_default()
             .to_string_lossy()
             .to_string();
-        let file =
-            content_rows::upsert_instance_file_from_parts_in_transaction(
-                content_rows::UpsertInstanceFile {
-                    instance_id: &scope.instance.id,
-                    relative_path: &record.relative_path,
-                    file_name: &file_name,
-                    enabled: !record.relative_path.ends_with(".disabled"),
-                    sha1: &record.sha1,
-                    size: record.size,
-                    missing: false,
-                    local_mod_data: None,
-                    icon_path: None,
-                },
-                &mut tx,
-            )
-            .await?;
+        let file = files::upsert_instance_file_from_parts_in_transaction(
+            files::UpsertInstanceFile {
+                instance_id: &scope.instance.id,
+                relative_path: &record.relative_path,
+                file_name: &file_name,
+                enabled: !record.relative_path.ends_with(".disabled"),
+                sha1: &record.sha1,
+                size: record.size,
+                missing: false,
+                local_mod_data: None,
+                icon_path: None,
+            },
+            &mut tx,
+        )
+        .await?;
         let entry =
-            content_rows::upsert_content_entry_from_parts_in_transaction(
-                content_rows::UpsertContentEntry {
+            content_entries::upsert_content_entry_from_parts_in_transaction(
+                content_entries::UpsertContentEntry {
                     instance_id: &scope.instance.id,
                     content_set_id: &scope.content_set_id,
                     file_id: Some(&file.id),
@@ -2969,7 +3075,7 @@ async fn record_project_files_transaction(
             )
             .await?;
         if let Some(provider_ref) = record.provider_ref.as_ref() {
-            content_rows::upsert_content_provider_ref_in_transaction(
+            content_entries::upsert_content_provider_ref_in_transaction(
                 &entry.id,
                 provider_ref,
                 record.origin,
@@ -2989,14 +3095,17 @@ async fn record_project_files_transaction(
             } else {
                 crate::resources::InstallScope::Instance
             };
-            sqlx::query("INSERT INTO resource_installed_artifacts(entry_id, artifact, scope) VALUES (?, ?, ?) ON CONFLICT(entry_id) DO UPDATE SET artifact = excluded.artifact, scope = excluded.scope")
-                .bind(&entry.id).bind(serde_json::to_string(artifact)?).bind(serde_json::to_string(&resource_scope)?).execute(&mut *tx).await?;
-        } else {
-            sqlx::query(
-                "DELETE FROM resource_installed_artifacts WHERE entry_id = ?",
+            crate::resources::installed::set_installed_artifact(
+                &entry.id,
+                artifact,
+                &resource_scope,
+                &mut tx,
             )
-            .bind(&entry.id)
-            .execute(&mut *tx)
+            .await?;
+        } else if !mrpack_overrides || override_changed_file {
+            crate::resources::installed::delete_installed_artifact(
+                &entry.id, &mut tx,
+            )
             .await?;
         }
         if record.ownership_kind == ContentOwnershipKind::PackManaged {
@@ -3012,26 +3121,84 @@ async fn record_project_files_transaction(
                     )
                 },
             );
-            content_rows::upsert_pack_member_in_transaction(
+            let existing = if mrpack_source.is_some() {
+                pack_members::get_pack_member_for_entry_in_transaction(
+                    &scope.content_set_id,
+                    &entry.id,
+                    &member_key,
+                    &mut tx,
+                )
+                .await?
+            } else {
+                None
+            };
+            let identical_override = mrpack_overrides
+                && existing.as_ref().is_some_and(|member| {
+                    member.expected_sha1.as_deref().is_some_and(|sha1| {
+                        sha1.eq_ignore_ascii_case(&record.sha1)
+                    })
+                });
+            if override_changed_file {
+                content_entries::delete_provider_refs_for_entry_in_transaction(
+                    &entry.id, &mut tx,
+                )
+                .await?;
+                content_entries::delete_dependency_edges_for_parent_in_transaction(
+                    &entry.id,
+                    &mut tx,
+                )
+                .await?;
+                content_entries::delete_update_check_for_entry_in_transaction(
+                    &entry.id, &mut tx,
+                )
+                .await?;
+            }
+            let stored_override =
+                existing.as_ref().filter(|_| identical_override);
+            pack_members::upsert_pack_member_in_transaction(
                 &PackMember {
-                    id: format!("pack-member:{}", entry.id),
+                    id: existing.as_ref().map_or_else(
+                        || {
+                            if mrpack_source.is_some() {
+                                format!("pack-member:{}", uuid::Uuid::new_v4())
+                            } else {
+                                format!("pack-member:{}", entry.id)
+                            }
+                        },
+                        |member| member.id.clone(),
+                    ),
                     content_set_id: scope.content_set_id.clone(),
                     content_entry_id: Some(entry.id.clone()),
-                    member_key,
+                    member_key: existing
+                        .as_ref()
+                        .map_or(member_key, |member| member.member_key.clone()),
                     project_type: record.project_type,
                     expected_relative_path: record.relative_path.clone(),
                     provider: record
                         .provider_ref
                         .as_ref()
-                        .map(ContentProviderRef::provider),
+                        .map(ContentProviderRef::provider)
+                        .or_else(|| {
+                            stored_override.and_then(|member| member.provider)
+                        }),
                     provider_project_id: record
                         .provider_ref
                         .as_ref()
-                        .map(ContentProviderRef::database_project_id),
+                        .map(ContentProviderRef::database_project_id)
+                        .or_else(|| {
+                            stored_override.and_then(|member| {
+                                member.provider_project_id.clone()
+                            })
+                        }),
                     provider_release_id: record
                         .provider_ref
                         .as_ref()
-                        .and_then(ContentProviderRef::database_release_id),
+                        .and_then(ContentProviderRef::database_release_id)
+                        .or_else(|| {
+                            stored_override.and_then(|member| {
+                                member.provider_release_id.clone()
+                            })
+                        }),
                     required: true,
                     expected_sha1: Some(record.sha1.clone()),
                     expected_size: Some(record.size),
@@ -3040,7 +3207,9 @@ async fn record_project_files_transaction(
                         PackMemberMaterializationState::Present,
                     override_kind: if !file.enabled {
                         PackMemberOverrideKind::Disabled
-                    } else if record.source_kind == ContentSourceKind::Local {
+                    } else if !mrpack_overrides
+                        && record.source_kind == ContentSourceKind::Local
+                    {
                         PackMemberOverrideKind::Version
                     } else {
                         PackMemberOverrideKind::None
@@ -3052,6 +3221,19 @@ async fn record_project_files_transaction(
                 &mut tx,
             )
             .await?;
+            if mrpack_overrides
+                && file.enabled
+                && let Some(member) = existing.as_ref()
+                && member.override_kind != PackMemberOverrideKind::None
+            {
+                pack_members::set_pack_member_override_in_transaction(
+                    &member.id,
+                    PackMemberMaterializationState::Present,
+                    PackMemberOverrideKind::None,
+                    &mut tx,
+                )
+                .await?;
+            }
         }
         if let Some((project_id, file_id)) =
             record.provider_ref.as_ref().and_then(|provider_ref| {
@@ -3067,7 +3249,7 @@ async fn record_project_files_transaction(
                     .then_some((*project_id, *file_id))
             })
         {
-            content_rows::complete_pending_manual_download(
+            pack_members::complete_pending_manual_download(
                 instance_id,
                 &project_id.get().to_string(),
                 &file_id.get().to_string(),
@@ -3076,22 +3258,7 @@ async fn record_project_files_transaction(
             )
             .await?;
         }
-        hash_cache_entries.push(
-            CacheValue::FileHash(CachedFileHash {
-                path: format!(
-                    "{}/{}",
-                    scope.instance.path, record.relative_path
-                ),
-                size: record.size,
-                hash: record.sha1.clone(),
-                project_type: Some(record.project_type),
-                project_id: record.known_modrinth_project_id.clone(),
-                version_id: record.known_modrinth_version_id.clone(),
-            })
-            .get_entry(),
-        );
     }
-    CachedEntry::upsert_many(&hash_cache_entries, &mut *tx).await?;
     if let Some(plan) = plan {
         let paths = records
             .iter()
@@ -3105,12 +3272,13 @@ async fn record_project_files_transaction(
         )
         .await?;
     }
-    content_rows::bump_content_set_revision_in_transaction(
+    content_sets::bump_content_set_revision_in_transaction(
         &scope.content_set_id,
         &mut tx,
     )
     .await?;
-    tx.commit().await?;
+    tx_diagnostics.observe("commit_wait", tx.commit()).await?;
+    tx_diagnostics.complete("committed");
     Ok(())
 }
 
@@ -3125,11 +3293,17 @@ async fn record_resolved_plan_edges(
         .collect::<Vec<_>>();
     let mut ids = Vec::with_capacity(paths.len());
     for path in paths {
-        ids.push(sqlx::query_scalar::<_, String>("SELECT entry.id FROM instance_content_entries entry JOIN instance_files file ON file.id = entry.file_id WHERE entry.content_set_id = ? AND file.relative_path = ? ORDER BY entry.modified_at DESC LIMIT 1")
-			.bind(content_set_id).bind(path).fetch_one(&mut **tx).await?);
+        ids.push(
+            content_entries::require_entry_id_by_relative_path(
+                content_set_id,
+                path,
+                &mut **tx,
+            )
+            .await?,
+        );
     }
     for id in ids.iter().skip(1) {
-        content_rows::set_content_entry_auto_dependency_in_transaction(
+        content_entries::set_content_entry_auto_dependency_in_transaction(
             id, true, tx,
         )
         .await?;
@@ -3168,14 +3342,25 @@ async fn record_resolved_plan_edges(
         let Some(version) = skipped.version_id.as_deref() else {
             continue;
         };
-        if let Some(child) = sqlx::query_scalar::<_, String>("SELECT entry.id FROM instance_content_entries entry JOIN instance_content_provider_refs ref ON ref.content_entry_id = entry.id WHERE entry.content_set_id = ? AND ref.provider = 'modrinth' AND ref.provider_project_id = ? AND ref.provider_release_id = ? ORDER BY entry.modified_at DESC LIMIT 1")
-			.bind(content_set_id).bind(&skipped.project_id).bind(version).fetch_optional(&mut **tx).await? {
-			edges.push((parent, child, skipped.project_id.clone(), version.to_string()));
-		}
+        if let Some(child) = content_entries::get_modrinth_entry_id_by_release(
+            content_set_id,
+            &skipped.project_id,
+            version,
+            &mut **tx,
+        )
+        .await?
+        {
+            edges.push((
+                parent,
+                child,
+                skipped.project_id.clone(),
+                version.to_string(),
+            ));
+        }
     }
     for (parent, child, project, version) in edges {
         let now = chrono::Utc::now();
-        content_rows::upsert_content_dependency_edge_in_transaction(
+        content_entries::upsert_content_dependency_edge_in_transaction(
             &crate::state::instances::ContentDependencyEdge {
                 id: format!("content-dependency:{}", uuid::Uuid::new_v4()),
                 content_set_id: content_set_id.to_string(),
@@ -3200,10 +3385,38 @@ async fn record_resolved_plan_edges(
     Ok(())
 }
 
-async fn begin_content_write(
+#[track_caller]
+fn begin_content_write(
     pool: &sqlx::SqlitePool,
-) -> crate::Result<sqlx::Transaction<'static, sqlx::Sqlite>> {
-    Ok(pool.begin_with("BEGIN IMMEDIATE").await?)
+) -> impl std::future::Future<
+    Output = crate::Result<(
+        sqlx::Transaction<'static, sqlx::Sqlite>,
+        crate::state::store::lock_diagnostics::Scope,
+    )>,
+> + Send
++ '_ {
+    let pending =
+        crate::state::store::lock_diagnostics::begin(pool, "BEGIN IMMEDIATE");
+    async move { Ok(pending.await?) }
+}
+
+/// Runs the pre-section recovery of a previous file operation under a
+/// critical section, so a cancel that lands mid-rollback cannot drop it.
+async fn recover_content_files(
+    state: &State,
+    instance_id: &str,
+    base: &std::path::Path,
+) -> crate::Result<()> {
+    critical_section::with_critical_section(
+        async |_guard| {
+            content_file_operations::recover(state, instance_id, base).await
+        },
+        async |_unscoped| {
+            content_file_operations::recover(state, instance_id, base).await
+        },
+        async |_closing| Err(critical_section::closing_error()),
+    )
+    .await
 }
 
 pub(crate) async fn toggle_disable_project(
@@ -3212,89 +3425,39 @@ pub(crate) async fn toggle_disable_project(
     desired_enabled: Option<bool>,
     state: &State,
 ) -> crate::Result<String> {
-    let _instance_lock = state.lock_instance_content(instance_id).await;
-    let scope = resolve_content_scope(instance_id, None, state).await?;
-    let base = instance_full_path(state, &scope.instance);
-    let (current_path, enabled, new_path) =
-        resolve_toggle_paths(&base, project_path, desired_enabled)?;
-
-    if current_path != new_path {
-        io::rename_or_move(
-            &join_content_path(&base, &current_path),
-            &join_content_path(&base, &new_path),
+    let _instance_lock = state
+        .lock_instance_content_with_timeout(
+            instance_id,
+            std::time::Duration::from_secs(20),
         )
         .await?;
-    }
-
+    let scope = resolve_content_scope(instance_id, None, state).await?;
+    let base = instance_full_path(state, &scope.instance);
+    recover_content_files(state, instance_id, &base).await?;
+    let (current_path, _, _) =
+        resolve_toggle_paths(&base, project_path, desired_enabled)?;
     let file = rename_indexed_file(
         &scope,
         project_path,
         &current_path,
-        &new_path,
-        enabled,
+        &current_path,
+        !current_path.ends_with(".disabled"),
         state,
     )
     .await?;
-    let mut tx = begin_content_write(&state.pool).await?;
-    let modified_at = chrono::Utc::now().timestamp();
-    let updated_entry = sqlx::query(
-        "UPDATE instance_content_entries
-         SET enabled = ?, modified_at = ?
-         WHERE content_set_id = ? AND file_id = ?",
-    )
-    .bind(i64::from(enabled))
-    .bind(modified_at)
-    .bind(&scope.content_set_id)
-    .bind(&file.id)
-    .execute(&mut *tx)
-    .await?;
-    if updated_entry.rows_affected() == 0 {
-        let project_type = project_type_from_relative_path(&new_path)
-            .ok_or_else(|| {
-                crate::ErrorKind::InputError(format!(
-                    "Unable to infer project type from {new_path}"
-                ))
-            })?;
-        content_rows::upsert_content_entry_from_parts_in_transaction(
-            content_rows::UpsertContentEntry {
-                instance_id: &scope.instance.id,
-                content_set_id: &scope.content_set_id,
-                file_id: Some(&file.id),
-                project_type,
-                source_kind: ContentSourceKind::Local,
-                ownership_kind: ContentOwnershipKind::UserAdded,
-                auto_dependency: false,
-                server_requirement: ContentRequirement::Required,
-                client_requirement: ContentRequirement::Required,
-                enabled,
-            },
-            &mut tx,
-        )
-        .await?;
-    }
-    sqlx::query(
-        "UPDATE instance_pack_members
-         SET override_kind = ?, materialization_state = 'present',
-             modified_at = ?
-         WHERE content_entry_id IN (
-            SELECT id FROM instance_content_entries
-            WHERE content_set_id = ? AND file_id = ?
-         )",
-    )
-    .bind(if enabled { "none" } else { "disabled" })
-    .bind(modified_at)
-    .bind(&scope.content_set_id)
-    .bind(&file.id)
-    .execute(&mut *tx)
-    .await?;
-    content_rows::bump_content_set_revision_in_transaction(
-        &scope.content_set_id,
-        &mut tx,
-    )
-    .await?;
-    tx.commit().await?;
-
-    Ok(new_path)
+    let results =
+        toggle_content_entries(instance_id, &[file.id], desired_enabled, state)
+            .await?;
+    results
+        .into_iter()
+        .next()
+        .map(|entry| entry.path)
+        .ok_or_else(|| {
+            crate::ErrorKind::InputError(
+                "Content toggle returned no result".into(),
+            )
+            .into()
+        })
 }
 
 pub(crate) async fn toggle_content_entries(
@@ -3315,6 +3478,7 @@ pub(crate) async fn toggle_content_entries(
         .await?;
     let scope = resolve_content_scope(instance_id, None, state).await?;
     let base = instance_full_path(state, &scope.instance);
+    recover_content_files(state, instance_id, &base).await?;
     let mut seen_ids = std::collections::HashSet::new();
     let mut seen_paths = std::collections::HashSet::new();
     let mut operations = Vec::new();
@@ -3323,7 +3487,7 @@ pub(crate) async fn toggle_content_entries(
         if !seen_ids.insert(content_id.as_str()) {
             continue;
         }
-        let target = content_rows::get_content_mutation_target(
+        let target = pack_members::get_content_mutation_target(
             instance_id,
             content_id,
             &state.pool,
@@ -3355,7 +3519,7 @@ pub(crate) async fn toggle_content_entries(
     }
 
     let indexed_paths =
-        content_rows::get_instance_files(&scope.instance.id, &state.pool)
+        files::get_instance_files(&scope.instance.id, &state.pool)
             .await?
             .into_iter()
             .map(|file| file.relative_path)
@@ -3383,133 +3547,147 @@ pub(crate) async fn toggle_content_entries(
         }
     }
 
-    let mut renamed: Vec<&ContentToggleOperation> = Vec::new();
-    for operation in &operations {
-        if operation.current_path == operation.new_path {
-            continue;
-        }
-        if let Err(error) = io::rename_or_move(
-            &join_content_path(&base, &operation.current_path),
-            &join_content_path(&base, &operation.new_path),
-        )
-        .await
-        {
-            for previous in renamed.into_iter().rev() {
-                let _ = io::rename_or_move(
-                    &join_content_path(&base, &previous.new_path),
-                    &join_content_path(&base, &previous.current_path),
-                )
-                .await;
+    let work = critical_section::SharedWork::new(
+        async |access: critical_section::WriteAccess<'_>| -> crate::Result<Vec<ToggledContentEntry>> {
+            let mut watched_moves = Vec::new();
+            for operation in &operations {
+                if operation.current_path != operation.new_path
+                    && let Some(stamp) = super::super::watcher::ToggleFileStamp::read(
+                        &join_content_path(&base, &operation.current_path),
+                    ).await
+                {
+                    watched_moves.push((operation.current_path.clone(), operation.new_path.clone(), stamp));
+                }
             }
-            return Err(error.into());
-        }
-        renamed.push(operation);
-    }
-
-    let database_result = async {
-        let mut tx = begin_content_write(&state.pool).await?;
-        let modified_at = chrono::Utc::now().timestamp();
-        let mut results = Vec::with_capacity(operations.len());
-
-        for operation in &operations {
-            let file_name = Path::new(&operation.new_path)
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_string();
-            let file = content_rows::rename_instance_file_in_transaction(
-                &scope.instance.id,
-                &operation.current_path,
-                &operation.new_path,
-                &file_name,
-                operation.enabled,
-                &mut tx,
-            )
-            .await?
-            .ok_or_else(|| {
-                crate::ErrorKind::InputError(format!(
-                    "The selected content is no longer indexed: {}",
-                    operation.current_path
-                ))
-            })?;
-            let updated_entry = sqlx::query(
-                "UPDATE instance_content_entries
-                 SET enabled = ?, modified_at = ?
-                 WHERE content_set_id = ? AND file_id = ?",
-            )
-            .bind(i64::from(operation.enabled))
-            .bind(modified_at)
-            .bind(&scope.content_set_id)
-            .bind(&file.id)
-            .execute(&mut *tx)
+            content_file_operations::prepare(
+                state,
+                instance_id,
+                &base,
+                operations
+                    .iter()
+                    .map(|operation| {
+                        (operation.current_path.clone(), operation.new_path.clone())
+                    })
+                    .collect(),
+                false, access)
             .await?;
-            if updated_entry.rows_affected() == 0 {
-                content_rows::upsert_content_entry_from_parts_in_transaction(
-                    content_rows::UpsertContentEntry {
-                        instance_id: &scope.instance.id,
-                        content_set_id: &scope.content_set_id,
-                        file_id: Some(&file.id),
-                        project_type: operation.project_type,
-                        source_kind: ContentSourceKind::Local,
-                        ownership_kind: ContentOwnershipKind::UserAdded,
-                        auto_dependency: false,
-                        server_requirement: ContentRequirement::Required,
-                        client_requirement: ContentRequirement::Required,
-                        enabled: operation.enabled,
-                    },
+            if let Err(error) =
+                content_file_operations::publish(state, instance_id, &base, access).await
+            {
+                return Err(content_file_operations::rollback_error(
+                    state,
+                    instance_id,
+                    &base,
+                    error, access)
+                .await);
+            }
+
+            let database_result = async {
+                let (mut tx, tx_diagnostics) = begin_content_write(&state.pool).await?;
+                let modified_at = chrono::Utc::now().timestamp();
+                let revision = content_sets::bump_content_set_revision_in_transaction(
+                    &scope.content_set_id,
                     &mut tx,
                 )
                 .await?;
-            }
-            sqlx::query(
-                "UPDATE instance_pack_members
-                 SET override_kind = ?, materialization_state = 'present',
-                     modified_at = ?
-                 WHERE content_entry_id IN (
-                    SELECT id FROM instance_content_entries
-                    WHERE content_set_id = ? AND file_id = ?
-                 )",
-            )
-            .bind(if operation.enabled {
-                "none"
-            } else {
-                "disabled"
-            })
-            .bind(modified_at)
-            .bind(&scope.content_set_id)
-            .bind(&file.id)
-            .execute(&mut *tx)
-            .await?;
-            results.push(ToggledContentEntry {
-                content_id: operation.content_id.clone(),
-                path: operation.new_path.clone(),
-                enabled: operation.enabled,
-            });
-        }
+                let mut results = Vec::with_capacity(operations.len());
 
-        content_rows::bump_content_set_revision_in_transaction(
-            &scope.content_set_id,
-            &mut tx,
-        )
-        .await?;
-        tx.commit().await?;
-        Ok(results)
-    }
-    .await;
+                for operation in &operations {
+                    let file_name = Path::new(&operation.new_path)
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_string();
+                    let file = files::rename_instance_file_in_transaction(
+                        &scope.instance.id,
+                        &operation.current_path,
+                        &operation.new_path,
+                        &file_name,
+                        operation.enabled,
+                        &mut tx,
+                    )
+                    .await?
+                    .ok_or_else(|| {
+                        crate::ErrorKind::InputError(format!(
+                            "The selected content is no longer indexed: {}",
+                            operation.current_path
+                        ))
+                    })?;
+                    let updated_entries =
+                        content_entries::set_entries_enabled_for_file_in_transaction(
+                            &scope.content_set_id,
+                            &file.id,
+                            operation.enabled,
+                            modified_at,
+                            &mut tx,
+                        )
+                        .await?;
+                    if updated_entries == 0 {
+                        content_entries::upsert_content_entry_from_parts_in_transaction(
+                            content_entries::UpsertContentEntry {
+                                instance_id: &scope.instance.id,
+                                content_set_id: &scope.content_set_id,
+                                file_id: Some(&file.id),
+                                project_type: operation.project_type,
+                                source_kind: ContentSourceKind::Local,
+                                ownership_kind: ContentOwnershipKind::UserAdded,
+                                auto_dependency: false,
+                                server_requirement: ContentRequirement::Required,
+                                client_requirement: ContentRequirement::Required,
+                                enabled: operation.enabled,
+                            },
+                            &mut tx,
+                        )
+                        .await?;
+                    }
+                    pack_members::set_override_for_file_in_transaction(
+                        &scope.content_set_id,
+                        &file.id,
+                        if operation.enabled {
+                            PackMemberOverrideKind::None
+                        } else {
+                            PackMemberOverrideKind::Disabled
+                        },
+                        modified_at,
+                        &mut tx,
+                    )
+                    .await?;
+                    results.push(ToggledContentEntry {
+                        revision,
+                        content_id: operation.content_id.clone(),
+                        path: operation.new_path.clone(),
+                        enabled: operation.enabled,
+                    });
+                }
 
-    match database_result {
-        Ok(results) => Ok(results),
-        Err(error) => {
-            for operation in renamed.into_iter().rev() {
-                let _ = io::rename_or_move(
-                    &join_content_path(&base, &operation.new_path),
-                    &join_content_path(&base, &operation.current_path),
-                )
-                .await;
+                content_file_operations::mark_committed(instance_id, &mut tx).await?;
+                tx_diagnostics.observe("commit_wait", tx.commit()).await?;
+                tx_diagnostics.complete("committed");
+                Ok(results)
             }
-            Err(error)
-        }
-    }
+            .await;
+
+            match database_result {
+                Ok(results) => {
+                    state.file_watcher.remember_committed_toggles(instance_id, watched_moves).await;
+                    content_file_operations::finish(state, instance_id, &base).await;
+                    Ok(results)
+                }
+                Err(error) => Err(content_file_operations::rollback_error(
+                    state,
+                    instance_id,
+                    &base,
+                    error, access)
+                .await),
+            }
+        },
+    );
+    critical_section::with_critical_section(
+        async |guard| work.run(guard.into()).await,
+        async |unscoped| work.run(unscoped.into()).await,
+        async |_closing| Err(critical_section::closing_error()),
+    )
+    .await
 }
 
 /// Resolves which of `project_path` / `{trimmed}.disabled` currently exists
@@ -3567,7 +3745,7 @@ async fn rename_indexed_file(
         .unwrap_or_default()
         .to_string_lossy()
         .to_string();
-    let file = match content_rows::rename_instance_file(
+    let file = match files::rename_instance_file(
         &scope.instance.id,
         current_path,
         new_path,
@@ -3579,7 +3757,7 @@ async fn rename_indexed_file(
     {
         Some(file) => file,
         None if current_path != project_path => {
-            match content_rows::rename_instance_file(
+            match files::rename_instance_file(
                 &scope.instance.id,
                 project_path,
                 new_path,
@@ -3603,11 +3781,43 @@ pub(crate) async fn remove_project(
     project_path: &str,
     state: &State,
 ) -> crate::Result<()> {
-    let _instance_lock = state.lock_instance_content(instance_id).await;
+    remove_project_with_expected(instance_id, project_path, None, state).await
+}
+
+/// Pack replacement must not record an explicit user removal of its member.
+pub(crate) async fn remove_replaced_project_if_unchanged(
+    instance_id: &str,
+    project_path: &str,
+    sha1: &str,
+    size: u64,
+    state: &State,
+) -> crate::Result<()> {
+    remove_project_with_expected(
+        instance_id,
+        project_path,
+        Some((sha1, size)),
+        state,
+    )
+    .await
+}
+
+async fn remove_project_with_expected(
+    instance_id: &str,
+    project_path: &str,
+    expected: Option<(&str, u64)>,
+    state: &State,
+) -> crate::Result<()> {
+    let _instance_lock = state
+        .lock_instance_content_with_timeout(
+            instance_id,
+            std::time::Duration::from_secs(20),
+        )
+        .await?;
 
     let scope = resolve_content_scope(instance_id, None, state).await?;
     let base = instance_full_path(state, &scope.instance);
-    let file = content_rows::get_instance_file_by_relative_path(
+    recover_content_files(state, instance_id, &base).await?;
+    let file = files::get_instance_file_by_relative_path(
         &scope.instance.id,
         project_path,
         &state.pool,
@@ -3615,69 +3825,112 @@ pub(crate) async fn remove_project(
     .await?;
 
     let full_path = join_content_path(&base, project_path);
-    let staged_path =
-        full_path.with_extension(format!("{}.removing", uuid::Uuid::new_v4()));
-    if full_path.exists() {
-        io::rename_or_move(&full_path, &staged_path).await?;
-    }
-
-    let db_result = async {
-        let mut tx = begin_content_write(&state.pool).await?;
-        if let Some(file) = file {
-            let modified_at = chrono::Utc::now().timestamp();
-            sqlx::query(
-                "UPDATE instance_pack_members
-                 SET content_entry_id = NULL,
-                     materialization_state = 'removed',
-                     override_kind = 'removed',
-                     modified_at = ?
-                 WHERE content_entry_id IN (
-                    SELECT id FROM instance_content_entries
-                    WHERE content_set_id = ? AND file_id = ?
-                 )",
-            )
-            .bind(modified_at)
-            .bind(&scope.content_set_id)
-            .bind(&file.id)
-            .execute(&mut *tx)
-            .await?;
-            sqlx::query(
-                "DELETE FROM instance_content_entries
-                 WHERE content_set_id = ? AND file_id = ?",
-            )
-            .bind(&scope.content_set_id)
-            .bind(&file.id)
-            .execute(&mut *tx)
-            .await?;
-            sqlx::query(
-                "DELETE FROM instance_files
-                 WHERE instance_id = ? AND id = ?",
-            )
-            .bind(&scope.instance.id)
-            .bind(&file.id)
-            .execute(&mut *tx)
-            .await?;
+    if let Some((expected_sha1, expected_size)) = expected
+        && tokio::fs::try_exists(&full_path).await?
+    {
+        let (size, sha1) = fetch::sha1_file_async(&full_path).await?;
+        if size != expected_size || !sha1.eq_ignore_ascii_case(expected_sha1) {
+            return Err(crate::ErrorKind::InputError(format!(
+                "Content changed before pack update cleanup: {project_path}"
+            ))
+            .into());
         }
-        content_rows::bump_content_set_revision_in_transaction(
-            &scope.content_set_id,
-            &mut tx,
-        )
-        .await?;
-        tx.commit().await?;
-        Ok::<(), crate::Error>(())
     }
-    .await;
-    if let Err(error) = db_result {
-        if staged_path.exists() {
-            io::rename_or_move(&staged_path, &full_path).await?;
-        }
-        return Err(error);
-    }
-    if staged_path.exists() {
-        io::remove_file(staged_path).await?;
-    }
+    let staged_relative =
+        format!("{project_path}.{}.removing", uuid::Uuid::new_v4());
+    let paths = if tokio::fs::try_exists(&full_path).await? {
+        vec![(project_path.to_owned(), staged_relative)]
+    } else {
+        vec![]
+    };
+    let work = critical_section::SharedWork::new(
+        async |access: critical_section::WriteAccess<'_>| -> crate::Result<()> {
+            content_file_operations::prepare(
+                state,
+                instance_id,
+                &base,
+                paths,
+                true,
+                access,
+            )
+            .await?;
+            if let Err(error) = content_file_operations::publish(
+                state,
+                instance_id,
+                &base,
+                access,
+            )
+            .await
+            {
+                return Err(content_file_operations::rollback_error(
+                    state,
+                    instance_id,
+                    &base,
+                    error,
+                    access,
+                )
+                .await);
+            }
 
-    Ok(())
+            let db_result = async {
+                let (mut tx, tx_diagnostics) =
+                    begin_content_write(&state.pool).await?;
+                if let Some(file) = file {
+                    let modified_at = chrono::Utc::now().timestamp();
+                    if expected.is_none() {
+                        pack_members::detach_members_for_file_in_transaction(
+                            &scope.content_set_id,
+                            &file.id,
+                            modified_at,
+                            &mut tx,
+                        )
+                        .await?;
+                    }
+                    content_entries::delete_entries_for_file_in_transaction(
+                        &scope.content_set_id,
+                        &file.id,
+                        &mut tx,
+                    )
+                    .await?;
+                    files::delete_file_in_transaction(
+                        &scope.instance.id,
+                        &file.id,
+                        &mut tx,
+                    )
+                    .await?;
+                }
+                content_sets::bump_content_set_revision_in_transaction(
+                    &scope.content_set_id,
+                    &mut tx,
+                )
+                .await?;
+                content_file_operations::mark_committed(instance_id, &mut tx)
+                    .await?;
+                tx_diagnostics.observe("commit_wait", tx.commit()).await?;
+                tx_diagnostics.complete("committed");
+                Ok::<(), crate::Error>(())
+            }
+            .await;
+            if let Err(error) = db_result {
+                return Err(content_file_operations::rollback_error(
+                    state,
+                    instance_id,
+                    &base,
+                    error,
+                    access,
+                )
+                .await);
+            }
+            content_file_operations::finish(state, instance_id, &base).await;
+            Ok(())
+        },
+    );
+    critical_section::with_critical_section(
+        async |guard| work.run(guard.into()).await,
+        async |unscoped| work.run(unscoped.into()).await,
+        async |_closing| Err(critical_section::closing_error()),
+    )
+    .await
 }
 
 pub(crate) fn backup_relative_path_for_update(
@@ -3724,20 +3977,20 @@ pub(crate) async fn archive_project_file(
     io::rename_or_move(&full_old, &full_backup).await?;
     touch_file_modified_time(&full_backup);
 
-    if let Some(file) = content_rows::get_instance_file_by_relative_path(
+    if let Some(file) = files::get_instance_file_by_relative_path(
         &scope.instance.id,
         old_path,
         &state.pool,
     )
     .await?
     {
-        content_rows::remove_content_entries_for_file(
+        content_entries::remove_content_entries_for_file(
             &scope.content_set_id,
             &file.id,
             &state.pool,
         )
         .await?;
-        content_rows::remove_instance_file_by_relative_path(
+        files::remove_instance_file_by_relative_path(
             &scope.instance.id,
             old_path,
             &state.pool,
@@ -3767,6 +4020,8 @@ async fn rollback_project_inner(
     project_path: &str,
     state: &State,
 ) -> crate::Result<String> {
+    let cache = state.resource_cache();
+    let cache_generation = cache.generation().await;
     let _writer = state.acquire_install_db_permit().await?;
     let _instance_lock =
         state.lock_instance_content_exclusive(instance_id).await;
@@ -3774,7 +4029,7 @@ async fn rollback_project_inner(
     let scope = resolve_content_scope(instance_id, None, state).await?;
     let base = instance_content_root(&state.directories, &scope.instance)?;
     recover_legacy_rollback_for_instance(instance_id, &base, state).await?;
-    content_rows::get_instance_file_by_relative_path(
+    files::get_instance_file_by_relative_path(
         &scope.instance.id,
         project_path,
         &state.pool,
@@ -3862,6 +4117,7 @@ async fn rollback_project_inner(
     let (active_size, active_sha1) =
         fetch::sha1_file_async(&full_active).await?;
     let journal = LegacyRollbackJournal {
+        schema_version: 1,
         active: project_path.into(),
         backup: format!("{active_dir}/{backup_name}"),
         restored: restored_relative_path.clone(),
@@ -3872,110 +4128,160 @@ async fn rollback_project_inner(
         backup_size: restored_size,
         backup_sha1: restored_sha1.clone(),
     };
-    sqlx::query("INSERT INTO resource_legacy_rollback_journals(instance_id, payload) VALUES (?, ?)").bind(instance_id).bind(serde_json::to_string(&journal)?).execute(&state.pool).await?;
-    let _critical = crate::install::critical_section::enter();
-    let result: crate::Result<String> = async {
-    io::rename_or_move(&full_active, &full_archive).await?;
-    touch_file_modified_time(&full_archive);
-    io::rename_or_move(&full_backup, &full_restored).await?;
+    rollback_journals::set_journal(
+        instance_id,
+        &serde_json::to_string(&journal)?,
+        &mut *state.pool.acquire().await?,
+    )
+    .await?;
+    let work = critical_section::SharedWork::new(
+        async |access: critical_section::WriteAccess<'_>| -> crate::Result<String> {
+            let result: crate::Result<String> = async {
+            io::rename_or_move(&full_active, &full_archive).await?;
+            touch_file_modified_time(&full_archive);
+            io::rename_or_move(&full_backup, &full_restored).await?;
 
-    let final_relative_path = if disabled {
-        let disabled_path = format!("{restored_relative_path}.disabled");
-        io::rename_or_move(
-            &full_restored,
-            &join_content_path(&base, &disabled_path),
-        )
-        .await?;
-        disabled_path
-    } else {
-        restored_relative_path
-    };
-    let final_name = Path::new(&final_relative_path)
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .to_string();
+            let final_relative_path = if disabled {
+                let disabled_path = format!("{restored_relative_path}.disabled");
+                io::rename_or_move(
+                    &full_restored,
+                    &join_content_path(&base, &disabled_path),
+                )
+                .await?;
+                disabled_path
+            } else {
+                restored_relative_path
+            };
+            let final_name = Path::new(&final_relative_path)
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
 
-    let local_mod_data = if project_type_for_file_path(&final_relative_path)
-        == Some(ProjectType::Mod)
-    {
-        tokio::fs::read(join_content_path(&base, &final_relative_path))
-            .await
-            .ok()
-            .and_then(|data| {
-                crate::mod_metadata::extract_mod_metadata(&bytes::Bytes::from(
-                    data,
-                ))
-                .and_then(|meta| serde_json::to_string(&meta).ok())
+            let local_mod_data = if project_type_for_file_path(&final_relative_path)
+                == Some(ProjectType::Mod)
+            {
+                tokio::fs::read(join_content_path(&base, &final_relative_path))
+                    .await
+                    .ok()
+                    .and_then(|data| {
+                        crate::mod_metadata::extract_mod_metadata(&bytes::Bytes::from(
+                            data,
+                        ))
+                        .and_then(|meta| serde_json::to_string(&meta).ok())
+                    })
+            } else {
+                None
+            };
+
+            let hash_cache = CacheValue::FileHash(CachedFileHash {
+                path: format!("{}/{}", scope.instance.path, final_relative_path),
+                size: restored_size,
+                hash: restored_sha1.clone(),
+                project_type: project_type_for_file_path(&final_relative_path),
+                project_id: None,
+                version_id: None,
             })
-    } else {
-        None
-    };
-
-    let mut tx = state.pool.begin().await?;
-    sqlx::query("UPDATE instance_files SET relative_path = ?, file_name = ?, enabled = ?, local_mod_data = NULL, icon_path = NULL WHERE instance_id = ? AND relative_path = ?").bind(&final_relative_path).bind(&final_name).bind(!disabled).bind(&scope.instance.id).bind(project_path).execute(&mut *tx).await?;
-    content_rows::upsert_instance_file_from_parts_in_transaction(
-        content_rows::UpsertInstanceFile {
-            instance_id: &scope.instance.id,
-            relative_path: &final_relative_path,
-            file_name: &final_name,
-            enabled: !disabled,
-            sha1: &restored_sha1,
-            size: restored_size,
-            missing: false,
-            local_mod_data: local_mod_data.as_deref(),
-            icon_path: None,
-        },
-        &mut tx,
-    )
-    .await?;
-
-    let entry_id: Option<String> = sqlx::query_scalar("SELECT entry.id FROM instance_content_entries entry JOIN instance_files file ON file.id = entry.file_id WHERE entry.content_set_id = ? AND file.instance_id = ? AND file.relative_path = ?")
-        .bind(&scope.content_set_id).bind(&scope.instance.id).bind(&final_relative_path).fetch_optional(&mut *tx).await?;
-    if let Some(entry_id) = entry_id {
-        sqlx::query("DELETE FROM instance_content_provider_refs WHERE content_entry_id = ?").bind(&entry_id).execute(&mut *tx).await?;
-        sqlx::query(
-            "DELETE FROM resource_installed_artifacts WHERE entry_id = ?",
-        )
-        .bind(&entry_id)
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query("DELETE FROM resource_entry_graphs WHERE entry_id = ?")
-            .bind(&entry_id)
-            .execute(&mut *tx)
+            .get_entry();
+            CachedEntry::invalidate_install_hashes(cache, std::slice::from_ref(&hash_cache)).await;
+            let (mut tx, tx_diagnostics) = crate::state::store::lock_diagnostics::begin(&state.pool, "BEGIN IMMEDIATE").await?;
+            files::rename_file_in_place_in_transaction(
+                &scope.instance.id,
+                project_path,
+                &final_relative_path,
+                &final_name,
+                !disabled,
+                &mut tx,
+            )
             .await?;
-        sqlx::query("DELETE FROM instance_content_dependencies WHERE parent_entry_id = ?").bind(&entry_id).execute(&mut *tx).await?;
-        sqlx::query("DELETE FROM instance_content_update_checks WHERE content_entry_id = ?").bind(&entry_id).execute(&mut *tx).await?;
-    }
-    sqlx::query("DELETE FROM store_instance_files WHERE instance_id = ? AND relative_path IN (?, ?)").bind(instance_id).bind(project_path).bind(&final_relative_path).execute(&mut *tx).await?;
-    let hash_cache = CacheValue::FileHash(CachedFileHash {
-        path: format!("{}/{}", scope.instance.path, final_relative_path),
-        size: restored_size,
-        hash: restored_sha1,
-        project_type: project_type_for_file_path(&final_relative_path),
-        project_id: None,
-        version_id: None,
-    })
-    .get_entry();
-    CachedEntry::upsert_many(&[hash_cache], &mut *tx).await?;
-    content_rows::bump_content_set_revision_in_transaction(
-        &scope.content_set_id,
-        &mut tx,
-    )
-    .await?;
-    sqlx::query("DELETE FROM resource_legacy_rollback_journals WHERE instance_id = ?").bind(instance_id).execute(&mut *tx).await?;
-    tx.commit().await?;
+            files::upsert_instance_file_from_parts_in_transaction(
+                files::UpsertInstanceFile {
+                    instance_id: &scope.instance.id,
+                    relative_path: &final_relative_path,
+                    file_name: &final_name,
+                    enabled: !disabled,
+                    sha1: &restored_sha1,
+                    size: restored_size,
+                    missing: false,
+                    local_mod_data: local_mod_data.as_deref(),
+                    icon_path: None,
+                },
+                &mut tx,
+            )
+            .await?;
 
-    Ok(final_relative_path)
-    }.await;
-    if result.is_err() {
-        recover_legacy_rollback_for_instance(instance_id, &base, state).await?;
-    }
-    result
+            let entry_id = content_entries::get_entry_id_by_file_path(
+                &scope.content_set_id,
+                &scope.instance.id,
+                &final_relative_path,
+                &mut *tx,
+            )
+            .await?;
+            if let Some(entry_id) = entry_id {
+                content_entries::delete_provider_refs_for_entry_in_transaction(
+                    &entry_id,
+                    &mut tx,
+                )
+                .await?;
+                crate::resources::installed::delete_entry_resource_traces(
+                    &entry_id,
+                    &mut tx,
+                )
+                .await?;
+                content_entries::delete_dependency_edges_for_parent_in_transaction(
+                    &entry_id,
+                    &mut tx,
+                )
+                .await?;
+                content_entries::delete_update_check_for_entry_in_transaction(
+                    &entry_id,
+                    &mut tx,
+                )
+                .await?;
+            }
+            content_store_files::remove_instance_files(&mut tx, instance_id, &[project_path, final_relative_path.as_str()]).await?;
+            content_sets::bump_content_set_revision_in_transaction(
+                &scope.content_set_id,
+                &mut tx,
+            )
+            .await?;
+            rollback_journals::delete_journal(instance_id, &mut *tx).await?;
+            tx_diagnostics.observe("commit_wait", tx.commit()).await?;
+    tx_diagnostics.complete("committed");
+            CachedEntry::store_install_hashes(cache, cache_generation, &[hash_cache]).await;
+            if let Ok(size) = i64::try_from(restored_size) {
+                crate::state::store::content_evidence::remember_parsed(
+                    cache, cache_generation, &restored_sha1, size, local_mod_data.as_deref(), None
+                ).await;
+            }
+
+            Ok(final_relative_path)
+            }.await;
+            if result.is_err() {
+                // Recover inside this section with its access: entering a
+                // second one would take the closing branch once the job is
+                // canceled and leave the files half moved.
+                recover_legacy_rollback_with(instance_id, &base, state, access)
+                    .await?;
+            }
+            result
+        },
+    );
+    critical_section::with_critical_section(
+        async |guard| work.run(guard.into()).await,
+        async |unscoped| work.run(unscoped.into()).await,
+        async |_closing| Err(critical_section::closing_error()),
+    )
+    .await
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct LegacyRollbackJournal {
+    #[serde(
+        default = "crate::state::store::compatibility::legacy_protocol",
+        alias = "schemaVersion"
+    )]
+    schema_version: u32,
     active: String,
     backup: String,
     restored: String,
@@ -3992,11 +4298,50 @@ async fn recover_legacy_rollback_for_instance(
     root: &Path,
     state: &State,
 ) -> crate::Result<()> {
-    let payload: Option<String> = sqlx::query_scalar("SELECT payload FROM resource_legacy_rollback_journals WHERE instance_id = ?").bind(instance_id).fetch_optional(&state.pool).await?;
+    critical_section::with_critical_section(
+        async |guard| {
+            recover_legacy_rollback_with(instance_id, root, state, guard.into())
+                .await
+        },
+        async |unscoped| {
+            recover_legacy_rollback_with(
+                instance_id,
+                root,
+                state,
+                unscoped.into(),
+            )
+            .await
+        },
+        async |_closing| Err(critical_section::closing_error()),
+    )
+    .await
+}
+
+/// Puts a half-finished legacy rollback back, for a caller that already
+/// holds write access.
+async fn recover_legacy_rollback_with(
+    instance_id: &str,
+    root: &Path,
+    state: &State,
+    _access: critical_section::WriteAccess<'_>,
+) -> crate::Result<()> {
+    if crate::state::instance_has_running_process(instance_id, state).await? {
+        return Err(crate::ErrorKind::InputError(
+            "Legacy file recovery deferred while the instance is running"
+                .into(),
+        )
+        .into());
+    }
+    let payload = rollback_journals::get_journal(
+        instance_id,
+        &mut *state.pool.acquire().await?,
+    )
+    .await?;
     let Some(payload) = payload else {
         return Ok(());
     };
-    let journal: LegacyRollbackJournal = serde_json::from_str(&payload)?;
+    let journal: LegacyRollbackJournal =
+        crate::state::store::compatibility::decode_payload(&payload)?;
     let path = |relative: &str| {
         crate::resources::execution::checked_path(root, relative)
     };
@@ -4012,7 +4357,6 @@ async fn recover_legacy_rollback_for_instance(
             value: hash.into(),
         }],
     };
-    let _critical = crate::install::critical_section::enter();
     if !backup.exists() {
         let candidate = if final_path.exists() {
             &final_path
@@ -4066,25 +4410,50 @@ async fn recover_legacy_rollback_for_instance(
         )
         .into());
     }
-    sqlx::query("DELETE FROM resource_legacy_rollback_journals WHERE instance_id = ? AND payload = ?").bind(instance_id).bind(payload).execute(&state.pool).await?;
+    let (mut tx, tx_diagnostics) =
+        crate::state::store::lock_diagnostics::begin(
+            &state.pool,
+            "BEGIN IMMEDIATE",
+        )
+        .await?;
+    rollback_journals::delete_journal_matching(&mut tx, instance_id, &payload)
+        .await?;
+    tx_diagnostics.observe("commit_wait", tx.commit()).await?;
+    tx_diagnostics.complete("committed");
     Ok(())
 }
 
 pub(crate) async fn recover_legacy_rollbacks(
     state: &State,
 ) -> crate::Result<()> {
-    let instances: Vec<String> = sqlx::query_scalar(
-        "SELECT instance_id FROM resource_legacy_rollback_journals",
+    let instances = rollback_journals::get_journal_instance_ids(
+        &mut *state.pool.acquire().await?,
     )
-    .fetch_all(&state.pool)
     .await?;
     for instance_id in instances {
-        let _writer = state.acquire_install_db_permit().await?;
-        let _lock = state.lock_instance_content_exclusive(&instance_id).await;
-        let scope = resolve_content_scope(&instance_id, None, state).await?;
-        let root = instance_content_root(&state.directories, &scope.instance)?;
-        recover_legacy_rollback_for_instance(&instance_id, &root, state)
-            .await?;
+        let result = async {
+            let _maintenance =
+                crate::api::instance::lock_instance_maintenance(&instance_id)
+                    .await;
+            if crate::state::instance_has_running_process(&instance_id, state)
+                .await?
+            {
+                return Ok::<_, crate::Error>(());
+            }
+            let _writer = state.acquire_install_db_permit().await?;
+            let _lock =
+                state.lock_instance_content_exclusive(&instance_id).await;
+            let scope =
+                resolve_content_scope(&instance_id, None, state).await?;
+            let root =
+                instance_content_root(&state.directories, &scope.instance)?;
+            recover_legacy_rollback_for_instance(&instance_id, &root, state)
+                .await
+        }
+        .await;
+        if let Err(error) = result {
+            tracing::warn!(%instance_id,%error,"Legacy operation retained; other instances continue");
+        }
     }
     Ok(())
 }
@@ -4138,15 +4507,16 @@ pub(crate) async fn list_project_files(
     state: &State,
 ) -> crate::Result<Vec<InstalledContentFile>> {
     let scope = resolve_content_scope(instance_id, None, state).await?;
-    let entries =
-        content_rows::get_content_entries(&scope.content_set_id, &state.pool)
-            .await?;
-    let files =
-        content_rows::get_instance_files(&scope.instance.id, &state.pool)
-            .await?
-            .into_iter()
-            .map(|file| (file.id.clone(), file))
-            .collect::<std::collections::HashMap<_, _>>();
+    let entries = content_entries::get_content_entries(
+        &scope.content_set_id,
+        &state.pool,
+    )
+    .await?;
+    let files = files::get_instance_files(&scope.instance.id, &state.pool)
+        .await?
+        .into_iter()
+        .map(|file| (file.id.clone(), file))
+        .collect::<std::collections::HashMap<_, _>>();
 
     let mut output = Vec::new();
     for entry in entries {
@@ -4158,7 +4528,7 @@ pub(crate) async fn list_project_files(
         };
         output.push(InstalledContentFile {
             relative_path: file.relative_path.clone(),
-            provider_refs: content_rows::get_content_provider_refs(
+            provider_refs: content_entries::get_content_provider_refs(
                 &entry.id,
                 &state.pool,
             )
@@ -4199,7 +4569,7 @@ async fn index_existing_file(
     let (size, sha1) = match CachedEntry::get_file_hash_many(
         &[&cache_key],
         None,
-        &state.pool,
+        state.cache_pool(),
         &state.api_semaphore,
     )
     .await?
@@ -4242,8 +4612,8 @@ async fn index_existing_file(
     let _instance_lock = state.lock_instance_content(&scope.instance.id).await;
     let scope = resolve_content_scope(&scope.instance.id, None, state).await?;
 
-    let file = content_rows::upsert_instance_file_from_parts(
-        content_rows::UpsertInstanceFile {
+    let file = files::upsert_instance_file_from_parts(
+        files::UpsertInstanceFile {
             instance_id: &scope.instance.id,
             relative_path,
             file_name: &file_name,
@@ -4288,8 +4658,8 @@ async fn upsert_entry_for_file(
     let scope = resolve_content_scope(&scope.instance.id, None, state).await?;
     let pool = &state.pool;
 
-    let entry = content_rows::upsert_content_entry_from_parts(
-        content_rows::UpsertContentEntry {
+    let entry = content_entries::upsert_content_entry_from_parts(
+        content_entries::UpsertContentEntry {
             instance_id: &scope.instance.id,
             content_set_id: &scope.content_set_id,
             file_id: Some(&file.id),
@@ -4306,7 +4676,7 @@ async fn upsert_entry_for_file(
     .await?;
 
     if let Some(provider_ref) = provider_ref {
-        content_rows::upsert_content_provider_ref(
+        content_entries::upsert_content_provider_ref(
             &entry.id,
             provider_ref,
             origin,
@@ -4341,13 +4711,10 @@ fn infer_project_type(bytes: &Bytes) -> crate::Result<ProjectType> {
     if archive.by_name("pack.mcmeta").is_ok() {
         return classify_pack_archive(&mut archive);
     }
-    if archive
-        .file_names()
-        .any(|name| name.starts_with("shaders/"))
-    {
+    if archive_has_name(&mut archive, |name| name.starts_with("shaders/"))? {
         return Ok(ProjectType::ShaderPack);
     }
-    if archive.file_names().any(|name| name == "Metadata") {
+    if archive_has_name(&mut archive, |name| name == "Metadata")? {
         // .litematic files (Litematica schematic format) contain a root-level
         // "Metadata" NBT entry, which is unique among Minecraft content types.
         return Ok(ProjectType::Schematic);
@@ -4371,11 +4738,28 @@ fn has_any_entry(
 fn classify_pack_archive(
     archive: &mut zip::ZipArchive<std::io::Cursor<&[u8]>>,
 ) -> crate::Result<ProjectType> {
-    if archive.file_names().any(|name| name.starts_with("data/")) {
+    if archive_has_name(archive, |name| name.starts_with("data/"))? {
         Ok(ProjectType::DataPack)
     } else {
         Ok(ProjectType::ResourcePack)
     }
+}
+
+fn archive_has_name(
+    archive: &mut zip::ZipArchive<std::io::Cursor<&[u8]>>,
+    predicate: impl Fn(&str) -> bool,
+) -> crate::Result<bool> {
+    for name in archive.file_names() {
+        let name = name.map_err(|error| {
+            crate::ErrorKind::InputError(format!(
+                "Unable to read archive entry name: {error}"
+            ))
+        })?;
+        if predicate(&name) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 #[cfg(test)]
@@ -4383,6 +4767,102 @@ mod tests {
     use super::*;
     use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn mrpack_overrides_keep_the_member_and_replace_its_expected_bytes() {
+        let root = tempfile::tempdir().unwrap();
+        let directories = crate::state::DirectoryInfo {
+            settings_dir: root.path().into(),
+            config_dir: root.path().into(),
+            app_identifier: "mrpack-overrides-test".into(),
+        };
+        let pool = crate::state::store::databases::open(root.path())
+            .await
+            .unwrap();
+        let state = crate::state::test_state(directories, pool).await.unwrap();
+        let instance = crate::state::instances::commands::create_instance(
+            crate::state::instances::commands::CreateInstance {
+                name: "Overrides".into(),
+                path: None,
+                game_version: "1.21.1".into(),
+                loader: crate::state::ModLoader::Vanilla,
+                loader_version: None,
+                icon_path: None,
+                link: crate::state::InstanceLink::Unmanaged,
+                symlink_target: None,
+                game_dir_override: None,
+            },
+            &state,
+        )
+        .await
+        .unwrap();
+        let scope = resolve_content_scope(&instance.id, None, &state)
+            .await
+            .unwrap();
+        let downloaded = ProjectFileRecord {
+            relative_path: "mods/example.jar".into(),
+            sha1: "a".repeat(40),
+            size: 1,
+            project_type: ProjectType::Mod,
+            source_kind: ContentSourceKind::Local,
+            ownership_kind: ContentOwnershipKind::PackManaged,
+            provider_ref: Some(ContentProviderRef::Modrinth {
+                project_id: crate::state::ModrinthProjectId::new("abcdefgh")
+                    .unwrap(),
+                version_id: Some(
+                    crate::state::ModrinthVersionId::new("ijklmnop").unwrap(),
+                ),
+            }),
+            origin: false,
+            known_modrinth_project_id: None,
+            known_modrinth_version_id: None,
+        };
+        let mut override_record = downloaded.clone();
+        override_record.provider_ref = None;
+        override_record.sha1 = "b".repeat(40);
+        override_record.size = 2;
+        let mut original_member_id = None;
+        for (source, record) in [
+            (MrpackFileSource::Download, &downloaded),
+            (MrpackFileSource::Override, &override_record),
+            (MrpackFileSource::Override, &override_record),
+            (MrpackFileSource::Download, &downloaded),
+            (MrpackFileSource::Override, &override_record),
+        ] {
+            let permit = state.acquire_install_db_permit().await.unwrap();
+            record_mrpack_files(
+                &instance.id,
+                std::slice::from_ref(record),
+                permit,
+                source,
+                &state,
+            )
+            .await
+            .unwrap();
+            let members = pack_members::get_pack_members(
+                &scope.content_set_id,
+                &state.pool,
+            )
+            .await
+            .unwrap();
+            let [member] = members.as_slice() else {
+                panic!("expected one member: {members:?}")
+            };
+            assert_eq!(
+                &member.id,
+                original_member_id.get_or_insert_with(|| member.id.clone())
+            );
+            assert_eq!(member.member_key, "modrinth:abcdefgh:mod");
+            assert_eq!(
+                member.expected_sha1.as_deref(),
+                Some(record.sha1.as_str())
+            );
+            assert_eq!(member.expected_size, Some(record.size));
+            if source == MrpackFileSource::Override {
+                assert!(member.provider_release_id.is_none());
+            }
+        }
+    }
 
     #[test]
     fn materialization_keys_reject_case_collisions_on_insensitive_platforms() {
@@ -4522,6 +5002,10 @@ mod tests {
 
     fn zip_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
         use std::io::Write as _;
+
+        use crate::state::instances::adapters::sqlite::{
+            content_entries, content_sets, pack_members, write_guards,
+        };
         let mut buf = std::io::Cursor::new(Vec::new());
         {
             let mut zip = zip::ZipWriter::new(&mut buf);
@@ -4635,7 +5119,8 @@ mod tests {
             .await
             .unwrap();
 
-        let first = begin_content_write(&pool).await.unwrap();
+        let (first, first_diagnostics) =
+            begin_content_write(&pool).await.unwrap();
         let second_pool = pool.clone();
         let second =
             tokio::spawn(
@@ -4645,13 +5130,16 @@ mod tests {
 
         assert!(!second.is_finished());
         first.commit().await.unwrap();
+        first_diagnostics.complete("committed");
 
-        let second = tokio::time::timeout(Duration::from_secs(2), second)
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
+        let (second, second_diagnostics) =
+            tokio::time::timeout(Duration::from_secs(2), second)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
         second.rollback().await.unwrap();
+        second_diagnostics.complete("rolled_back");
     }
 
     #[test]

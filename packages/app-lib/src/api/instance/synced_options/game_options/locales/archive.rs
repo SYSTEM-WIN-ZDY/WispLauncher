@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 use super::super::options_file::{input_error, sha1_bytes};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -153,8 +157,13 @@ fn inspect_archive<R: Read + Seek>(
         return Err(input_error("Too many entries in locale archive"));
     }
     *entries -= archive.len();
-    let names: BTreeSet<String> =
-        archive.file_names().map(str::to_owned).collect();
+    let names: BTreeSet<String> = archive
+        .file_names()
+        .map(|name| {
+            name.map(|name| name.into_owned())
+                .map_err(|error| input_error(error.to_string()))
+        })
+        .collect::<crate::Result<_>>()?;
     let mut bundle = LanguageBundle {
         nested_path: nested_path.to_owned(),
         ..Default::default()
@@ -238,7 +247,7 @@ fn inspect_archive<R: Read + Seek>(
             format!("{nested_path}!{name}")
         };
         inspect_archive(
-            Cursor::new(bytes),
+            Cursor::new(bytes.as_slice()),
             &path,
             depth + 1,
             budget,
@@ -261,7 +270,6 @@ pub(super) fn valid_hash(hash: &str) -> bool {
     hash.len() == 40 && hash.bytes().all(|c| c.is_ascii_hexdigit())
 }
 
-#[allow(dead_code)]
 pub(super) fn checked_bytes(
     bytes: Vec<u8>,
     hash: &str,

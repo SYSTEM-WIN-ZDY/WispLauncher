@@ -1,9 +1,14 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 use super::super::synced_options::instance_game_dir;
 use super::SERVERS_FILE;
 use super::codec::{read_servers, servers_from_bytes};
 use super::operations::{compose_instance, effective};
 use super::storage::{load_local, write_local_rows};
 use super::types::{LocalServer, ServerSource};
+use crate::state::sync_state::servers::{PackRecord, PackState};
 use crate::state::{CachedEntry, InstanceLink, InstanceMetadata};
 use crate::util::fetch::{DownloadMeta, DownloadReason, fetch};
 use crate::{ErrorKind, State};
@@ -12,7 +17,6 @@ use quartz_nbt::NbtCompound;
 use std::io::Cursor;
 use uuid::Uuid;
 
-#[allow(dead_code)]
 pub async fn capture_modpack_servers(instance_id: &str) -> crate::Result<()> {
     let state = State::get().await?;
     let _guard = state.lock_synced_options().await;
@@ -28,7 +32,6 @@ pub async fn capture_modpack_servers(instance_id: &str) -> crate::Result<()> {
     Ok(())
 }
 
-#[allow(dead_code)]
 pub async fn clear_modpack_servers(instance_id: &str) -> crate::Result<()> {
     let state = State::get().await?;
     let _guard = state.lock_synced_options().await;
@@ -67,20 +70,16 @@ async fn replace_modpack_servers(
         server.position = local.len() as i64;
         local.push(server.clone());
     }
-    let mut tx = state.pool.begin().await?;
+    let mut tx = crate::state::store::atom(&state.data).await?;
     write_local_rows(&mut tx, &metadata.instance.id, &local).await?;
     let version_id = modpack_version_id(&metadata.link);
-    sqlx::query!(
-        "
-		INSERT INTO instance_server_pack_state (instance_id, version_id)
-		VALUES (?, ?)
-		ON CONFLICT(instance_id) DO UPDATE SET
-			version_id = excluded.version_id
-		",
-        metadata.instance.id,
-        version_id,
+    PackState::atom_set(
+        &mut tx,
+        &metadata.instance.id,
+        Some(&PackRecord {
+            version_id: version_id.map(str::to_owned),
+        }),
     )
-    .execute(&mut *tx)
     .await?;
     tx.commit().await?;
     Ok(())
@@ -90,18 +89,9 @@ pub(super) async fn pack_state_matches_link(
     metadata: &InstanceMetadata,
     state: &State,
 ) -> crate::Result<bool> {
-    let row = sqlx::query!(
-        "
-		SELECT version_id
-		FROM instance_server_pack_state
-		WHERE instance_id = ?
-		",
-        metadata.instance.id,
-    )
-    .fetch_optional(&state.pool)
-    .await?;
-    Ok(row.is_some_and(|row| {
-        row.version_id.as_deref() == modpack_version_id(&metadata.link)
+    let stored = PackState::get(&state.data, &metadata.instance.id).await?;
+    Ok(stored.is_some_and(|version_id| {
+        version_id.version_id.as_deref() == modpack_version_id(&metadata.link)
     }))
 }
 
@@ -109,16 +99,9 @@ pub(super) async fn pack_state_exists(
     instance_id: &str,
     state: &State,
 ) -> crate::Result<bool> {
-    Ok(sqlx::query_scalar!(
-        r#"
-		SELECT EXISTS(
-			SELECT 1 FROM instance_server_pack_state WHERE instance_id = ?
-		) AS "exists!: bool"
-		"#,
-        instance_id,
-    )
-    .fetch_one(&state.pool)
-    .await?)
+    Ok(PackState::get(&state.data, &instance_id.to_owned())
+        .await?
+        .is_some())
 }
 
 pub(super) async fn reconstruct_modpack_servers(
@@ -136,7 +119,7 @@ pub(super) async fn reconstruct_modpack_servers(
     let version = CachedEntry::get_version(
         &typed_version_id,
         None,
-        &state.pool,
+        state.cache_pool(),
         &state.api_semaphore,
     )
     .await?
@@ -167,7 +150,6 @@ pub(super) async fn reconstruct_modpack_servers(
         Some(&download_meta),
         None,
         &state.api_semaphore,
-        &state.pool,
     )
     .await?;
     let mut archive = ZipFileReader::with_tokio(Cursor::new(&mrpack)).await?;

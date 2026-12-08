@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 import fs from 'node:fs'
 import path from 'node:path'
 import { parseArgs } from 'node:util'
@@ -39,7 +42,7 @@ if (values['installer-only']) {
     const targetDirectory = path.join(root, 'target', ...(target ? [target] : []), profile)
     const binary = path.join(
         targetDirectory,
-        `WispLauncher${process.platform === 'win32' ? '.exe' : ''}`,
+        `Axolotl Launcher${process.platform === 'win32' ? '.exe' : ''}`,
     )
     const args = ['tauri', 'build', '--ci', '--no-bundle', '--config', 'tauri-release.conf.json']
     if (target) args.push('--target', target)

@@ -1,3 +1,7 @@
+; SPDX-FileCopyrightText: The Tauri Programme in the Commons Conservancy
+; SPDX-FileCopyrightText: 2026 Axolotl Team
+; SPDX-License-Identifier: (Apache-2.0 OR MIT) AND GPL-3.0-only
+
 Unicode true
 ManifestDPIAware true
 ; Add in `dpiAwareness` `PerMonitorV2` to manifest for Windows 10 1607+ (note this should not affect lower versions since they should be able to ignore this and pick up `dpiAware` `true` set by `ManifestDPIAware true`)
@@ -51,6 +55,7 @@ ${StrLoc}
 !define UNINSTALLERHEADERIMAGE "{{uninstaller_header_image}}"
 !define MAINBINARYNAME "{{main_binary_name}}"
 !define MAINBINARYSRCPATH "{{main_binary_path}}"
+!insertmacro AxlExecutableMetadata "${MAINBINARYSRCPATH}"
 !define BUNDLEID "{{bundle_id}}"
 !define COPYRIGHT "{{copyright}}"
 !define OUTFILE "{{out_file}}"
@@ -62,7 +67,7 @@ ${StrLoc}
 !define WEBVIEW2INSTALLERARGS "{{webview2_installer_args}}"
 !define WEBVIEW2BOOTSTRAPPERPATH "{{webview2_bootstrapper_path}}"
 !define WEBVIEW2INSTALLERPATH "{{webview2_installer_path}}"
-!define MINIMUMWEBVIEW2VERSION "{{minimum_webview2_version}}"
+!define MINIMUMWEBVIEW2VERSION "108.0.0.0"
 !define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCTNAME}"
 !define MANUKEY "Software\${MANUFACTURER}"
 !define MANUPRODUCTKEY "${MANUKEY}\${PRODUCTNAME}"
@@ -90,8 +95,8 @@ ${StrLoc}
 !define MUI_FINISHPAGE_TITLE "$(axlFinishTitle)"
 !define MUI_FINISHPAGE_TEXT "$(axlFinishText)"
 !define MUI_ABORTWARNING
-!define MUI_CUSTOMFUNCTION_GUIINIT ApplyWispTheme
-!define MUI_CUSTOMFUNCTION_UNGUIINIT un.ApplyWispTheme
+!define MUI_CUSTOMFUNCTION_GUIINIT ApplyAxolotlTheme
+!define MUI_CUSTOMFUNCTION_UNGUIINIT un.ApplyAxolotlTheme
 
 Var PassiveMode
 Var UpdateMode
@@ -111,6 +116,23 @@ Var ResourceDirNotice
 Var OptionsError
 Var DesktopShortcutCheckbox
 Var DesktopShortcutState
+Var FileAssociationCheckbox
+Var FileAssociationState
+Var SchematicAssociationCheckbox
+Var SchematicAssociationState
+; Holds the state of whichever association group the current loop iteration
+; belongs to, so one loop body can serve both groups.
+Var AssociationState
+Var AssociationIcon
+; 1 when this run may claim an extension outright, 0 when it may only fill in
+; extensions that have no handler.
+Var AssociationMode
+; 1 when the schematic group may only be offered in "Open with", used when an
+; installation has no recorded schematic preference at all.
+Var SchematicOfferOnly
+; The same flag for whichever association group the current loop iteration
+; belongs to.
+Var AssociationOfferOnly
 Var InstallerBodyFont
 Var InstallerTitleFont
 Var InstallerSmallFont
@@ -118,6 +140,7 @@ Var StatusFile
 Var NoRunAfterInstall
 Var UninstallUiChild
 Var UninstallFailure
+Var WebView2Status
 
 !macro AxlUninstallFile PATH
   Delete "${PATH}"
@@ -128,6 +151,113 @@ Var UninstallFailure
 !macro AxlStyleControl CONTROL FOREGROUND BACKGROUND
   SetCtlColors ${CONTROL} ${FOREGROUND} ${BACKGROUND}
   System::Call 'uxtheme::SetWindowTheme(p ${CONTROL}, w "DarkMode_Explorer", w "")'
+!macroend
+
+; File associations are user-owned state. Register them only when the user
+; asked for them, remember the previous handler instead of clobbering it, and
+; on removal only touch entries that still point at this launcher.
+!macro AxlAssociateFileType EXT FILECLASS DESCRIPTION ICON COMMANDTEXT COMMAND
+  Push $R0
+  ClearErrors
+  ReadRegStr $R0 SHELL_CONTEXT "Software\Classes\.${EXT}" ""
+  ${If} $R0 != "${FILECLASS}"
+    ; Keep the previous handler so uninstall can restore it.
+    WriteRegStr SHELL_CONTEXT "Software\Classes\.${EXT}" "${FILECLASS}_backup" "$R0"
+    WriteRegStr SHELL_CONTEXT "Software\Classes\.${EXT}" "" "${FILECLASS}"
+  ${EndIf}
+  WriteRegStr SHELL_CONTEXT "Software\Classes\${FILECLASS}" "" `${DESCRIPTION}`
+  WriteRegStr SHELL_CONTEXT "Software\Classes\${FILECLASS}\DefaultIcon" "" `${ICON}`
+  WriteRegStr SHELL_CONTEXT "Software\Classes\${FILECLASS}\shell" "" "open"
+  WriteRegStr SHELL_CONTEXT "Software\Classes\${FILECLASS}\shell\open" "" `${COMMANDTEXT}`
+  WriteRegStr SHELL_CONTEXT "Software\Classes\${FILECLASS}\shell\open\command" "" `${COMMAND}`
+  !insertmacro UPDATEFILEASSOC
+  Pop $R0
+!macroend
+
+; Offer this launcher as an alternative without taking the extension over. Used
+; when the user opted into associations but another application already owns the
+; extension: the ProgID becomes selectable from "Open with", while the
+; extension's default value stays untouched. The handler the extension points at
+; now is still recorded, because the user can pick this ProgID as the default
+; later and uninstall has to be able to put that handler back.
+!macro AxlRegisterFileTypeAlternative EXT FILECLASS DESCRIPTION ICON COMMANDTEXT COMMAND
+  Push $R0
+  ClearErrors
+  ReadRegStr $R0 SHELL_CONTEXT "Software\Classes\.${EXT}" ""
+  ${If} $R0 != ""
+  ${AndIf} $R0 != "${FILECLASS}"
+    WriteRegStr SHELL_CONTEXT "Software\Classes\.${EXT}" "${FILECLASS}_backup" "$R0"
+  ${EndIf}
+  Pop $R0
+  WriteRegStr SHELL_CONTEXT "Software\Classes\${FILECLASS}" "" `${DESCRIPTION}`
+  WriteRegStr SHELL_CONTEXT "Software\Classes\${FILECLASS}\DefaultIcon" "" `${ICON}`
+  WriteRegStr SHELL_CONTEXT "Software\Classes\${FILECLASS}\shell" "" "open"
+  WriteRegStr SHELL_CONTEXT "Software\Classes\${FILECLASS}\shell\open" "" `${COMMANDTEXT}`
+  WriteRegStr SHELL_CONTEXT "Software\Classes\${FILECLASS}\shell\open\command" "" `${COMMAND}`
+  WriteRegStr SHELL_CONTEXT "Software\Classes\.${EXT}\OpenWithProgids" "${FILECLASS}" ""
+  !insertmacro UPDATEFILEASSOC
+!macroend
+
+; Remove the association only when the extension still resolves to our ProgID
+; and that ProgID still points at this installation. If the user rebound it to
+; another application, its handler stays untouched; only our leftover entries
+; are dropped.
+; The ProgID key itself is left in place: several extensions of one group share
+; it, and deleting it while the first of them is processed would make the rest
+; look unowned and leave them pointing at a key that no longer exists. Call
+; AxlDeleteProgIDIfOwned once after the whole group has been unassociated.
+!macro AxlUnassociateFileTypeIfOwned EXT FILECLASS
+  Push $R0
+  Push $R1
+  Push $R2
+  ; $R0 = current default for the extension, $R1 = handler we recorded when we
+  ; associated it, $R2 = command of the ProgID we would have written.
+  ClearErrors
+  ReadRegStr $R0 SHELL_CONTEXT "Software\Classes\.${EXT}" ""
+  ClearErrors
+  ReadRegStr $R1 SHELL_CONTEXT "Software\Classes\.${EXT}" "${FILECLASS}_backup"
+  ClearErrors
+  ReadRegStr $R2 SHELL_CONTEXT "Software\Classes\${FILECLASS}\shell\open\command" ""
+  ${If} $R0 == "${FILECLASS}"
+    ; Only ours when we recorded a previous handler or still own the ProgID.
+    ${If} $R1 != ""
+    ${OrIf} $R2 == "$INSTDIR\${MAINBINARYNAME}.exe $\"%1$\""
+      ${If} $R1 != ""
+        WriteRegStr SHELL_CONTEXT "Software\Classes\.${EXT}" "" "$R1"
+      ${Else}
+        ClearErrors
+        DeleteRegValue SHELL_CONTEXT "Software\Classes\.${EXT}" ""
+      ${EndIf}
+      ClearErrors
+      DeleteRegValue SHELL_CONTEXT "Software\Classes\.${EXT}" "${FILECLASS}_backup"
+    ${EndIf}
+  ${Else}
+    ClearErrors
+    DeleteRegValue SHELL_CONTEXT "Software\Classes\.${EXT}" "${FILECLASS}_backup"
+  ${EndIf}
+  ; Drop our "Open with" entry whether or not we owned the default handler: an
+  ; update may have registered the ProgID as an alternative only.
+  ClearErrors
+  DeleteRegValue SHELL_CONTEXT "Software\Classes\.${EXT}\OpenWithProgids" "${FILECLASS}"
+  !insertmacro UPDATEFILEASSOC
+  Pop $R2
+  Pop $R1
+  Pop $R0
+!macroend
+
+; Delete the ProgID shared by a group of extensions, once every extension of
+; that group has been unassociated. Only an installation whose command is still
+; the one recorded under the ProgID removes it; a ProgID another application
+; now uses stays untouched.
+!macro AxlDeleteProgIDIfOwned FILECLASS
+  Push $R0
+  ClearErrors
+  ReadRegStr $R0 SHELL_CONTEXT "Software\Classes\${FILECLASS}\shell\open\command" ""
+  ${If} $R0 == "$INSTDIR\${MAINBINARYNAME}.exe $\"%1$\""
+    ClearErrors
+    DeleteRegKey SHELL_CONTEXT "Software\Classes\${FILECLASS}"
+  ${EndIf}
+  Pop $R0
 !macroend
 
 Name "${PRODUCTNAME}"
@@ -444,7 +574,7 @@ Function PageLeaveReinstall
   reinst_done:
 FunctionEnd
 
-Function ApplyWispTheme
+Function ApplyAxolotlTheme
   CreateFont $InstallerBodyFont "Segoe UI" 9 400
   CreateFont $InstallerTitleFont "Segoe UI" 16 700
   CreateFont $InstallerSmallFont "Segoe UI" 8 400
@@ -575,66 +705,78 @@ Function PageOptions
   ${IfThen} $(^RTL) = 1 ${|} nsDialogs::SetRTL $(^RTL) ${|}
   SetCtlColors $OptionsDialog ${AXL_TEXT} ${AXL_BACKGROUND}
 
-  ${NSD_CreateLabel} 0 0 100% 18u "$(axlOptionsTitle)"
+  ${NSD_CreateLabel} 0 0 100% 14u "$(axlOptionsTitle)"
   Pop $0
   SetCtlColors $0 ${AXL_TEXT} ${AXL_BACKGROUND}
   SendMessage $0 ${WM_SETFONT} $InstallerTitleFont 1
 
-  ${NSD_CreateLabel} 0 25u 100% 10u "$(axlInstallDirectoryLabel)"
+  ${NSD_CreateLabel} 0 17u 100% 10u "$(axlInstallDirectoryLabel)"
   Pop $0
   SetCtlColors $0 ${AXL_TEXT} ${AXL_BACKGROUND}
   SendMessage $0 ${WM_SETFONT} $InstallerBodyFont 1
 
-  ${NSD_CreateText} 0 38u 77% 14u "$INSTDIR"
+  ${NSD_CreateText} 0 27u 77% 12u "$INSTDIR"
   Pop $InstallDirInput
   !insertmacro AxlStyleControl $InstallDirInput ${AXL_TEXT} ${AXL_CONTROL}
   SendMessage $InstallDirInput ${WM_SETFONT} $InstallerBodyFont 1
 
-  ${NSD_CreateButton} 79% 38u 21% 14u "$(axlBrowse)"
+  ${NSD_CreateButton} 79% 27u 21% 12u "$(axlBrowse)"
   Pop $0
   !insertmacro AxlStyleControl $0 ${AXL_TEXT} ${AXL_CONTROL}
   ${NSD_OnClick} $0 BrowseInstallDirectory
 
   ${If} $FreshInstall = 1
-    ${NSD_CreateLabel} 0 61u 100% 10u "$(axlResourceDirectoryLabel)"
+    ${NSD_CreateLabel} 0 44u 100% 10u "$(axlResourceDirectoryLabel)"
     Pop $ResourceDirLabel
     SetCtlColors $ResourceDirLabel ${AXL_TEXT} ${AXL_BACKGROUND}
     SendMessage $ResourceDirLabel ${WM_SETFONT} $InstallerBodyFont 1
 
-    ${NSD_CreateLabel} 0 73u 100% 18u "$(axlResourceDirectoryDescription)"
+    ${NSD_CreateLabel} 0 53u 100% 12u "$(axlResourceDirectoryDescription)"
     Pop $ResourceDirDescription
     SetCtlColors $ResourceDirDescription ${AXL_TEXT_MUTED} ${AXL_BACKGROUND}
     SendMessage $ResourceDirDescription ${WM_SETFONT} $InstallerSmallFont 1
 
-    ${NSD_CreateText} 0 94u 77% 14u "$ResourceDir"
+    ${NSD_CreateText} 0 65u 77% 12u "$ResourceDir"
     Pop $ResourceDirInput
     !insertmacro AxlStyleControl $ResourceDirInput ${AXL_TEXT} ${AXL_CONTROL}
     SendMessage $ResourceDirInput ${WM_SETFONT} $InstallerBodyFont 1
 
-    ${NSD_CreateButton} 79% 94u 21% 14u "$(axlBrowse)"
+    ${NSD_CreateButton} 79% 65u 21% 12u "$(axlBrowse)"
     Pop $ResourceDirBrowse
     !insertmacro AxlStyleControl $ResourceDirBrowse ${AXL_TEXT} ${AXL_CONTROL}
     ${NSD_OnClick} $ResourceDirBrowse BrowseResourceDirectory
 
-    ${NSD_CreateLabel} 0 111u 100% 18u ""
+    ${NSD_CreateLabel} 0 78u 100% 11u ""
     Pop $ResourceDirNotice
     SendMessage $ResourceDirNotice ${WM_SETFONT} $InstallerSmallFont 1
     ShowWindow $ResourceDirNotice ${SW_HIDE}
     Call UpdateResourceDirectoryNotice
   ${Else}
-    ${NSD_CreateLabel} 0 64u 100% 34u "$(axlExistingInstallDirectoryPreserved)"
+    ${NSD_CreateLabel} 0 44u 100% 24u "$(axlExistingInstallDirectoryPreserved)"
     Pop $0
     SetCtlColors $0 ${AXL_TEXT_MUTED} ${AXL_SURFACE}
     SendMessage $0 ${WM_SETFONT} $InstallerBodyFont 1
   ${EndIf}
 
-  ${NSD_CreateCheckbox} 0 134u 100% 12u "$(createDesktop)"
+  ${NSD_CreateCheckbox} 0 91u 100% 10u "$(createDesktop)"
   Pop $DesktopShortcutCheckbox
   !insertmacro AxlStyleControl $DesktopShortcutCheckbox ${AXL_TEXT} ${AXL_BACKGROUND}
   SendMessage $DesktopShortcutCheckbox ${WM_SETFONT} $InstallerBodyFont 1
   ${NSD_SetState} $DesktopShortcutCheckbox $DesktopShortcutState
 
-  ${NSD_CreateLabel} 0 151u 100% 20u ""
+  ${NSD_CreateCheckbox} 0 102u 100% 10u "$(axlAssociateFileTypes)"
+  Pop $FileAssociationCheckbox
+  !insertmacro AxlStyleControl $FileAssociationCheckbox ${AXL_TEXT} ${AXL_BACKGROUND}
+  SendMessage $FileAssociationCheckbox ${WM_SETFONT} $InstallerBodyFont 1
+  ${NSD_SetState} $FileAssociationCheckbox $FileAssociationState
+
+  ${NSD_CreateCheckbox} 0 113u 100% 10u "$(axlAssociateSchematicTypes)"
+  Pop $SchematicAssociationCheckbox
+  !insertmacro AxlStyleControl $SchematicAssociationCheckbox ${AXL_TEXT} ${AXL_BACKGROUND}
+  SendMessage $SchematicAssociationCheckbox ${WM_SETFONT} $InstallerBodyFont 1
+  ${NSD_SetState} $SchematicAssociationCheckbox $SchematicAssociationState
+
+  ${NSD_CreateLabel} 0 124u 100% 14u ""
   Pop $OptionsError
   SetCtlColors $OptionsError ${AXL_ERROR} ${AXL_BACKGROUND}
   SendMessage $OptionsError ${WM_SETFONT} $InstallerSmallFont 1
@@ -659,6 +801,8 @@ Function PageLeaveOptions
   ${EndIf}
 
   ${NSD_GetState} $DesktopShortcutCheckbox $DesktopShortcutState
+  ${NSD_GetState} $FileAssociationCheckbox $FileAssociationState
+  ${NSD_GetState} $SchematicAssociationCheckbox $SchematicAssociationState
 
   ${If} $FreshInstall <> 1
     Return
@@ -700,15 +844,15 @@ Function PageLeaveOptions
 
   ClearErrors
   CreateDirectory "$ResourceDir"
-  FileOpen $0 "$ResourceDir\.wisp-write-test" w
+  FileOpen $0 "$ResourceDir\.axolotl-write-test" w
   ${If} ${Errors}
     ClearErrors
     ${NSD_SetText} $OptionsError "$(axlResourceDirectoryNotWritable)"
     Abort
   ${EndIf}
-  FileWrite $0 "Wisp Launcher"
+  FileWrite $0 "Axolotl Launcher"
   FileClose $0
-  Delete "$ResourceDir\.wisp-write-test"
+  Delete "$ResourceDir\.axolotl-write-test"
 FunctionEnd
 
 ; 5. Choose program and application directories
@@ -800,7 +944,7 @@ FunctionEnd
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW un.FinishShow
 !insertmacro MUI_UNPAGE_FINISH
 
-Function un.ApplyWispTheme
+Function un.ApplyAxolotlTheme
   CreateFont $InstallerBodyFont "Segoe UI" 9 400
   CreateFont $InstallerTitleFont "Segoe UI" 16 700
   CreateFont $InstallerSmallFont "Segoe UI" 8 400
@@ -850,17 +994,19 @@ FunctionEnd
   !include "{{this}}"
 {{/each}}
 
-LangString axlWelcomeTitle ${LANG_ENGLISH} "Install Wisp Launcher"
+LangString axlWelcomeTitle ${LANG_ENGLISH} "Install Axolotl Launcher"
 LangString axlWelcomeText ${LANG_ENGLISH} "A modern home for your Minecraft instances.$\r$\n$\r$\nVersion ${VERSION} · 64-bit · Current user"
 LangString axlStart ${LANG_ENGLISH} "Start"
 LangString axlOptionsTitle ${LANG_ENGLISH} "Installation settings"
 LangString axlInstallDirectoryLabel ${LANG_ENGLISH} "Program installation location"
 LangString axlResourceDirectoryLabel ${LANG_ENGLISH} "Application directory"
 LangString axlResourceDirectoryDescription ${LANG_ENGLISH} "Stores game instances, Java runtimes, resources, and caches. This directory can grow significantly."
+LangString axlAssociateFileTypes ${LANG_ENGLISH} "Associate .mrpack modpacks with Axolotl"
+LangString axlAssociateSchematicTypes ${LANG_ENGLISH} "Associate .litematic, .schem and .schematic schematics with Axolotl"
 LangString axlBrowse ${LANG_ENGLISH} "Browse..."
 LangString axlSelectInstallDirectory ${LANG_ENGLISH} "Select the program installation location"
 LangString axlSelectResourceDirectory ${LANG_ENGLISH} "Select the application directory"
-LangString axlExistingDirectoryNotice ${LANG_ENGLISH} "This directory already contains files. Wisp will keep them."
+LangString axlExistingDirectoryNotice ${LANG_ENGLISH} "This directory already contains files. Axolotl will keep them."
 LangString axlExistingInstallDirectoryPreserved ${LANG_ENGLISH} "Your existing application directory will be preserved. You can change it later in Settings > Resource management."
 LangString axlInstallButton ${LANG_ENGLISH} "Install"
 LangString axlBack ${LANG_ENGLISH} "Back"
@@ -868,22 +1014,24 @@ LangString axlInstallDirectoryInvalid ${LANG_ENGLISH} "Choose an absolute progra
 LangString axlResourceDirectoryAbsolute ${LANG_ENGLISH} "Choose an absolute application directory."
 LangString axlResourceDirectoryRoot ${LANG_ENGLISH} "The root of a drive or network share cannot be used as the application directory."
 LangString axlResourceDirectoryInsideInstall ${LANG_ENGLISH} "The application directory must be separate from the program installation location."
-LangString axlResourceDirectoryNotWritable ${LANG_ENGLISH} "Wisp cannot write to this application directory. Choose another location or change its permissions."
-LangString axlFinishTitle ${LANG_ENGLISH} "Wisp Launcher is installed"
+LangString axlResourceDirectoryNotWritable ${LANG_ENGLISH} "Axolotl cannot write to this application directory. Choose another location or change its permissions."
+LangString axlFinishTitle ${LANG_ENGLISH} "Axolotl Launcher is installed"
 LangString axlFinishText ${LANG_ENGLISH} "Everything is ready. Your application directory is:$\r$\n$ResourceDir"
 LangString axlFinishButton ${LANG_ENGLISH} "Finish"
 
-LangString axlWelcomeTitle ${LANG_SIMPCHINESE} "安装 Wisp Launcher"
+LangString axlWelcomeTitle ${LANG_SIMPCHINESE} "安装 Axolotl Launcher"
 LangString axlWelcomeText ${LANG_SIMPCHINESE} "为你的 Minecraft 实例准备的现代化启动器。$\r$\n$\r$\n版本 ${VERSION} · 64 位 · 当前用户"
 LangString axlStart ${LANG_SIMPCHINESE} "开始"
 LangString axlOptionsTitle ${LANG_SIMPCHINESE} "安装设置"
 LangString axlInstallDirectoryLabel ${LANG_SIMPCHINESE} "程序安装位置"
 LangString axlResourceDirectoryLabel ${LANG_SIMPCHINESE} "应用目录"
 LangString axlResourceDirectoryDescription ${LANG_SIMPCHINESE} "用于保存游戏实例、Java、游戏资源和缓存，后续可能占用较多空间。"
+LangString axlAssociateFileTypes ${LANG_SIMPCHINESE} "将 .mrpack 整合包关联到 Axolotl"
+LangString axlAssociateSchematicTypes ${LANG_SIMPCHINESE} "将 .litematic、.schem、.schematic 投影文件关联到 Axolotl"
 LangString axlBrowse ${LANG_SIMPCHINESE} "浏览..."
 LangString axlSelectInstallDirectory ${LANG_SIMPCHINESE} "选择程序安装位置"
 LangString axlSelectResourceDirectory ${LANG_SIMPCHINESE} "选择应用目录"
-LangString axlExistingDirectoryNotice ${LANG_SIMPCHINESE} "此目录中已有文件，Wisp 会保留这些内容。"
+LangString axlExistingDirectoryNotice ${LANG_SIMPCHINESE} "此目录中已有文件，Axolotl 会保留这些内容。"
 LangString axlExistingInstallDirectoryPreserved ${LANG_SIMPCHINESE} "将保留现有应用目录。之后仍可在“设置 > 资源管理”中修改。"
 LangString axlInstallButton ${LANG_SIMPCHINESE} "安装"
 LangString axlBack ${LANG_SIMPCHINESE} "上一步"
@@ -891,10 +1039,53 @@ LangString axlInstallDirectoryInvalid ${LANG_SIMPCHINESE} "请选择有效的绝
 LangString axlResourceDirectoryAbsolute ${LANG_SIMPCHINESE} "请选择有效的绝对应用目录。"
 LangString axlResourceDirectoryRoot ${LANG_SIMPCHINESE} "不能将磁盘或网络共享根目录直接用作应用目录。"
 LangString axlResourceDirectoryInsideInstall ${LANG_SIMPCHINESE} "应用目录必须与程序安装位置分开。"
-LangString axlResourceDirectoryNotWritable ${LANG_SIMPCHINESE} "Wisp 无法写入该应用目录，请更换位置或调整目录权限。"
-LangString axlFinishTitle ${LANG_SIMPCHINESE} "Wisp Launcher 已安装"
+LangString axlResourceDirectoryNotWritable ${LANG_SIMPCHINESE} "Axolotl 无法写入该应用目录，请更换位置或调整目录权限。"
+LangString axlFinishTitle ${LANG_SIMPCHINESE} "Axolotl Launcher 已安装"
 LangString axlFinishText ${LANG_SIMPCHINESE} "一切准备就绪。当前应用目录：$\r$\n$ResourceDir"
 LangString axlFinishButton ${LANG_SIMPCHINESE} "完成"
+
+Function CheckInstallerWebView2
+  Push $0
+  Push $1
+  ; Evergreen registers in the 32-bit view for both machine and user installs.
+  SetRegView 32
+  ReadRegStr $0 HKLM "SOFTWARE\Microsoft\EdgeUpdate\Clients\${WEBVIEW2APPGUID}" "pv"
+  ${VersionCompare} "$0" "0.0.0.0" $1
+  ${If} $0 == ""
+  ${OrIf} $1 <> 1
+    ReadRegStr $0 HKCU "SOFTWARE\Microsoft\EdgeUpdate\Clients\${WEBVIEW2APPGUID}" "pv"
+    ${VersionCompare} "$0" "0.0.0.0" $1
+  ${EndIf}
+  SetRegView lastused
+  ${If} $0 != ""
+  ${AndIf} $1 = 1
+    ${VersionCompare} "${MINIMUMWEBVIEW2VERSION}" "$0" $1
+    ${If} $1 = 1
+      StrCpy $WebView2Status "outdated"
+    ${Else}
+      StrCpy $WebView2Status "ready"
+    ${EndIf}
+  ${Else}
+    StrCpy $WebView2Status "missing"
+  ${EndIf}
+  Pop $1
+  Pop $0
+FunctionEnd
+
+Function StopForInstallerWebView2
+  ${IfNot} ${Silent}
+  ${AndIf} $PassiveMode <> 1
+    InitPluginsDir
+    File "/oname=$PLUGINSDIR\AxolotlInstallerUI.exe" "${AXL_INSTALLER_UI_PATH}"
+    StrCpy $0 2
+    ExecWait '"$PLUGINSDIR\AxolotlInstallerUI.exe" --webview2-required --$WebView2Status --language "$LANGUAGE"' $0
+    ${If} $0 = 10
+      ExecShell "open" "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
+    ${EndIf}
+  ${EndIf}
+  SetErrorLevel 2
+  Quit
+FunctionEnd
 
 Function .onInit
   ${GetOptions} $CMDLINE "/P" $PassiveMode
@@ -951,6 +1142,53 @@ Function .onInit
     StrCpy $FreshInstall 0
   ${EndIf}
 
+  ; Associate .mrpack files by default on first install. Reinstalls and silent
+  ; installs keep the choice recorded in the uninstall registry key, while the
+  ; custom installer UI passes an explicit choice on the command line.
+  StrCpy $FileAssociationState ${BST_CHECKED}
+  ${If} $FreshInstall = 0
+    ClearErrors
+    ReadRegStr $0 SHCTX "${UNINSTKEY}" "FileAssociation"
+    ${IfNot} ${Errors}
+    ${AndIf} $0 == "0"
+      StrCpy $FileAssociationState ${BST_UNCHECKED}
+    ${EndIf}
+  ${EndIf}
+  ${GetOptions} $CMDLINE "/FILE_ASSOCIATION" $0
+  ${IfNot} ${Errors}
+    StrCpy $FileAssociationState ${BST_CHECKED}
+  ${EndIf}
+  ${GetOptions} $CMDLINE "/NO_FILE_ASSOCIATION" $0
+  ${IfNot} ${Errors}
+    StrCpy $FileAssociationState ${BST_UNCHECKED}
+  ${EndIf}
+
+  ; Schematic files are a separate, independently remembered choice: a user may
+  ; want the launcher to own modpacks without taking over their schematics.
+  ; An installation that predates the option has no record, which is not the
+  ; same as a refusal: the launcher is offered in "Open with" without claiming
+  ; anything. Only a recorded "0" counts as the user having declined.
+  StrCpy $SchematicAssociationState ${BST_CHECKED}
+  StrCpy $SchematicOfferOnly 0
+  ${If} $FreshInstall = 0
+    ClearErrors
+    ReadRegStr $0 SHCTX "${UNINSTKEY}" "SchematicFileAssociation"
+    ${If} ${Errors}
+      StrCpy $SchematicOfferOnly 1
+    ${ElseIf} $0 == "0"
+      StrCpy $SchematicAssociationState ${BST_UNCHECKED}
+    ${EndIf}
+  ${EndIf}
+  ${GetOptions} $CMDLINE "/SCHEMATIC_FILE_ASSOCIATION" $0
+  ${IfNot} ${Errors}
+    StrCpy $SchematicAssociationState ${BST_CHECKED}
+    StrCpy $SchematicOfferOnly 0
+  ${EndIf}
+  ${GetOptions} $CMDLINE "/NO_SCHEMATIC_FILE_ASSOCIATION" $0
+  ${IfNot} ${Errors}
+    StrCpy $SchematicAssociationState ${BST_UNCHECKED}
+  ${EndIf}
+
   ${If} $INSTDIR == "${PLACEHOLDER_INSTALL_DIR}"
     ; Set default install location
     !if "${INSTALLMODE}" == "perMachine"
@@ -984,19 +1222,28 @@ Function .onInit
 
   Push 4
   Call ReportInstallerProgress
+  Call CheckInstallerWebView2
+  ${If} $WebView2Status == "outdated"
+    Call StopForInstallerWebView2
+  ${EndIf}
 
+  !ifndef AXL_NATIVE_INSTALLER
   ${IfNot} ${Silent}
   ${AndIf} $PassiveMode <> 1
+    ${If} $WebView2Status == "missing"
+      Call StopForInstallerWebView2
+    ${EndIf}
     InitPluginsDir
     SetOutPath "$PLUGINSDIR"
-    File "/oname=$PLUGINSDIR\WispInstallerUI.exe" "${AXL_INSTALLER_UI_PATH}"
+    File "/oname=$PLUGINSDIR\AxolotlInstallerUI.exe" "${AXL_INSTALLER_UI_PATH}"
     StrCpy $0 2
     ClearErrors
-    ExecWait '"$PLUGINSDIR\WispInstallerUI.exe" --installer "$EXEPATH" --version "${VERSION}" --install-dir "$INSTDIR" --resource-dir "$ResourceDir" --fresh-install "$FreshInstall" --language "$LANGUAGE"' $0
+    ExecWait '"$PLUGINSDIR\AxolotlInstallerUI.exe" --installer "$EXEPATH" --version "${VERSION}" --install-dir "$INSTDIR" --resource-dir "$ResourceDir" --fresh-install "$FreshInstall" --language "$LANGUAGE" --file-association "$FileAssociationState" --schematic-file-association "$SchematicAssociationState"' $0
     ${If} $0 <> 2
       Quit
     ${EndIf}
   ${EndIf}
+  !endif
 FunctionEnd
 
 
@@ -1024,94 +1271,58 @@ SectionEnd
 Section WebView2
   Push 12
   Call ReportInstallerProgress
-  ; Check if Webview2 is already installed and skip this section
-  ${If} ${RunningX64}
-    ReadRegStr $4 HKLM "SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\${WEBVIEW2APPGUID}" "pv"
-  ${Else}
-    ReadRegStr $4 HKLM "SOFTWARE\Microsoft\EdgeUpdate\Clients\${WEBVIEW2APPGUID}" "pv"
-  ${EndIf}
-  ${If} $4 == ""
-    ReadRegStr $4 HKCU "SOFTWARE\Microsoft\EdgeUpdate\Clients\${WEBVIEW2APPGUID}" "pv"
-  ${EndIf}
+  Call CheckInstallerWebView2
 
-  ${If} $4 == ""
-    ; Webview2 installation
-    ;
-    ; Skip if updating
-    ${If} $UpdateMode <> 1
-      !if "${INSTALLWEBVIEW2MODE}" == "downloadBootstrapper"
-        Delete "$TEMP\MicrosoftEdgeWebview2Setup.exe"
-        DetailPrint "$(webview2Downloading)"
-        NSISdl::download "https://go.microsoft.com/fwlink/p/?LinkId=2124703" "$TEMP\MicrosoftEdgeWebview2Setup.exe"
-        Pop $0
-        ${If} $0 == "success"
-          DetailPrint "$(webview2DownloadSuccess)"
-        ${Else}
-          DetailPrint "$(webview2DownloadError)"
-          Abort "$(webview2AbortError)"
-        ${EndIf}
-        StrCpy $6 "$TEMP\MicrosoftEdgeWebview2Setup.exe"
-        Goto install_webview2
-      !endif
-
-      !if "${INSTALLWEBVIEW2MODE}" == "embedBootstrapper"
-        Delete "$TEMP\MicrosoftEdgeWebview2Setup.exe"
-        File "/oname=$TEMP\MicrosoftEdgeWebview2Setup.exe" "${WEBVIEW2BOOTSTRAPPERPATH}"
-        DetailPrint "$(installingWebview2)"
-        StrCpy $6 "$TEMP\MicrosoftEdgeWebview2Setup.exe"
-        Goto install_webview2
-      !endif
-
-      !if "${INSTALLWEBVIEW2MODE}" == "offlineInstaller"
-        Delete "$TEMP\MicrosoftEdgeWebView2RuntimeInstaller.exe"
-        File "/oname=$TEMP\MicrosoftEdgeWebView2RuntimeInstaller.exe" "${WEBVIEW2INSTALLERPATH}"
-        DetailPrint "$(installingWebview2)"
-        StrCpy $6 "$TEMP\MicrosoftEdgeWebView2RuntimeInstaller.exe"
-        Goto install_webview2
-      !endif
-
-      Goto webview2_done
-
-      install_webview2:
-        DetailPrint "$(installingWebview2)"
-        ; $6 holds the path to the webview2 installer
-        ExecWait "$6 ${WEBVIEW2INSTALLERARGS} /install" $1
-        ${If} $1 = 0
-          DetailPrint "$(webview2InstallSuccess)"
-        ${Else}
-          DetailPrint "$(webview2InstallError)"
-          Abort "$(webview2AbortError)"
-        ${EndIf}
-      webview2_done:
-    ${EndIf}
-  ${Else}
-    !if "${MINIMUMWEBVIEW2VERSION}" != ""
-      ${VersionCompare} "${MINIMUMWEBVIEW2VERSION}" "$4" $R0
-      ${If} $R0 = 1
-        update_webview:
-          DetailPrint "$(installingWebview2)"
-          ${If} ${RunningX64}
-            ReadRegStr $R1 HKLM "SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate" "path"
-          ${Else}
-            ReadRegStr $R1 HKLM "SOFTWARE\Microsoft\EdgeUpdate" "path"
-          ${EndIf}
-          ${If} $R1 == ""
-            ReadRegStr $R1 HKCU "SOFTWARE\Microsoft\EdgeUpdate" "path"
-          ${EndIf}
-          ${If} $R1 != ""
-            ; Chromium updater docs: https://source.chromium.org/chromium/chromium/src/+/main:docs/updater/user_manual.md
-            ; Modified from "HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Microsoft EdgeWebView\ModifyPath"
-            ExecWait `"$R1" /install appguid=${WEBVIEW2APPGUID}&needsadmin=true` $1
-            ${If} $1 = 0
-              DetailPrint "$(webview2InstallSuccess)"
-            ${Else}
-              MessageBox MB_ICONEXCLAMATION|MB_ABORTRETRYIGNORE "$(webview2InstallError)" IDIGNORE ignore IDRETRY update_webview
-              Quit
-              ignore:
-            ${EndIf}
-          ${EndIf}
+  ${If} $WebView2Status == "missing"
+  ${AndIf} $UpdateMode <> 1
+    !if "${INSTALLWEBVIEW2MODE}" == "downloadBootstrapper"
+      Delete "$TEMP\MicrosoftEdgeWebview2Setup.exe"
+      DetailPrint "$(webview2Downloading)"
+      NSISdl::download "https://go.microsoft.com/fwlink/p/?LinkId=2124703" "$TEMP\MicrosoftEdgeWebview2Setup.exe"
+      Pop $0
+      ${If} $0 == "success"
+        DetailPrint "$(webview2DownloadSuccess)"
+      ${Else}
+        DetailPrint "$(webview2DownloadError)"
+        Abort "$(webview2AbortError)"
       ${EndIf}
+      StrCpy $6 "$TEMP\MicrosoftEdgeWebview2Setup.exe"
+      Goto install_webview2
     !endif
+
+    !if "${INSTALLWEBVIEW2MODE}" == "embedBootstrapper"
+      Delete "$TEMP\MicrosoftEdgeWebview2Setup.exe"
+      File "/oname=$TEMP\MicrosoftEdgeWebview2Setup.exe" "${WEBVIEW2BOOTSTRAPPERPATH}"
+      DetailPrint "$(installingWebview2)"
+      StrCpy $6 "$TEMP\MicrosoftEdgeWebview2Setup.exe"
+      Goto install_webview2
+    !endif
+
+    !if "${INSTALLWEBVIEW2MODE}" == "offlineInstaller"
+      Delete "$TEMP\MicrosoftEdgeWebview2RuntimeInstaller.exe"
+      File "/oname=$TEMP\MicrosoftEdgeWebView2RuntimeInstaller.exe" "${WEBVIEW2INSTALLERPATH}"
+      DetailPrint "$(installingWebview2)"
+      StrCpy $6 "$TEMP\MicrosoftEdgeWebView2RuntimeInstaller.exe"
+      Goto install_webview2
+    !endif
+
+    Goto webview2_done
+
+    install_webview2:
+      DetailPrint "$(installingWebview2)"
+      ExecWait "$6 ${WEBVIEW2INSTALLERARGS} /install" $1
+      ${If} $1 = 0
+        DetailPrint "$(webview2InstallSuccess)"
+      ${Else}
+        DetailPrint "$(webview2InstallError)"
+        Abort "$(webview2AbortError)"
+      ${EndIf}
+      Call CheckInstallerWebView2
+  ${EndIf}
+
+  webview2_done:
+  ${If} $WebView2Status == "outdated"
+    Call StopForInstallerWebView2
   ${EndIf}
   Push 22
   Call ReportInstallerProgress
@@ -1122,14 +1333,15 @@ Section Install
   Call ReportInstallerProgress
   SetOutPath $INSTDIR
 
+  !insertmacro AxlPrepareUpdatePrivileges
+  !insertmacro AxlAcquireInstallOwnership
+  !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+
   !ifmacrodef NSIS_HOOK_PREINSTALL
     !insertmacro NSIS_HOOK_PREINSTALL
   !endif
 
-  !insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
-
-  ; Copy main executable
-  File "${MAINBINARYSRCPATH}"
+  !insertmacro AxlInstallExecutable "${MAINBINARYSRCPATH}" "$INSTDIR\${MAINBINARYNAME}.exe"
 
   ; Copy resources
   {{#each resources_dirs}}
@@ -1147,11 +1359,80 @@ Section Install
   Push 64
   Call ReportInstallerProgress
 
-  ; Create file associations
+  ; Create file associations only when requested, and keep the two groups
+  ; independent: a user may want the launcher to own modpacks without taking
+  ; over their schematics. Entries that declare a ProgID name form the schematic
+  ; group; the modpack entry keeps the extension-derived ProgID it has always
+  ; used, so an existing installation can still be uninstalled cleanly.
+  ; Only a first install claims an extension outright. Every later run is either
+  ; the silent updater or a reinstall over an existing copy, and the install
+  ; before it already claimed the extensions the user asked for, so claiming
+  ; them again would override a handler the user picked afterwards. Those runs
+  ; fill in extensions that have no handler and offer the launcher as an
+  ; alternative everywhere else.
+  ${If} $UpdateMode = 1
+    StrCpy $AssociationMode 0
+  ${Else}
+    ClearErrors
+    ReadRegStr $R0 SHCTX "${UNINSTKEY}" "FileAssociation"
+    ${If} ${Errors}
+      StrCpy $AssociationMode 1
+    ${Else}
+      StrCpy $AssociationMode 0
+    ${EndIf}
+  ${EndIf}
+
   {{#each file_associations as |association| ~}}
-    {{#each association.ext as |ext| ~}}
-       !insertmacro APP_ASSOCIATE "{{ext}}" "{{or association.name ext}}" "{{association-description association.description ext}}" "$INSTDIR\${MAINBINARYNAME}.exe,0" "Open with ${PRODUCTNAME}" "$INSTDIR\${MAINBINARYNAME}.exe $\"%1$\""
-    {{/each}}
+    {{#if association.name}}
+    StrCpy $AssociationState $SchematicAssociationState
+    StrCpy $AssociationOfferOnly $SchematicOfferOnly
+    StrCpy $AssociationIcon "$INSTDIR\resources\file-icons\schem.ico,0"
+    {{else}}
+    StrCpy $AssociationState $FileAssociationState
+    StrCpy $AssociationOfferOnly 0
+    StrCpy $AssociationIcon "$INSTDIR\resources\file-icons\mrpack.ico,0"
+    {{/if}}
+    ${If} $AssociationState = ${BST_CHECKED}
+      {{#each association.ext as |ext| ~}}
+        ${If} $AssociationOfferOnly = 1
+          !insertmacro AxlRegisterFileTypeAlternative "{{ext}}" "{{or association.name ext}}" "{{association-description association.description ext}}" "$AssociationIcon" "Open with ${PRODUCTNAME}" "$INSTDIR\${MAINBINARYNAME}.exe $\"%1$\""
+        ${ElseIf} $AssociationMode = 1
+          !insertmacro AxlAssociateFileType "{{ext}}" "{{or association.name ext}}" "{{association-description association.description ext}}" "$AssociationIcon" "Open with ${PRODUCTNAME}" "$INSTDIR\${MAINBINARYNAME}.exe $\"%1$\""
+        ${Else}
+          ClearErrors
+          ReadRegStr $R0 SHELL_CONTEXT "Software\Classes\.{{ext}}" ""
+          ${If} $R0 == ""
+            ; A per-user install writes to HKCU, which outranks a machine-wide
+            ; handler. A default recorded machine-wide still counts as taken, so
+            ; the launcher is only offered instead of replacing it.
+            ClearErrors
+            ReadRegStr $R1 HKLM "Software\Classes\.{{ext}}" ""
+            ${If} $R1 == ""
+              !insertmacro AxlAssociateFileType "{{ext}}" "{{or association.name ext}}" "{{association-description association.description ext}}" "$AssociationIcon" "Open with ${PRODUCTNAME}" "$INSTDIR\${MAINBINARYNAME}.exe $\"%1$\""
+            ${Else}
+              !insertmacro AxlRegisterFileTypeAlternative "{{ext}}" "{{or association.name ext}}" "{{association-description association.description ext}}" "$AssociationIcon" "Open with ${PRODUCTNAME}" "$INSTDIR\${MAINBINARYNAME}.exe $\"%1$\""
+            ${EndIf}
+          ${Else}
+            !insertmacro AxlRegisterFileTypeAlternative "{{ext}}" "{{or association.name ext}}" "{{association-description association.description ext}}" "$AssociationIcon" "Open with ${PRODUCTNAME}" "$INSTDIR\${MAINBINARYNAME}.exe $\"%1$\""
+          ${EndIf}
+        ${EndIf}
+      {{/each}}
+    ${Else}
+      ; The updater cannot ask whether to drop the associations, so it leaves
+      ; whatever the user has in place alone.
+      ${If} $UpdateMode <> 1
+        {{#each association.ext as |ext| ~}}
+          !insertmacro AxlUnassociateFileTypeIfOwned "{{ext}}" "{{or association.name ext}}"
+        {{/each}}
+        {{#if association.name}}
+        !insertmacro AxlDeleteProgIDIfOwned "{{association.name}}"
+        {{else}}
+        {{#each association.ext as |ext| ~}}
+        !insertmacro AxlDeleteProgIDIfOwned "{{ext}}"
+        {{/each}}
+        {{/if}}
+      ${EndIf}
+    ${EndIf}
   {{/each}}
 
   ; Register deep links
@@ -1164,6 +1445,21 @@ Section Install
 
   ; Create uninstaller
   WriteUninstaller "$INSTDIR\uninstall.exe"
+
+  ; Remember whether this installation owns the file associations so the
+  ; uninstaller can leave a handler the user chose later untouched.
+  ${If} $UpdateMode <> 1
+    ${If} $FileAssociationState = ${BST_CHECKED}
+      WriteRegStr SHCTX "${UNINSTKEY}" "FileAssociation" "1"
+    ${Else}
+      WriteRegStr SHCTX "${UNINSTKEY}" "FileAssociation" "0"
+    ${EndIf}
+    ${If} $SchematicAssociationState = ${BST_CHECKED}
+      WriteRegStr SHCTX "${UNINSTKEY}" "SchematicFileAssociation" "1"
+    ${Else}
+      WriteRegStr SHCTX "${UNINSTKEY}" "SchematicFileAssociation" "0"
+    ${EndIf}
+  ${EndIf}
 
   ; Save $INSTDIR in registry for future installations
   WriteRegStr SHCTX "${MANUPRODUCTKEY}" "" $INSTDIR
@@ -1268,6 +1564,14 @@ Function .onInstSuccess
   ${EndIf}
 FunctionEnd
 
+Function .onInstFailed
+  ${If} $AxlExecutableStage != ""
+    Delete "$AxlExecutableStage"
+  ${EndIf}
+  Push "Installation failed; the previous executable backup was retained."
+  Call AxlLogExecutableInstall
+FunctionEnd
+
 Function un.onInit
   !insertmacro SetContext
 
@@ -1305,17 +1609,19 @@ Function un.onInit
     StrCpy $UpdateMode 1
   ${EndIf}
 
+  !ifndef AXL_NATIVE_INSTALLER
   ${If} $UninstallUiChild <> 1
   ${AndIf} $PassiveMode <> 1
   ${AndIf} $UpdateMode <> 1
   ${AndIfNot} ${Silent}
     InitPluginsDir
     SetOutPath "$PLUGINSDIR"
-    File "/oname=$PLUGINSDIR\WispInstallerUI.exe" "${AXL_INSTALLER_UI_PATH}"
-    ExecWait '"$PLUGINSDIR\WispInstallerUI.exe" --uninstaller "$EXEPATH" --install-dir "$INSTDIR" --version "${VERSION}" --language "$LANGUAGE"' $0
+    File "/oname=$PLUGINSDIR\AxolotlInstallerUI.exe" "${AXL_INSTALLER_UI_PATH}"
+    ExecWait '"$PLUGINSDIR\AxolotlInstallerUI.exe" --uninstaller "$EXEPATH" --install-dir "$INSTDIR" --version "${VERSION}" --language "$LANGUAGE"' $0
     SetErrorLevel $0
     Quit
   ${EndIf}
+  !endif
 FunctionEnd
 
 Function un.ReportInstallerProgress
@@ -1356,7 +1662,7 @@ FunctionEnd
 
 Function un.onUninstFailed
   ${If} $UninstallFailure == ""
-    StrCpy $UninstallFailure "Uninstallation stopped. Close Wisp Launcher and retry."
+    StrCpy $UninstallFailure "Uninstallation stopped. Close Axolotl Launcher and retry."
   ${EndIf}
   Push "error:$UninstallFailure"
   Call un.ReportInstallerProgress
@@ -1406,12 +1712,33 @@ Section Uninstall
 
   Push 66
   Call un.ReportInstallerProgress
-  ; Delete app associations
-  {{#each file_associations as |association| ~}}
-    {{#each association.ext as |ext| ~}}
-      !insertmacro APP_UNASSOCIATE "{{ext}}" "{{or association.name ext}}"
+  ; Delete app associations, but only the ones this launcher still owns and the
+  ; user did not opt out of at install time.
+  ; Leave the association alone on in-place updates: the command still points at
+  ; this installation, and the update never re-creates what a cleanup removes.
+  ${If} $UpdateMode <> 1
+    ReadRegStr $R8 SHCTX "${UNINSTKEY}" "FileAssociation"
+    ReadRegStr $R9 SHCTX "${UNINSTKEY}" "SchematicFileAssociation"
+    {{#each file_associations as |association| ~}}
+      {{#if association.name}}
+      StrCpy $AssociationState $R9
+      {{else}}
+      StrCpy $AssociationState $R8
+      {{/if}}
+      ${If} $AssociationState != "0"
+        {{#each association.ext as |ext| ~}}
+          !insertmacro AxlUnassociateFileTypeIfOwned "{{ext}}" "{{or association.name ext}}"
+        {{/each}}
+        {{#if association.name}}
+        !insertmacro AxlDeleteProgIDIfOwned "{{association.name}}"
+        {{else}}
+        {{#each association.ext as |ext| ~}}
+        !insertmacro AxlDeleteProgIDIfOwned "{{ext}}"
+        {{/each}}
+        {{/if}}
+      ${EndIf}
     {{/each}}
-  {{/each}}
+  ${EndIf}
 
   ; Delete deep links
   {{#each deep_link_protocols as |protocol| ~}}

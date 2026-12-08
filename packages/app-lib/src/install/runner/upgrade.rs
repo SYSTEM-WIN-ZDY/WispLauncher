@@ -395,6 +395,7 @@ pub(super) fn default_upgrade_instance_name(
         ModLoader::Fabric => "Fabric",
         ModLoader::Quilt => "Quilt",
         ModLoader::NeoForge => "NeoForge",
+        ModLoader::Neobric => "Neobric",
         ModLoader::OptiFine => "OptiFine",
         ModLoader::Cleanroom => "Cleanroom",
         ModLoader::LiteLoader => "LiteLoader",

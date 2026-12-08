@@ -2,11 +2,15 @@
   "identifier": "plugins",
   "description": "",
   "local": true,
-  "windows": ["main"],
+  "webviews": ["main"],
   "permissions": [
     "dialog:allow-open",
     "dialog:allow-confirm",
     "opener:default",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [{ "url": "ms-settings:network-status" }]
+    },
     "os:allow-platform",
     "os:allow-version",
     "os:allow-os-type",
@@ -69,30 +73,6 @@
         },
         {
           "url": "https://mod.mcimirror.top/*"
-        },
-        {
-          "url": "https://mirror.minguncle.cn/*"
-        },
-        {
-          "url": "https://mirrors.hit.edu.cn/*"
-        },
-        {
-          "url": "https://mirror.nju.edu.cn/*"
-        },
-        {
-          "url": "https://mirror.sjtu.edu.cn/*"
-        },
-        {
-          "url": "https://mirror.nyist.edu.cn/*"
-        },
-        {
-          "url": "https://mirrors.ha.edu.cn/*"
-        },
-        {
-          "url": "https://codeberg.org/*"
-        },
-        {
-          "url": "https://*.codeberg.org/*"
         }
       ]
     },
@@ -154,12 +134,6 @@
         },
         {
           "path": "$CONFIG/servers/**"
-        },
-        {
-          "path": "$HOME"
-        },
-        {
-          "path": "$HOME/**"
         }
       ]
     },
@@ -169,15 +143,13 @@
     "logs:default",
     "metadata:default",
     "minecraft-skins:default",
-    "mr-auth:default",
     "mod-translation:default",
     "instance:default",
     "install:default",
     "process:default",
     "cache:default",
     "content-search:default",
-    "content-favorites:default",
-    "wisp-resources:default",
+    "axolotl-resources:default",
     "curseforge:default",
     "mcarchive:default",
     "datapacks:default",
@@ -189,6 +161,10 @@
     "shortcuts:default",
     "tags:default",
     "ai:default",
+    "third-party-accounts:default",
+    "schematics:default",
+    "mcp:default",
+    "observability-mcp:default",
     "translation:default",
     "storage:default",
     "system-accent:default",
@@ -197,9 +173,8 @@
     "drop:default",
     "terracotta:default",
     "multiplayer:default",
-    "mctier:default",
+    "theme-pack:default",
     "servers:default",
-    "friends:default",
     "telemetry:default",
     "planet-minecraft:default"
   ]

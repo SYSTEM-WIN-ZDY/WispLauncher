@@ -1,10 +1,9 @@
-use std::process::Command;
-use tauri_build::{DefaultPermissionRule, InlinedPlugin};
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
 
-#[cfg(windows)]
-const NPM_COMMAND: &str = "npm.cmd";
-#[cfg(not(windows))]
-const NPM_COMMAND: &str = "npm";
+use std::process::Command;
+use tauri_build::{AppManifest, DefaultPermissionRule, InlinedPlugin};
 
 fn run_command(command: &mut Command, description: &str) {
     let status = command.status().unwrap_or_else(|error| {
@@ -21,59 +20,6 @@ fn copy_if_changed(source: &std::path::Path, destination: &std::path::Path) {
     if std::fs::read(destination).ok().as_deref() != Some(contents.as_slice()) {
         std::fs::copy(source, destination).expect("Copy generated resource");
     }
-}
-
-fn newest_mtime(path: &std::path::Path) -> Option<std::time::SystemTime> {
-    let mut newest: Option<std::time::SystemTime> = None;
-    if path.is_file() {
-        return path.metadata().and_then(|m| m.modified()).ok();
-    }
-    if path.is_dir()
-        && let Ok(entries) = std::fs::read_dir(path)
-    {
-        for entry in entries.flatten() {
-            if let Some(time) = newest_mtime(&entry.path()) {
-                newest = Some(newest.map_or(time, |current| current.max(time)));
-            }
-        }
-    }
-    newest
-}
-
-fn blockbench_skin_is_fresh(
-    blockbench_dir: &std::path::Path,
-    synced_bundle: &std::path::Path,
-) -> bool {
-    let bundle = blockbench_dir.join("dist/skin.bundle.js");
-    let Ok(bundle_time) = bundle.metadata().and_then(|m| m.modified()) else {
-        return false;
-    };
-    let Ok(synced_time) = synced_bundle.metadata().and_then(|m| m.modified())
-    else {
-        return false;
-    };
-    if synced_time < bundle_time {
-        return false;
-    }
-
-    // Inputs that feed `npm run build-skin` or the resource sync. node_modules
-    // is intentionally excluded: it is huge and its mtimes churn independently
-    // of Blockbench sources.
-    let input_paths = [
-        blockbench_dir.join("package.json"),
-        blockbench_dir.join("package-lock.json"),
-        blockbench_dir.join("build.js"),
-        blockbench_dir.join("js"),
-        blockbench_dir.join("css"),
-        blockbench_dir.join("assets"),
-        blockbench_dir.join("font"),
-        blockbench_dir.join("index.html"),
-    ];
-    input_paths.iter().all(|input| {
-        newest_mtime(input)
-            .map(|input_time| input_time <= bundle_time)
-            .unwrap_or(true)
-    })
 }
 
 fn build_blockbench_skin_editor() {
@@ -97,6 +43,7 @@ fn build_blockbench_skin_editor() {
         return;
     }
 
+    println!("cargo:rerun-if-env-changed=AXOLOTL_SKIP_BLOCKBENCH_BUILD");
     if std::env::var_os("AXOLOTL_SKIP_BLOCKBENCH_BUILD").is_some_and(|value| {
         !value.is_empty() && value != "0" && value != "false"
     }) {
@@ -112,34 +59,12 @@ fn build_blockbench_skin_editor() {
         "Blockbench skin editor submodule is missing. Run git submodule update --init --recursive."
     );
 
-    let synced_bundle = std::path::Path::new(
-        "resources/blockbench-skin/dist/skin.bundle.js.gz",
-    );
-    if blockbench_skin_is_fresh(blockbench_dir, synced_bundle) {
-        return;
-    }
-
-    if !blockbench_dir.join("node_modules").is_dir() {
-        run_command(
-            Command::new(NPM_COMMAND)
-                .arg("ci")
-                .current_dir(blockbench_dir),
-            "Blockbench skin editor dependency install",
-        );
-    }
-
-    run_command(
-        Command::new(NPM_COMMAND)
-            .arg("run")
-            .arg("build-skin")
-            .current_dir(blockbench_dir),
-        "Blockbench skin editor build",
-    );
     run_command(
         Command::new("node")
-            .arg("scripts/axolotl/sync-blockbench-skin-editor.mjs")
+            .arg("scripts/axolotl/build-blockbench-skin-editor.mjs")
+            .arg(std::env::var_os("OUT_DIR").expect("Cargo output directory"))
             .current_dir("../.."),
-        "Blockbench skin editor resource sync",
+        "Blockbench skin editor build and resource sync",
     );
 }
 
@@ -238,7 +163,11 @@ fn build_seed_map_engine() {
                     "-O3",
                     "-std=gnu11",
                     "-fwrapv",
-                    "-static-libgcc",
+                    if architecture == "aarch64" {
+                        "--rtlib=compiler-rt"
+                    } else {
+                        "-static-libgcc"
+                    },
                     "-Wl,--export-all-symbols",
                     // Tauri watches the bundled DLL. Keep identical builds
                     // byte-for-byte stable so syncing it preserves its mtime.
@@ -281,6 +210,93 @@ fn build_seed_map_engine() {
     }
 }
 
+/// Commands registered by `tauri::generate_handler!` in `src/main.rs`.
+///
+/// Tauri only enforces the ACL for application commands when an application
+/// manifest is present. Keeping the list in sync with the handler keeps the
+/// main webview privileged while child webviews, such as theme pack pages,
+/// get no application commands at all.
+fn application_commands() -> &'static [&'static str] {
+    println!("cargo:rerun-if-changed=src/main.rs");
+    println!("cargo:rerun-if-changed=permissions/default.toml");
+    let source = std::fs::read_to_string("src/main.rs")
+        .expect("Read src/main.rs for application commands");
+    let marker = "tauri::generate_handler![";
+    let open = source
+        .find(marker)
+        .expect("Find tauri::generate_handler! in src/main.rs")
+        + marker.len()
+        - 1;
+    let mut depth = 0usize;
+    let mut close = None;
+    for (offset, character) in source[open..].char_indices() {
+        match character {
+            '[' => depth += 1,
+            ']' => {
+                depth -= 1;
+                if depth == 0 {
+                    close = Some(open + offset);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let close = close.expect("Find the end of tauri::generate_handler!");
+    let mut commands = Vec::new();
+    for item in source[open + 1..close].split(',') {
+        let item = item.trim();
+        if item.is_empty() {
+            continue;
+        }
+        let item = if item.starts_with('#') {
+            match item.rfind(']') {
+                Some(index) => item[index + 1..].trim(),
+                None => continue,
+            }
+        } else {
+            item
+        };
+        let name = item.rsplit("::").next().unwrap_or(item).trim();
+        assert!(
+            !name.is_empty()
+                && name
+                    .chars()
+                    .all(|character| character.is_ascii_alphanumeric()
+                        || character == '_'),
+            "Unexpected application command entry: {item}"
+        );
+        commands.push(name);
+    }
+    assert!(
+        !commands.is_empty(),
+        "No application commands were found in src/main.rs"
+    );
+
+    let permissions = std::fs::read_to_string("permissions/default.toml")
+        .expect("Read permissions/default.toml");
+    let missing: Vec<&str> = commands
+        .iter()
+        .copied()
+        .filter(|command| {
+            let permission = format!("\"allow-{}\"", command.replace('_', "-"));
+            !permissions.contains(&permission)
+        })
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "permissions/default.toml is missing application commands: {missing:?}"
+    );
+
+    let leaked: Vec<&'static str> = commands
+        .into_iter()
+        .map(|command| {
+            Box::leak(command.to_string().into_boxed_str()) as &'static str
+        })
+        .collect();
+    Box::leak(leaked.into_boxed_slice())
+}
+
 fn main() {
     println!("cargo:rerun-if-env-changed=CI");
     println!("cargo:rerun-if-changed=tauri.conf.json");
@@ -297,29 +313,52 @@ fn main() {
     println!(
         "cargo:rerun-if-changed=../../third-party/blockbench/package-lock.json"
     );
+    println!(
+        "cargo:rerun-if-changed=../../scripts/axolotl/build-blockbench-skin-editor.mjs"
+    );
+    println!(
+        "cargo:rerun-if-changed=../../scripts/axolotl/desktop-build-utils.mjs"
+    );
+    println!(
+        "cargo:rerun-if-changed=../../scripts/axolotl/sync-blockbench-skin-editor.mjs"
+    );
     println!("cargo:rerun-if-changed=../../third-party/blockbench/build.js");
+    println!(
+        "cargo:rerun-if-changed=../../third-party/blockbench/tsconfig.json"
+    );
+    println!("cargo:rerun-if-changed=../../third-party/blockbench/lang");
+    println!("cargo:rerun-if-changed=../../third-party/blockbench/keymaps");
+    println!("cargo:rerun-if-changed=../../third-party/blockbench/themes");
     println!("cargo:rerun-if-changed=../../third-party/blockbench/js");
     println!("cargo:rerun-if-changed=../../third-party/blockbench/css");
     println!("cargo:rerun-if-changed=../../third-party/blockbench/assets");
     println!("cargo:rerun-if-changed=../../third-party/blockbench/font");
     println!("cargo:rerun-if-changed=../../third-party/blockbench/index.html");
-    // Tauri validates frontendDist during Cargo metadata/check builds. The
-    // frontend build runs in parallel in CI, so create the directory before
-    // tauri-build reads the configuration. A real frontend build overwrites
-    // this directory with the actual assets before packaging.
-    std::fs::create_dir_all("../app-frontend/dist")
-        .expect("Failed to create the frontend distribution directory");
+    let attributes = if tauri_build::is_dev() {
+        // The context macro uses devUrl without watching the production dist.
+        // Keep tracking original icons, since the macro embeds cached copies.
+        println!("cargo:rerun-if-changed=icons");
+        if std::path::Path::new("Info.plist").exists() {
+            println!("cargo:rerun-if-changed=Info.plist");
+        }
+        tauri_build::Attributes::new()
+    } else {
+        // Cargo checks can run before the parallel frontend build in CI.
+        std::fs::create_dir_all("../app-frontend/dist")
+            .expect("Failed to create the frontend distribution directory");
+        tauri_build::Attributes::new()
+            .codegen(tauri_build::CodegenContext::new())
+    };
     build_blockbench_skin_editor();
 
     build_seed_map_engine();
 
-    // Sadly, there is no better way to do it right now
-    // You could try parsing source code here and detecting #[tauri::command]
-    // But I think it's not worth it
-    // https://github.com/tauri-apps/tauri/issues/10075
+    // The application manifest makes Tauri enforce the ACL for app commands.
+    // Without it, any local webview (including theme pack pages) could call
+    // every command registered in main.rs.
     tauri_build::try_build(
-        tauri_build::Attributes::new()
-            .codegen(tauri_build::CodegenContext::new())
+        attributes
+            .app_manifest(AppManifest::new().commands(application_commands()))
             .plugin(
                 "auth",
                 InlinedPlugin::new()
@@ -394,19 +433,7 @@ fn main() {
                     ),
             )
             .plugin(
-                "content-favorites",
-                InlinedPlugin::new()
-                    .commands(&[
-                        "content_favorites_list",
-                        "content_favorites_add",
-                        "content_favorites_remove",
-                    ])
-                    .default_permission(
-                        DefaultPermissionRule::AllowAllCommands,
-                    ),
-            )
-            .plugin(
-                "wisp-resources",
+                "axolotl-resources",
                 InlinedPlugin::new()
                     .commands(&[
                         "resource_sources",
@@ -430,6 +457,11 @@ fn main() {
                         "resource_favorites",
                         "resource_favorite_add",
                         "resource_favorite_remove",
+                        "resource_favorite_groups",
+                        "resource_favorite_group_create",
+                        "resource_favorite_group_rename",
+                        "resource_favorite_group_delete",
+                        "resource_favorite_group_update_memberships",
                         "resource_prepare_operation",
                         "resource_analysis_open",
                         "resource_analysis_update",
@@ -437,6 +469,8 @@ fn main() {
                         "resource_prepare_entry_operation",
                         "resource_list_installed",
                         "resource_check_updates",
+                        "resource_start_content_refresh",
+                        "resource_get_content_refresh_state",
                         "resource_revise_plan",
                         "resource_queue_plan",
                         "resource_list_history",
@@ -478,17 +512,8 @@ fn main() {
                         "curseforge_set_api_key",
                         "curseforge_validate_credentials",
                         "curseforge_search_projects",
-                        "curseforge_get_project",
-                        "curseforge_get_projects",
-                        "curseforge_get_description",
-                        "curseforge_get_files",
-                        "curseforge_get_files_page",
-                        "curseforge_get_file",
-                        "curseforge_get_files_many",
-                        "curseforge_get_changelog",
                         "curseforge_get_download_url",
                         "curseforge_get_categories",
-                        "curseforge_match_fingerprints",
                         "curseforge_recognize_instance_files",
                         "curseforge_import_manual_downloads",
                         "curseforge_list_pending_manual_downloads",
@@ -534,6 +559,8 @@ fn main() {
                     .commands(&[
                         "get_java_versions",
                         "get_java_default_versions",
+                        "get_java_selection_info",
+                        "approve_java_selection",
                         "set_java_version",
                         "set_java_default_version",
                         "remove_java_default_version",
@@ -542,7 +569,6 @@ fn main() {
                         "jre_get_jre",
                         "jre_test_jre",
                         "jre_auto_install_java",
-                        "jre_respond_to_download_confirmation",
                         "jre_get_max_memory",
                         "jre_get_memory_status",
                         "jre_optimize_memory",
@@ -563,6 +589,7 @@ fn main() {
                         "logs_get_logs",
                         "logs_get_logs_by_filename",
                         "logs_get_output_by_filename",
+                        "logs_export_log_file",
                         "logs_delete_logs",
                         "logs_delete_logs_by_filename",
                         "logs_get_latest_log_cursor",
@@ -610,6 +637,7 @@ fn main() {
                     .commands(&[
                         "get_available_capes",
                         "get_available_skins",
+                        "lookup_player_skin",
                         "add_and_equip_custom_skin",
                         "equip_skin",
                         "remove_custom_skin",
@@ -620,19 +648,6 @@ fn main() {
                         "flush_pending_skin_change_for_profile",
                         "normalize_skin_texture",
                         "get_dragged_skin_data",
-                    ])
-                    .default_permission(
-                        DefaultPermissionRule::AllowAllCommands,
-                    ),
-            )
-            .plugin(
-                "mr-auth",
-                InlinedPlugin::new()
-                    .commands(&[
-                        "modrinth_login",
-                        "logout",
-                        "get",
-                        "cancel_modrinth_login",
                     ])
                     .default_permission(
                         DefaultPermissionRule::AllowAllCommands,
@@ -672,6 +687,7 @@ fn main() {
                         "download_job_delete",
                         "download_history_clear",
                         "download_job_support_details",
+                        "download_diagnostics",
                     ])
                     .default_permission(
                         DefaultPermissionRule::AllowAllCommands,
@@ -737,6 +753,7 @@ fn main() {
                         "instance_plan_content_updates",
                         "instance_apply_content_update_plan",
                         "instance_plan_upgrade",
+                        "instance_cancel_upgrade_planning",
                         "instance_get_upgrade_plan",
                         "instance_discard_upgrade_plan",
                         "instance_update_upgrade_resolution",
@@ -848,6 +865,12 @@ fn main() {
                     .commands(&[
                         "settings_get",
                         "settings_patch",
+                        "settings_layers",
+                        "settings_override_clear",
+                        "settings_sanitise",
+                        "settings_import_scan",
+                        "settings_import",
+                        "settings_export",
                         "privacy_get",
                         "privacy_set",
                         "telemetry_set",
@@ -873,6 +896,7 @@ fn main() {
                         "seed_map_spawn",
                         "seed_map_biome_at",
                         "seed_map_scan_ores",
+                        "seed_map_cancel_ore_scan",
                         "seed_map_read_level_dat",
                         "seed_map_structure_details",
                         "seed_map_container_loot",
@@ -920,6 +944,76 @@ fn main() {
                     ),
             )
             .plugin(
+                "mcp",
+                InlinedPlugin::new()
+                    .commands(&[
+                        "mcp_get_state",
+                        "mcp_configure",
+                        "mcp_respond",
+                        "mcp_disconnect",
+                        "mcp_ui_claim",
+                        "mcp_ui_respond",
+                    ])
+                    .default_permission(
+                        DefaultPermissionRule::AllowAllCommands,
+                    ),
+            )
+            .plugin(
+                "theme-pack",
+                InlinedPlugin::new()
+                    .commands(&[
+                        "theme_pack_list",
+                        "theme_pack_get",
+                        "theme_pack_install",
+                        "theme_pack_remove",
+                        "theme_pack_limits",
+                        "theme_pack_fetch",
+                        "theme_pack_data_dir",
+                        "theme_pack_resolve_page",
+                        "theme_pack_export_snapshot",
+                        "theme_pack_storage_list",
+                        "theme_pack_storage_read",
+                        "theme_pack_storage_write",
+                        "theme_pack_storage_delete",
+                        "theme_pack_instance_list",
+                        "theme_pack_instance_mods",
+                        "theme_pack_instance_logs",
+                        "theme_pack_open_page",
+                        "theme_pack_page_bounds",
+                        "theme_pack_close_page",
+                        "theme_pack_page_request",
+                    ])
+                    .default_permission(
+                        DefaultPermissionRule::AllowAllCommands,
+                    ),
+            )
+            .plugin(
+                "third-party-accounts",
+                InlinedPlugin::new()
+                    .commands(&[
+                        "get_account",
+                        "begin_authorization",
+                        "cancel_authorization",
+                        "disconnect",
+                        "check_connection",
+                    ])
+                    .default_permission(
+                        DefaultPermissionRule::AllowAllCommands,
+                    ),
+            )
+            .plugin(
+                "schematics",
+                InlinedPlugin::new()
+                    .commands(&[
+                        "schematics_list",
+                        "schematics_get",
+                        "schematics_install",
+                    ])
+                    .default_permission(
+                        DefaultPermissionRule::AllowAllCommands,
+                    ),
+            )
+            .plugin(
                 "ai",
                 InlinedPlugin::new()
                     .commands(&[
@@ -933,10 +1027,6 @@ fn main() {
                         "ai_remove_model",
                         "ai_fetch_models",
                         "ai_test_provider",
-                        "ai_chat_turn",
-                        "ai_codex_agent_turn",
-                        "ai_settings_dir",
-                        "ai_create_custom_provider",
                         "ai_begin_oauth",
                         "ai_poll_oauth",
                         "ai_disconnect_oauth",
@@ -994,9 +1084,11 @@ fn main() {
                 InlinedPlugin::new()
                     .commands(&[
                         "storage_scan",
+                        "storage_scan_cancel",
                         "storage_cache_clear",
                         "storage_meta_analyze",
                         "storage_meta_clean",
+                        "storage_recovery_history",
                         "storage_open_paths",
                     ])
                     .default_permission(
@@ -1018,6 +1110,7 @@ fn main() {
                         "file_extract_zip",
                         "file_save_as",
                         "file_read_dragged_file",
+                        "background_convert_animated",
                         "screenshot_thumbnail",
                         "studio_read_text",
                         "studio_read_binary",
@@ -1112,7 +1205,6 @@ fn main() {
                         "multiplayer_get_state",
                         "multiplayer_get_nodes",
                         "multiplayer_get_detected_ports",
-                        "multiplayer_download_hongshi",
                         "multiplayer_switch_provider",
                         "multiplayer_prepare_terracotta",
                         "multiplayer_host",
@@ -1121,32 +1213,6 @@ fn main() {
                         "multiplayer_reset",
                         "multiplayer_get_player_name",
                         "multiplayer_open_hongshi_logs",
-                    ])
-                    .default_permission(
-                        DefaultPermissionRule::AllowAllCommands,
-                    ),
-            )
-            .plugin(
-                "mctier",
-                InlinedPlugin::new()
-                    .commands(&[
-                        "mctier_get_state",
-                        "mctier_connect",
-                        "mctier_disconnect",
-                        "mctier_request_players",
-                        "mctier_send_chat",
-                        "mctier_get_easytier_state",
-                        "mctier_start_easytier",
-                        "mctier_stop_easytier",
-                        "mctier_download_easytier",
-                        "mctier_drain_signals",
-                        "mctier_send_signal",
-                        "mctier_send_media_state",
-                        "mctier_media_peers",
-                        "mctier_send_file",
-                        "mctier_incoming_files",
-                        "mctier_accept_file",
-                        "mctier_take_file",
                     ])
                     .default_permission(
                         DefaultPermissionRule::AllowAllCommands,
@@ -1188,19 +1254,6 @@ fn main() {
                     ),
             )
             .plugin(
-                "friends",
-                InlinedPlugin::new()
-                    .commands(&[
-                        "friends",
-                        "friend_statuses",
-                        "add_friend",
-                        "remove_friend",
-                    ])
-                    .default_permission(
-                        DefaultPermissionRule::AllowAllCommands,
-                    ),
-            )
-            .plugin(
                 "telemetry",
                 InlinedPlugin::new()
                     .commands(&["notify_online"])
@@ -1215,9 +1268,33 @@ fn main() {
                         "mod_translation_analyze",
                         "mod_translation_translate",
                         "mod_translation_cancel",
+                        "mod_translation_cancel_analysis",
                         "mod_translation_list_tasks",
                         "mod_translation_get_task",
                         "mod_translation_dismiss_task",
+                    ])
+                    .default_permission(
+                        DefaultPermissionRule::AllowAllCommands,
+                    ),
+            )
+            .plugin(
+                "observability",
+                InlinedPlugin::new()
+                    .commands(&[
+                        "observability_status",
+                        "observability_record",
+                        "observability_flush",
+                    ])
+                    .default_permission(
+                        DefaultPermissionRule::AllowAllCommands,
+                    ),
+            )
+            .plugin(
+                "observability-mcp",
+                InlinedPlugin::new()
+                    .commands(&[
+                        "observability_mcp_get_state",
+                        "observability_mcp_configure",
                     ])
                     .default_permission(
                         DefaultPermissionRule::AllowAllCommands,

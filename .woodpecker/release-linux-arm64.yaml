@@ -22,7 +22,7 @@ steps:
       CARGO_PROFILE_RELEASE_LTO: 'true'
       TARGET: linux-arm64
       CODEBERG_TOKEN:
-        from_secret: codeberg_token
+        from_secret: github_token
       TAURI_SIGNING_PRIVATE_KEY:
         from_secret: tauri_signing_key
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD:
@@ -43,6 +43,6 @@ steps:
         git add latest.json
         if ! git diff --cached --quiet; then
           git commit -m "chore: update latest.json for $CI_COMMIT_TAG [skip ci]"
-          git pull --rebase "https://SYSTEM-WIN-ZDY:${CODEBERG_TOKEN}@codeberg.org/SYSTEM-WIN-ZDY/Wisp.git" main
-          git push "https://SYSTEM-WIN-ZDY:${CODEBERG_TOKEN}@codeberg.org/SYSTEM-WIN-ZDY/Wisp.git" HEAD:main
+          git pull --rebase "https://SYSTEM-WIN-ZDY:${GITHUB_TOKEN}@github.com/SYSTEM-WIN-ZDY/WispLauncher.git" main
+          git push "https://SYSTEM-WIN-ZDY:${GITHUB_TOKEN}@github.com/SYSTEM-WIN-ZDY/WispLauncher.git" HEAD:main
         fi

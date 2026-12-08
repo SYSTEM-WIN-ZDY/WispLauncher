@@ -1,3 +1,7 @@
+<!-- SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors -->
+<!-- SPDX-FileCopyrightText: 2026 Axolotl Team -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
 <script setup lang="ts">
 import type { Labrinth } from '@modrinth/api-client'
 import {
@@ -5,7 +9,6 @@ import {
     BookmarkIcon,
     CheckIcon,
     ChevronDownIcon,
-    CircleAlertIcon,
     ClipboardCopyIcon,
     CurseForgeIcon,
     ExternalIcon,
@@ -22,7 +25,6 @@ import {
 import type {
     BrowseDisplayMode,
     BrowseDisplayModeOption,
-    BrowseInstallContentType,
     CardAction,
     ProjectType,
     Tags,
@@ -30,9 +32,9 @@ import type {
 import {
     BrowsePageLayout,
     BrowseSidebar,
+    BrowseSourceSelector,
     Button,
     commonMessages,
-    CreationFlowModal,
     defineMessages,
     EmptyState,
     getLatestMatchingInstallVersion,
@@ -40,17 +42,14 @@ import {
     getTargetInstallPreferences,
     injectNotificationManager,
     isVersionTypeMatch,
-    PopoutMenu,
     preferencesDiffer,
     provideBrowseManager,
-    requestInstall,
-    stripServerRuntimeInstallFilters,
-    stripServerRuntimeInstallOverrides,
     useBrowseSearch,
     useDebugLogger,
     usesTargetGameVersion,
     useVIntl,
 } from '@modrinth/ui'
+import type { Ref } from 'vue'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import type { LocationQuery } from 'vue-router'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
@@ -76,6 +75,8 @@ import {
     get_version_many,
 } from '@/helpers/cache.js'
 import { type FavoriteContentType, isFavoriteContentType } from '@/helpers/content-favorites'
+import { contentIdentityInputsFromSnapshot } from '@/helpers/content-identity'
+import { listenContentRefresh, resourceStartContentRefresh } from '@/helpers/content-refresh'
 import { translateSearchHitTitles } from '@/helpers/content-search'
 import {
     type CurseForgeCategory,
@@ -94,18 +95,20 @@ import {
 import { instance_listener } from '@/helpers/events.js'
 import {
     get as getInstance,
+    get_content_snapshot as getContentSnapshot,
     get_installed_project_ids as getInstalledProjectIds,
 } from '@/helpers/instance'
 import { getDisplayInstanceIcon } from '@/helpers/instance-icons'
 import { instanceServerProjectId, isServerProjectLink } from '@/helpers/instance-project'
 import { getMcArchiveGameVersions, type McArchiveGameVersion } from '@/helpers/mcarchive'
-import { get_loader_versions as getLoaderManifest } from '@/helpers/metadata'
-import { runAfterPageTransitionSettle } from '@/helpers/page-transition'
 import { planetMinecraftConnectorAvailable } from '@/helpers/planet-minecraft'
+import { filteredProjectRelease, installPreferencesEqual } from '@/helpers/project-install-filters'
 import { createProjectDetailsQuery } from '@/helpers/project-links'
+import { createProjectPreviewState } from '@/helpers/project-preview'
 import {
     isResourceOperationError,
     resourceOperationError,
+    resourceSearchFailure,
     resourceSourceName,
 } from '@/helpers/resource-operation-logic'
 import {
@@ -137,10 +140,6 @@ import i18n from '@/i18n.config'
 import { injectContentInstall } from '@/providers/content-install'
 import { injectContentSelection, makeContentSelectionKey } from '@/providers/content-selection'
 import { injectServerInstall } from '@/providers/server-install'
-import {
-    createServerInstallContent,
-    provideServerInstallContent,
-} from '@/providers/setup/server-install-content'
 import { useBreadcrumbs } from '@/store/breadcrumbs'
 import { isBrowseReturnSourcePath, useNavigationReturnStore } from '@/store/navigation-return'
 import { useTheming } from '@/store/state'
@@ -163,13 +162,7 @@ const isWorldMapBrowse = computed(() => projectType.value === WORLD_BROWSE_PROJE
 const isWorldMapContext = computed(() => route.query.from === 'world-maps')
 
 function rememberBrowseContentProjectType(type: ProjectType) {
-    if (
-        !route.query.i &&
-        !route.query.sid &&
-        !route.query.wid &&
-        !route.query.from &&
-        isBrowseContentProjectType(type)
-    ) {
+    if (!route.query.i && !route.query.from && isBrowseContentProjectType(type)) {
         setLastBrowseContentProjectType(type)
     }
 }
@@ -186,16 +179,20 @@ const curseForgeClassIds: Partial<Record<ProjectType, number>> = {
     [WORLD_BROWSE_PROJECT_TYPE]: 17,
 }
 
-const [initialCurseForgeCapability, initialPlanetMinecraftAvailable] = await Promise.all([
-    getCurseForgeCapability().catch(() => ({
-        status: 'missing_key' as const,
-        configured: false,
-        key_source: 'missing' as const,
-    })),
-    planetMinecraftConnectorAvailable().catch(() => false),
-])
-const curseForgeCapability = ref(initialCurseForgeCapability)
-const planetMinecraftAvailable = ref(initialPlanetMinecraftAvailable)
+const searchEnabled = ref(false)
+const browseInitialized = ref(false)
+const filterMetadataStatus = ref<'loading' | 'ready' | 'error'>('loading')
+const filtersReady = computed(
+    () => browseInitialized.value && filterMetadataStatus.value === 'ready',
+)
+const filterMetadataFailed = computed(() => filterMetadataStatus.value === 'error')
+let filterMetadataVersion = 0
+const curseForgeCapability = ref<Awaited<ReturnType<typeof getCurseForgeCapability>>>({
+    status: 'missing_key',
+    configured: false,
+    key_source: 'missing',
+})
+const planetMinecraftAvailable = ref(false)
 const rememberedContentSource = getLastBrowseContentSource()
 
 function resolveInitialContentSource(): BrowseContentSource {
@@ -212,13 +209,13 @@ function resolveInitialContentSource(): BrowseContentSource {
     ) {
         return 'planet_minecraft'
     }
-    if (route.query.source === 'curseforge') {
+    if (curseForgeCapability.value.configured && route.query.source === 'curseforge') {
         return 'curseforge'
     }
     if (route.query.source === 'modrinth') {
         return 'modrinth'
     }
-    if (rememberedContentSource === 'curseforge') {
+    if (rememberedContentSource === 'curseforge' && curseForgeCapability.value.configured) {
         return 'curseforge'
     }
     if (rememberedContentSource === 'modrinth') {
@@ -237,7 +234,7 @@ function resolveInitialContentSource(): BrowseContentSource {
     return curseForgeCapability.value.configured ? 'all' : 'modrinth'
 }
 
-const contentSource = ref<BrowseContentSource>(resolveInitialContentSource())
+const contentSource = ref<BrowseContentSource>('modrinth')
 const sourceBeforeWorldMapBrowse = ref<BrowseContentSource>(
     isWorldMapBrowse.value ? (getLastBrowseContentSource() ?? 'all') : contentSource.value,
 )
@@ -256,6 +253,7 @@ async function ensureCurseForgeCategories(projectTypeValue: ProjectType) {
     if (pending) return pending
     const request = getCurseForgeCategories(classId)
         .then((classCategories) => {
+            if (isUnmounted) return
             curseForgeCategoriesByClass.value = {
                 ...curseForgeCategoriesByClass.value,
                 [classId]: classCategories,
@@ -266,89 +264,64 @@ async function ensureCurseForgeCategories(projectTypeValue: ProjectType) {
     return request
 }
 
-const initialCurseForgeCategoriesPromise =
-    curseForgeCapability.value.configured &&
-    (contentSource.value === 'curseforge' || contentSource.value === 'all')
-        ? new Promise<void>((resolve) => {
-              // Defer the first category fetch so route enter animation is not
-              // competing with a large CF payload on the main thread.
-              runAfterPageTransitionSettle(() => {
-                  void ensureCurseForgeCategories(projectType.value)
-                      .catch(handleError)
-                      .finally(() => resolve())
-              })
-          })
-        : Promise.resolve()
-if (route.query.f || route.query.g) await initialCurseForgeCategoriesPromise
-
 const themeStore = useTheming()
 const navReturn = useNavigationReturnStore()
-const serverSetupModalRef = ref<InstanceType<typeof CreationFlowModal> | null>(null)
-const serverInstallContent = createServerInstallContent({ serverSetupModalRef })
-provideServerInstallContent(serverInstallContent)
-const {
-    serverIdQuery,
-    serverFlowFrom,
-    isFromWorlds,
-    isServerContext,
-    isSetupServerContext,
-    effectiveServerWorldId,
-    serverContextServerData,
-    serverContentProjectIds,
-    queuedServerInstallProjectIds,
-    queuedServerInstallCount,
-    selectedServerInstallProjects,
-    isInstallingQueuedServerInstalls,
-    queuedInstallProgress,
-    serverBackUrl,
-    serverBackLabel,
-    serverBrowseHeading,
-    clearQueuedServerInstalls,
-    removeQueuedServerInstall,
-    flushQueuedServerInstalls,
-    discardQueuedServerInstallsAndBack,
-    installQueuedServerInstallsAndBack,
-    initServerContext,
-    watchServerContextChanges,
-    searchServerModpacks,
-    getServerProjectVersions,
-    enforceSetupModpackRoute,
-    getQueuedServerInstallPlans,
-    setQueuedServerInstallPlans,
-    openServerModpackInstallFlow,
-    onServerFlowBack,
-    handleServerModpackFlowCreate,
-    markServerProjectInstalled,
-} = serverInstallContent
+const isFromWorlds = computed(() => route.query.from === 'worlds')
 
-debugLog('fetching tags (categories, loaders, gameVersions)')
-let categories: Ref<Labrinth.Tags.v2.Category[]> = ref([])
-let loaders: Ref<Labrinth.Tags.v2.Loader[]> = ref([])
-let availableGameVersions: Ref<Labrinth.Tags.v2.GameVersion[]> = ref([])
+const categories = ref<Labrinth.Tags.v2.Category[]>([])
+const loaders = ref<Labrinth.Tags.v2.Loader[]>([])
+const availableGameVersions = ref<Labrinth.Tags.v2.GameVersion[]>([])
 const mcArchiveGameVersions = ref<McArchiveGameVersion[]>([])
-if (!isWorldMapBrowse.value) {
-    ;[categories, loaders, availableGameVersions] = await Promise.all([
-        get_categories()
-            .catch(handleError)
-            .then(ref<Labrinth.Tags.v2.Category[]>),
-        get_loaders()
-            .catch(handleError)
-            .then(ref<Labrinth.Tags.v2.Loader[]>),
-        get_game_versions()
-            .catch(handleError)
-            .then(ref<Labrinth.Tags.v2.GameVersion[]>),
-    ])
+
+async function loadFilterMetadata(type: ProjectType, source: BrowseContentSource) {
+    if (type === WORLD_BROWSE_PROJECT_TYPE) return
+    const requests: Promise<unknown>[] = [
+        get_game_versions().then((versions) => {
+            if (!isUnmounted) availableGameVersions.value = versions
+        }),
+    ]
+    if (source !== 'mcarchive' && source !== 'planet_minecraft') {
+        requests.push(
+            get_categories().then((result) => {
+                if (!isUnmounted) categories.value = result
+            }),
+            get_loaders().then((result) => {
+                if (!isUnmounted) loaders.value = result
+            }),
+        )
+    }
+    if (source === 'curseforge' || source === 'all') requests.push(ensureCurseForgeCategories(type))
+    if (source === 'mcarchive') requests.push(refreshMcArchiveGameVersions())
+    await Promise.all(requests)
+}
+
+async function prepareFilterMetadata(type = projectType.value, source = contentSource.value) {
+    const version = ++filterMetadataVersion
+    filterMetadataStatus.value = 'loading'
+    const isCurrent = () =>
+        !isUnmounted &&
+        version === filterMetadataVersion &&
+        type === projectType.value &&
+        source === contentSource.value
+    try {
+        await loadFilterMetadata(type, source)
+        if (isCurrent()) filterMetadataStatus.value = 'ready'
+    } catch (error) {
+        if (isCurrent()) filterMetadataStatus.value = 'error'
+        throw error
+    }
+}
+
+function retryFilterMetadata() {
+    if (!searchEnabled.value) void refreshBrowse()
+    else void prepareFilterMetadata().catch(() => {})
 }
 
 async function refreshMcArchiveGameVersions() {
     if (mcArchiveGameVersions.value.length > 0) return
-    mcArchiveGameVersions.value = await getMcArchiveGameVersions().catch((error) => {
-        handleError(error)
-        return []
-    })
+    const versions = await getMcArchiveGameVersions()
+    if (!isUnmounted) mcArchiveGameVersions.value = versions
 }
-
-if (contentSource.value === 'mcarchive') await refreshMcArchiveGameVersions()
 
 const curseForgeCategoryTags = computed(() => {
     const classId = curseForgeClassIds[projectType.value]
@@ -463,8 +436,6 @@ if (isFromWorlds.value && route.params.projectType !== 'server') {
     })
 }
 
-enforceSetupModpackRoute(route.params.projectType as string | undefined)
-
 const scopedInstalledProjectIds = computed(() =>
     installedProjectIdsInstanceId.value === activeInstance.value?.id
         ? (installedProjectIds.value ?? [])
@@ -494,11 +465,8 @@ watch(
     { immediate: true },
 )
 
-watchServerContextChanges()
-
 let initialInstanceFilterPromise: Promise<void> = Promise.resolve()
 let initialInstalledProjectsPromise: Promise<boolean> = Promise.resolve(false)
-await initInstanceContext()
 
 async function refreshInstalledProjectIds() {
     const requestId = ++installedProjectRequestId
@@ -520,6 +488,7 @@ async function refreshInstalledProjectIds() {
         const worlds = await get_instance_worlds(requestInstanceId).catch(handleError)
         if (!worlds) return false
         if (
+            isUnmounted ||
             requestId !== installedProjectRequestId ||
             activeInstance.value?.id !== requestInstanceId
         )
@@ -537,9 +506,28 @@ async function refreshInstalledProjectIds() {
         return changed
     }
 
-    const ids = await getInstalledProjectIds(requestInstanceId).catch(handleError)
+    const [storedIds, snapshot] = await Promise.all([
+        getInstalledProjectIds(requestInstanceId).catch(handleError),
+        getContentSnapshot(requestInstanceId).catch(() => null),
+    ])
+    const ids =
+        storedIds && snapshot
+            ? [
+                  ...new Set([
+                      ...storedIds,
+                      ...contentIdentityInputsFromSnapshot(
+                          snapshot.items.filter((item) => item.materializationState === 'present'),
+                      ).map((item) =>
+                          item.provider === 'curseforge'
+                              ? `curseforge:${item.projectId}`
+                              : item.projectId,
+                      ),
+                  ]),
+              ]
+            : storedIds
     if (
         ids &&
+        !isUnmounted &&
         requestId === installedProjectRequestId &&
         activeInstance.value?.id === requestInstanceId
     ) {
@@ -549,7 +537,7 @@ async function refreshInstalledProjectIds() {
             !sameProjectIds(installedProjectIds.value, ids)
         installedProjectIds.value = ids
         installedProjectIdsInstanceId.value = requestInstanceId
-        if (changed) await contentSelection.refreshInstalledIdentities()
+        await contentSelection.refreshInstalledIdentities()
         return changed
     }
     return false
@@ -565,19 +553,38 @@ function sameProjectIds(previous: string[] | null, current: string[]) {
     )
 }
 
+let instanceContextVersion = 0
 async function initInstanceContext() {
+    const version = ++instanceContextVersion
+    initialInstanceFilterPromise = Promise.resolve()
+    initialInstalledProjectsPromise = Promise.resolve(false)
+    const requestedInstanceId = route.query.i
+    const isCurrent = () =>
+        !isUnmounted && version === instanceContextVersion && route.query.i === requestedInstanceId
+
     debugLog('initInstanceContext', {
         queryI: route.query.i,
         queryAi: route.query.ai,
-        querySid: route.query.sid,
-        queryWid: route.query.wid,
         queryFrom: route.query.from,
     })
-    await initServerContext()
-    await contentSelection.refreshInstances((route.query.i as string | undefined) ?? undefined)
+    if (!isCurrent()) return
+    await contentSelection.refreshInstances(
+        (requestedInstanceId as string | undefined) ?? undefined,
+        isCurrent,
+    )
+    if (!isCurrent()) return
 
-    if (route.query.i) {
-        instance.value = (await getInstance(route.query.i as string).catch(handleError)) ?? null
+    if (requestedInstanceId) {
+        try {
+            const selectedInstance = await getInstance(requestedInstanceId as string)
+            if (!isCurrent()) return
+            instance.value = selectedInstance ?? null
+            if (!instance.value) throw new Error('The selected instance could not be loaded.')
+        } catch (error) {
+            if (!isCurrent()) return
+            instance.value = null
+            handleError(error)
+        }
         if (
             instance.value?.install_stage === 'installed' &&
             (contentSelection.selectedCount.value === 0 ||
@@ -603,12 +610,15 @@ async function initInstanceContext() {
             debugLog('checking linked project for server status', projectId)
             initialInstanceFilterPromise = get_project_v3(projectId, 'must_revalidate')
                 .then((projectV3) => {
-                    if (projectV3?.minecraft_server != null) {
+                    if (isCurrent() && projectV3?.minecraft_server != null) {
                         debugLog('instance is a server instance')
                         isServerInstance.value = true
                     }
                 })
-                .catch((error) => handleError(error))
+                .catch((error) => {
+                    handleError(error)
+                    throw error
+                })
         }
     }
     const activeProjectId = instanceServerProjectId(activeInstance.value?.link)
@@ -616,9 +626,12 @@ async function initInstanceContext() {
         isServerInstance.value = isServerProjectLink(activeInstance.value?.link)
         initialInstanceFilterPromise = get_project_v3(activeProjectId, 'must_revalidate')
             .then((projectV3) => {
-                isServerInstance.value = projectV3?.minecraft_server != null
+                if (isCurrent()) isServerInstance.value = projectV3?.minecraft_server != null
             })
-            .catch((error) => handleError(error))
+            .catch((error) => {
+                handleError(error)
+                throw error
+            })
     }
 
     if (route.query.ai && !(route.params.projectType === 'modpack')) {
@@ -626,6 +639,7 @@ async function initInstanceContext() {
         instanceHideInstalled.value = route.query.ai === 'true'
     }
     initialInstalledProjectsPromise = refreshInstalledProjectIds()
+    await initialInstanceFilterPromise
 }
 
 const instanceFilters = computed(() => {
@@ -658,85 +672,27 @@ const instanceFilters = computed(() => {
     return filters
 })
 
-const serverHideInstalled = ref(false)
-const hideSelectedServerInstalls = ref(false)
-if (route.query.shi) {
-    serverHideInstalled.value = route.query.shi === 'true'
-}
-const hiddenServerContentProjectIds = ref<Set<string>>(new Set())
-const hiddenServerContentProjectIdsInitialized = ref(false)
-
-function shouldHideInstalledProject(projectId: string): boolean {
-    if (isServerContext.value) {
-        return serverHideInstalled.value && hiddenServerContentProjectIds.value.has(projectId)
-    }
+function isProjectInstalled(project: {
+    project_id: string
+    provider?: string
+    provider_project_id?: string
+    slug?: string | null
+}): boolean {
+    const provider = project.provider
     return (
         !!activeInstance.value &&
-        instanceHideInstalled.value &&
-        allInstalledIds.value.has(projectId)
+        (allInstalledIds.value.has(project.project_id) ||
+            ((provider === 'modrinth' || provider === 'curseforge') &&
+                contentSelection.isInstalledIdentity(
+                    provider,
+                    project.provider_project_id ?? project.project_id.replace(/^curseforge:/, ''),
+                    project.slug,
+                )))
     )
 }
 
-function syncHiddenServerContentProjectIds() {
-    hiddenServerContentProjectIds.value = new Set(serverContentProjectIds.value)
-    hiddenServerContentProjectIdsInitialized.value = true
-}
-
-watch(
-    serverContentProjectIds,
-    () => {
-        if (!hiddenServerContentProjectIdsInitialized.value) {
-            syncHiddenServerContentProjectIds()
-        }
-    },
-    { immediate: true },
-)
-
-const serverContextFilters = computed(() => {
-    const filters: { type: string; option: string; negative?: boolean }[] = []
-    if (!serverContextServerData.value) return filters
-    const pt = projectType.value
-
-    if (pt !== 'modpack') {
-        const gameVersion = serverContextServerData.value.mc_version
-        if (gameVersion && usesTargetGameVersion(pt)) {
-            filters.push({ type: 'game_version', option: gameVersion })
-        }
-
-        const platform = serverContextServerData.value.loader?.toLowerCase()
-        if (platform && ['fabric', 'forge', 'quilt', 'neoforge'].includes(platform))
-            filters.push({ type: 'mod_loader', option: platform })
-        if (platform && ['paper', 'purpur'].includes(platform))
-            filters.push({ type: 'plugin_loader', option: platform })
-
-        if (pt === 'mod') filters.push({ type: 'environment', option: 'server' })
-
-        if (hideSelectedServerInstalls.value && queuedServerInstallProjectIds.value.size > 0) {
-            for (const id of queuedServerInstallProjectIds.value) {
-                filters.push({ type: 'project_id', option: `project_id:${id}`, negative: true })
-            }
-        }
-    }
-
-    if (pt === 'modpack') {
-        filters.push(
-            { type: 'environment', option: 'client' },
-            { type: 'environment', option: 'server' },
-        )
-    }
-
-    if (serverHideInstalled.value && hiddenServerContentProjectIds.value.size > 0) {
-        for (const id of hiddenServerContentProjectIds.value) {
-            filters.push({ type: 'project_id', option: `project_id:${id}`, negative: true })
-        }
-    }
-
-    return filters
-})
-
 const combinedProvidedFilters = computed(() => {
     if (contentSource.value === 'mcarchive') return []
-    if (isServerContext.value) return serverContextFilters.value
     if (projectType.value === 'modpack' || projectType.value === 'server') return []
     return instanceFilters.value
 })
@@ -764,14 +720,21 @@ const {
 const { offline } = useNetworkStatus()
 
 const messages = defineMessages({
+    noCompatibleVersion: {
+        id: 'app.browse.install.no-matching-version',
+        defaultMessage: 'No version matches the selected filters.',
+    },
+    schematicsProjectType: {
+        id: 'app.browse.schematics-project-type',
+        defaultMessage: 'Schematics',
+    },
     serverSourceUnavailable: {
         id: 'app.browse.server-source-unavailable',
         defaultMessage: 'The server content source is unavailable. Try again later.',
     },
-    sourceFailed: {
-        id: 'app.browse.source-failed',
-        defaultMessage:
-            '{source} could not return results for this search. Check the filters or try again later.',
+    filterMetadataFailed: {
+        id: 'app.browse.filter-metadata-failed',
+        defaultMessage: 'Filter options could not be loaded.',
     },
     categoriesFailed: {
         id: 'app.browse.categories-failed',
@@ -804,6 +767,14 @@ const messages = defineMessages({
     preparingSelected: {
         id: 'app.browse.preparing-selected',
         defaultMessage: 'Preparing {completed}/{total}',
+    },
+    reviewingSelected: {
+        id: 'app.browse.reviewing-selected',
+        defaultMessage: 'Reviewing content changes…',
+    },
+    queueingSelected: {
+        id: 'app.browse.queueing-selected',
+        defaultMessage: 'Adding to download queue…',
     },
     selected: {
         id: 'app.browse.selected',
@@ -877,10 +848,6 @@ const messages = defineMessages({
     hideAddedServers: {
         id: 'app.browse.hide-added-servers',
         defaultMessage: 'Hide servers already added',
-    },
-    installingToServer: {
-        id: 'app.browse.server.installing',
-        defaultMessage: 'Installing',
     },
     backToInstance: {
         id: 'app.browse.back-to-instance',
@@ -967,15 +934,6 @@ const messages = defineMessages({
         id: 'app.browse.source.curseforge',
         defaultMessage: 'CurseForge',
     },
-    curseForgeUnconfiguredNotice: {
-        id: 'app.browse.curseforge-unconfigured-notice',
-        defaultMessage:
-            'Without a CurseForge API key, browsing and downloads run through the accelerated mirror source. Configure a key to use the official API and CDN.',
-    },
-    curseForgeConfigureCta: {
-        id: 'app.browse.curseforge-configure',
-        defaultMessage: 'Set up API key',
-    },
     mcArchiveSource: {
         id: 'app.browse.source.mcarchive',
         defaultMessage: 'MCArchive',
@@ -1022,7 +980,15 @@ const sourceOptions = computed(() =>
         : [
               { id: 'all' as const, label: messages.allSources, icon: GlobeIcon },
               { id: 'modrinth' as const, label: messages.modrinthSource, icon: ModrinthIcon },
-              { id: 'curseforge' as const, label: messages.curseForgeSource, icon: CurseForgeIcon },
+              ...(curseForgeCapability.value.configured
+                  ? [
+                        {
+                            id: 'curseforge' as const,
+                            label: messages.curseForgeSource,
+                            icon: CurseForgeIcon,
+                        },
+                    ]
+                  : []),
               ...(projectType.value === 'mod' && mcArchiveAvailable.value
                   ? [
                         {
@@ -1066,22 +1032,33 @@ watch(
     },
     { immediate: true },
 )
-if (instance.value) {
-    const instanceLink = `/instance/${encodeURIComponent(instance.value.id)}`
-    const instanceIcon = getDisplayInstanceIcon(instance.value.icon_path, instance.value.loader).url
-    breadcrumbs.setContext({
-        name: instance.value.name,
-        link:
-            isFromWorlds.value || isWorldMapContext.value ? `${instanceLink}/worlds` : instanceLink,
-        iconUrl: instanceIcon,
-    })
-} else {
-    breadcrumbs.setContext(null)
-}
+watch(
+    instance,
+    () => {
+        if (instance.value) {
+            const instanceLink = `/instance/${encodeURIComponent(instance.value.id)}`
+            const instanceIcon = getDisplayInstanceIcon(
+                instance.value.icon_path,
+                instance.value.loader,
+            ).url
+            breadcrumbs.setContext({
+                name: instance.value.name,
+                link:
+                    isFromWorlds.value || isWorldMapContext.value
+                        ? `${instanceLink}/worlds`
+                        : instanceLink,
+                iconUrl: instanceIcon,
+            })
+        } else {
+            breadcrumbs.setContext(null)
+        }
+    },
+    { immediate: true },
+)
 
 onBeforeRouteLeave((to) => {
     try {
-        const currentPage = searchState.currentPage.value
+        const currentPage = searchState.committed.value?.page ?? searchState.currentPage.value
         if (isBrowseReturnSourcePath(to.path)) {
             const viewport = document.querySelector<HTMLElement>('.app-viewport')
             navReturn.saveBrowseReturnSnapshot({
@@ -1122,11 +1099,6 @@ function resetInstanceContext() {
 watch(
     () => route.params.projectType as ProjectType,
     async (newType) => {
-        if (isSetupServerContext.value) {
-            enforceSetupModpackRoute(newType)
-            if (newType !== 'modpack') return
-        }
-
         if (!newType || newType === projectType.value) return
 
         debugLog('projectType route param changed', { from: projectType.value, to: newType })
@@ -1151,20 +1123,9 @@ const selectableProjectTypes = computed(() => {
     if (route.query.i) params.i = route.query.i
     if (route.query.ai) params.ai = route.query.ai
     if (route.query.from) params.from = route.query.from
-    if (route.query.sid) params.sid = route.query.sid
-    if (effectiveServerWorldId.value) params.wid = effectiveServerWorldId.value
 
     const queryString = new URLSearchParams(params as Record<string, string>).toString()
     const suffix = queryString ? `?${queryString}` : ''
-
-    if (isSetupServerContext.value) {
-        return [
-            {
-                label: formatMessage(messages.modpacksProjectType),
-                href: `/browse/modpack${suffix}`,
-            },
-        ]
-    }
 
     if (isFromWorlds.value) {
         return [
@@ -1187,6 +1148,7 @@ const selectableProjectTypes = computed(() => {
             resourcepacks: formatMessage(messages.resourcepacksProjectType),
             datapacks: formatMessage(messages.datapacksProjectType),
             maps: formatMessage(messages.mapsProjectType),
+            schematics: formatMessage(messages.schematicsProjectType),
             shaders: formatMessage(messages.shadersProjectType),
             servers: formatMessage(messages.serversProjectType),
             favorites: formatMessage(messages.favoritesProjectType),
@@ -1201,30 +1163,6 @@ const selectableProjectTypes = computed(() => {
 })
 
 const installContext = computed(() => {
-    if (isServerContext.value && serverContextServerData.value) {
-        return {
-            name: serverContextServerData.value.name,
-            loader: serverContextServerData.value.loader ?? '',
-            gameVersion: serverContextServerData.value.mc_version ?? '',
-            serverId: serverIdQuery.value,
-            upstream: serverContextServerData.value.upstream,
-            iconSrc: null as string | null,
-            isMedal: serverContextServerData.value.is_medal,
-            backUrl: serverBackUrl.value,
-            backLabel: serverBackLabel.value,
-            heading: serverBrowseHeading.value,
-            queuedCount: queuedServerInstallCount.value,
-            selectedProjects: selectedServerInstallProjects.value,
-            isInstallingSelected: isInstallingQueuedServerInstalls.value,
-            skipNonEssentialWarnings: themeStore.getFeatureFlag('skip_non_essential_warnings'),
-            installProgress: queuedInstallProgress.value,
-            clearQueued: clearQueuedServerInstalls,
-            clearSelected: clearQueuedServerInstalls,
-            onBack: flushQueuedServerInstalls,
-            discardSelectedAndBack: discardQueuedServerInstallsAndBack,
-            installSelected: installQueuedServerInstallsAndBack,
-        }
-    }
     if (activeInstance.value) {
         const target = activeInstance.value
         const displayIcon = getDisplayInstanceIcon(target.icon_path, target.loader)
@@ -1257,10 +1195,17 @@ const installContext = computed(() => {
             installButtonLabel: formatMessage(messages.installSelected, {
                 count: contentSelection.selectedCount.value,
             }),
-            processingLabel: formatMessage(messages.preparingSelected, {
-                completed: contentSelection.progress.value.completed,
-                total: contentSelection.progress.value.total,
-            }),
+            processingLabel: formatMessage(
+                contentSelection.state.value === 'reviewing'
+                    ? messages.reviewingSelected
+                    : contentSelection.state.value === 'queueing'
+                      ? messages.queueingSelected
+                      : messages.preparingSelected,
+                {
+                    completed: contentSelection.progress.value.completed,
+                    total: contentSelection.progress.value.total,
+                },
+            ),
             clearSelected: contentSelection.clear,
             installSelected: contentSelection.installSelected,
         }
@@ -1329,6 +1274,7 @@ async function toggleContentSelection(
         instanceSelector.value?.show()
         return
     }
+    if (project.provider !== 'modrinth' && project.provider !== 'curseforge') return
     const providerProjectId =
         project.provider === 'curseforge'
             ? (project.provider_project_id ?? project.project_id.replace(/^curseforge:/, ''))
@@ -1339,25 +1285,46 @@ async function toggleContentSelection(
         return
     }
 
-    const preferences = getInstanceInstallTargetPreferences(contentType)
-    const added = await contentSelection.add({
-        key,
-        provider: project.provider,
-        projectId: project.provider === 'modrinth' ? project.project_id : providerProjectId,
-        providerProjectId,
-        contentType: contentType as 'mod' | 'resourcepack' | 'datapack' | 'shader' | 'world',
-        title: project.title,
-        iconUrl: project.icon_url,
-        slug: project.slug,
-        preferences,
-    })
+    const preferences = getCurrentSelectedInstallPreferences(contentType)
+    const targetId = target.id
+    const snapshot = JSON.stringify(preferences)
+    const added = await contentSelection.add(
+        {
+            key,
+            provider: project.provider,
+            projectId: project.provider === 'modrinth' ? project.project_id : providerProjectId,
+            providerProjectId,
+            contentType: contentType as 'mod' | 'resourcepack' | 'datapack' | 'shader' | 'world',
+            title: project.title,
+            iconUrl: project.icon_url,
+            slug: project.slug,
+            preferences,
+        },
+        async (isCurrent) => {
+            const versionId = !installPreferencesEqual(
+                preferences,
+                getInstanceInstallTargetPreferences(contentType),
+            )
+                ? await filteredProjectRelease(
+                      project.provider,
+                      providerProjectId,
+                      preferences,
+                      [],
+                      contentType,
+                  )
+                : undefined
+            if (
+                !isCurrent() ||
+                activeInstance.value?.id !== targetId ||
+                snapshot !== JSON.stringify(getCurrentSelectedInstallPreferences(contentType))
+            )
+                return null
+            if (versionId === null) throw new Error(formatMessage(messages.noCompatibleVersion))
+            return versionId
+        },
+    )
 
     if (!added) return
-}
-
-const serverInstallQueue = {
-    get: getQueuedServerInstallPlans,
-    set: setQueuedServerInstallPlans,
 }
 
 function getCurrentSelectedInstallPreferences(projectTypeValue: string) {
@@ -1367,16 +1334,6 @@ function getCurrentSelectedInstallPreferences(projectTypeValue: string) {
         providedFilters: combinedProvidedFilters.value,
         overriddenProvidedFilterTypes: searchState.overriddenProvidedFilterTypes.value,
     })
-}
-
-function getServerInstallTargetPreferences(contentType: BrowseInstallContentType) {
-    return getTargetInstallPreferences(
-        {
-            gameVersion: serverContextServerData.value?.mc_version,
-            loader: serverContextServerData.value?.loader,
-        },
-        contentType,
-    )
 }
 
 function getInstanceInstallTargetPreferences(projectTypeValue: string) {
@@ -1435,6 +1392,12 @@ function isBrowseContentProvider(provider: unknown): provider is BrowseContentPr
     )
 }
 
+function hasBrowseContentProvider<T extends { provider?: unknown }>(
+    project: T,
+): project is T & { provider: BrowseContentProvider } {
+    return isBrowseContentProvider(project.provider)
+}
+
 function getPrimaryCardActions(
     result: Labrinth.Search.v2.ResultSearchProject | Labrinth.Search.v3.ResultSearchProject,
     currentProjectType: string,
@@ -1451,9 +1414,9 @@ function getPrimaryCardActions(
         provider?: unknown
         provider_project_id?: string
     }
-    if (!isBrowseContentProvider(projectResult.provider)) return []
+    if (!hasBrowseContentProvider(projectResult)) return []
     if (projectResult.provider === 'mcarchive' || projectResult.provider === 'planet_minecraft')
-        return !isServerContext.value && isFavoriteContentType(currentProjectType)
+        return isFavoriteContentType(currentProjectType)
             ? [
                   createFavoriteCardAction(
                       projectResult,
@@ -1473,113 +1436,10 @@ function getPrimaryCardActions(
         installingProjectIds.value.has(projectInstallingKey(projectResult.project_id)) ||
         contentSelection.isInstalling(selectionKey)
     const isSelected = contentSelection.isSelected(selectionKey)
-    const isInstalled =
-        (isServerContext.value
-            ? serverContentProjectIds.value.has(projectResult.project_id || '')
-            : !!activeInstance.value &&
-              allInstalledIds.value.has(projectResult.project_id || '')) ||
-        (!isServerContext.value &&
-            !!activeInstance.value &&
-            contentSelection.isInstalledIdentity(
-                projectResult.provider,
-                providerProjectId,
-                projectResult.slug,
-            )) ||
-        (isServerContext.value &&
-            serverContextServerData.value?.upstream?.project_id === projectResult.project_id)
-    const favoriteAction =
-        !isServerContext.value && isFavoriteContentType(currentProjectType)
-            ? createFavoriteCardAction(projectResult, providerProjectId, currentProjectType)
-            : null
-
-    if (
-        isServerContext.value &&
-        projectResult.provider === 'modrinth' &&
-        ['modpack', 'mod', 'plugin', 'datapack'].includes(currentProjectType)
-    ) {
-        const isQueued = queuedServerInstallProjectIds.value.has(projectResult.project_id)
-        const isInstallingSelection = isInstallingQueuedServerInstalls.value
-        const validatingInstall =
-            isInstalling && currentProjectType !== 'modpack' && !isInstallingSelection
-        const installLabel = isInstalled
-            ? commonMessages.installedLabel
-            : isQueued
-              ? isInstalling || isInstallingSelection
-                  ? validatingInstall
-                      ? commonMessages.validatingLabel
-                      : messages.installingToServer
-                  : commonMessages.selectedLabel
-              : isInstalling || isInstallingSelection
-                ? validatingInstall
-                    ? commonMessages.validatingLabel
-                    : messages.installingToServer
-                : commonMessages.installButton
-        return [
-            {
-                key: 'install',
-                label: formatMessage(installLabel),
-                icon:
-                    isInstalling || isInstallingSelection
-                        ? SpinnerIcon
-                        : isQueued || isInstalled
-                          ? CheckIcon
-                          : PlusIcon,
-                iconClass: isInstalling || isInstallingSelection ? 'animate-spin' : undefined,
-                disabled: isInstalled || isInstalling || isInstallingSelection,
-                color: isQueued && !isInstalling && !isInstallingSelection ? 'green' : 'brand',
-                type: 'outlined',
-                onClick: async () => {
-                    const installInstanceId = activeInstance.value?.id ?? null
-                    if (isQueued) {
-                        removeQueuedServerInstall(projectResult.project_id)
-                        return
-                    }
-
-                    const contentType = currentProjectType as BrowseInstallContentType
-                    const isModpack = contentType === 'modpack'
-                    const shouldShowInstalling = isModpack || !isQueued
-                    if (shouldShowInstalling) {
-                        setProjectInstalling(projectResult.project_id, true, installInstanceId)
-                    }
-                    try {
-                        await requestInstall({
-                            project: projectResult,
-                            contentType,
-                            mode: isModpack ? 'immediate' : 'queue',
-                            selectedFilters: isModpack
-                                ? []
-                                : stripServerRuntimeInstallFilters(
-                                      searchState.currentFilters.value,
-                                  ),
-                            providedFilters: isModpack ? [] : combinedProvidedFilters.value,
-                            overriddenProvidedFilterTypes: isModpack
-                                ? []
-                                : stripServerRuntimeInstallOverrides(
-                                      searchState.overriddenProvidedFilterTypes.value,
-                                  ),
-                            targetPreferences: getServerInstallTargetPreferences(contentType),
-                            getProjectVersions: getInstallProjectVersions,
-                            queue: serverInstallQueue,
-                            install: (plan) =>
-                                openServerModpackInstallFlow({
-                                    projectId: plan.projectId,
-                                    versionId: plan.versionId,
-                                    name: plan.project.name,
-                                    iconUrl: plan.project.icon_url ?? undefined,
-                                }),
-                        })
-                    } catch (err) {
-                        handleError(err as Error)
-                    } finally {
-                        if (shouldShowInstalling) {
-                            setProjectInstalling(projectResult.project_id, false, installInstanceId)
-                        }
-                    }
-                },
-            },
-            ...(favoriteAction ? [favoriteAction] : []),
-        ]
-    }
+    const isInstalled = isProjectInstalled(projectResult)
+    const favoriteAction = isFavoriteContentType(currentProjectType)
+        ? createFavoriteCardAction(projectResult, providerProjectId, currentProjectType)
+        : null
 
     const isModpack =
         projectResult.project_types?.includes('modpack') || projectResult.project_type === 'modpack'
@@ -1606,15 +1466,20 @@ function getPrimaryCardActions(
                     !isInstalled && !isSelected && !activeInstance.value
                         ? formatMessage(messages.add)
                         : undefined,
-                icon: isSelected || isInstalled ? CheckIcon : PlusIcon,
-                disabled: isInstalled,
+                icon: isInstalling ? SpinnerIcon : isSelected || isInstalled ? CheckIcon : PlusIcon,
+                iconClass: isInstalling ? 'animate-spin' : undefined,
+                disabled: isInstalled || isInstalling,
                 color: isSelected ? 'green' : 'brand',
                 type: 'outlined',
                 onClick: async () => {
+                    const installInstanceId = activeInstance.value?.id ?? null
+                    setProjectInstalling(projectResult.project_id, true, installInstanceId)
                     try {
                         await toggleContentSelection(projectResult, currentProjectType)
                     } catch (error) {
                         handleError(error)
+                    } finally {
+                        setProjectInstalling(projectResult.project_id, false, installInstanceId)
                     }
                 },
             },
@@ -1623,7 +1488,7 @@ function getPrimaryCardActions(
     }
     const shouldUseInstallIcon = !!instance.value || isModpack
     const installActionLabel = isInstalling
-        ? messages.installingToServer
+        ? commonMessages.installingLabel
         : isInstalled
           ? commonMessages.installedLabel
           : shouldUseInstallIcon
@@ -1740,22 +1605,12 @@ function createFavoriteCardAction(
 }
 
 function onSearchResultInstalled(id: string) {
-    if (isServerContext.value) {
-        markServerProjectInstalled(id)
-        return
-    }
     if (!newlyInstalled.value.includes(id)) {
         newlyInstalled.value = [...newlyInstalled.value, id]
     }
 }
 
 function onSearchResultsInstalled(ids: string[]) {
-    if (isServerContext.value) {
-        for (const id of ids) {
-            markServerProjectInstalled(id)
-        }
-        return
-    }
     newlyInstalled.value = Array.from(new Set([...newlyInstalled.value, ...ids]))
 }
 
@@ -1831,7 +1686,9 @@ function resourceEnvironmentSides(environments: string[]): {
                 : 'unknown',
     }
 }
-const resourceSearchNotice = ref('')
+const resourceSearchNotice = computed(
+    () => searchState.committed.value?.response.resourceNotice ?? '',
+)
 const resourceSearchPages = new ResourceSearchPages(resourceSearch)
 
 async function search(requestParams: string, signal: AbortSignal) {
@@ -1894,6 +1751,7 @@ async function search(requestParams: string, signal: AbortSignal) {
               )
             : null
     signal.throwIfAborted()
+    if (categoryFailure) throw new Error(formatMessage(messages.categoriesFailed))
     const query: ResourceSearchQuery = {
         filter: parseResourceSearchFilter(
             filters,
@@ -1928,11 +1786,7 @@ async function search(requestParams: string, signal: AbortSignal) {
     if (page.entries.length === 0 && page.sourceFailures.length > 0)
         throw new Error(
             page.sourceFailures
-                .map((failure) =>
-                    formatMessage(messages.sourceFailed, {
-                        source: resourceSourceName(failure.source),
-                    }),
-                )
+                .map((failure) => resourceSearchFailure(failure, query, formatMessage))
                 .join('; '),
         )
     const hits = page.entries
@@ -1950,6 +1804,10 @@ async function search(requestParams: string, signal: AbortSignal) {
                 provider_project_id: id,
                 provider,
                 project_type: projectType.value,
+                all_project_types: [projectType.value],
+                author_id: null,
+                organization: null,
+                organization_id: null,
                 slug: metadata.slug ?? id,
                 title: metadata.title,
                 description: metadata.summary,
@@ -1986,26 +1844,22 @@ async function search(requestParams: string, signal: AbortSignal) {
                     slug: project.slug,
                     confirmed: entry.status === 'confirmed',
                 })),
-                installed: allInstalledIds.value.has(projectId),
+                installed: isProjectInstalled({
+                    project_id: projectId,
+                    provider,
+                    provider_project_id: id,
+                    slug: metadata.slug,
+                }),
             } as Labrinth.Search.v2.ResultSearchProject & {
                 provider: SourceId
                 provider_project_id: string
                 installed: boolean
             }
         })
-        .filter((hit) => !shouldHideInstalledProject(hit.project_id))
-    const localizable = hits.filter(
-        (hit): hit is typeof hit & { provider: 'modrinth' | 'curseforge' } =>
-            hit.provider === 'modrinth' || hit.provider === 'curseforge',
-    )
-    const localized = await translateSearchHitTitles(localizable, i18n.global.locale.value)
-    const titles = new Map(localized.map((hit) => [hit.project_id, hit.title]))
+        .filter((hit) => !instanceHideInstalled.value || !hit.installed)
     signal.throwIfAborted()
     return {
-        projectHits: hits.map((hit) => ({
-            ...hit,
-            title: titles.get(hit.project_id) ?? hit.title,
-        })),
+        projectHits: hits,
         serverHits: [],
         total_hits: page.total.value ?? hits.length,
         total_precision: page.total.precision,
@@ -2013,11 +1867,8 @@ async function search(requestParams: string, signal: AbortSignal) {
         per_page: limit,
         page: resourceSearchPages.indexOf(page) + 1,
         resourceNotice: [
-            ...(categoryFailure ? [formatMessage(messages.categoriesFailed)] : []),
             ...page.sourceFailures.map((failure) =>
-                formatMessage(messages.sourceFailed, {
-                    source: resourceSourceName(failure.source),
-                }),
+                resourceSearchFailure(failure, query, formatMessage),
             ),
             ...page.exhaustedSources.map((source) =>
                 formatMessage(messages.sourceWindowExhausted, {
@@ -2028,7 +1879,7 @@ async function search(requestParams: string, signal: AbortSignal) {
     }
 }
 
-const isServerFilterContext = computed(() => isServerContext.value || isServerInstance.value)
+const isServerFilterContext = isServerInstance
 
 const lockedFilterMessages = computed(() => ({
     gameVersion: formatMessage(
@@ -2073,6 +1924,8 @@ function setDisplayMode(mode: BrowseDisplayMode) {
 }
 
 const searchState = useBrowseSearch({
+    enabled: searchEnabled,
+    deferInitialization: true,
     invalidateSearch: () => resourceSearchPages.invalidate(searchState.currentPage.value - 1),
     formatError: (error) =>
         isResourceOperationError(error)
@@ -2080,6 +1933,12 @@ const searchState = useBrowseSearch({
             : error instanceof Error
               ? error.message
               : resourceOperationError(error, formatMessage),
+    automaticSort: true,
+    supportedSortNames: computed(() =>
+        contentSource.value === 'mcarchive' || contentSource.value === 'planet_minecraft'
+            ? ['relevance']
+            : undefined,
+    ),
     sortOptions: [
         { name: 'relevance', display: 'Relevance' },
         { name: 'downloads', display: 'Downloads' },
@@ -2097,21 +1956,39 @@ const searchState = useBrowseSearch({
     search: async (requestParams: string, signal: AbortSignal) => {
         const response = await search(requestParams, signal)
         signal.throwIfAborted()
-        resourceSearchNotice.value = response.resourceNotice
         return response
     },
-    persistentQueryParams: ['i', 'ai', 'shi', 'sid', 'wid', 'from', 'source'],
+    persistentQueryParams: ['i', 'ai', 'from', 'source'],
     getExtraQueryParams: () => ({
-        sid: serverIdQuery.value || undefined,
-        wid: effectiveServerWorldId.value || undefined,
         ai: instanceHideInstalled.value ? 'true' : undefined,
-        shi: serverHideInstalled.value ? 'true' : undefined,
         source:
             isWorldMapBrowse.value || contentSource.value === 'all'
                 ? undefined
                 : contentSource.value,
     }),
     displayMode,
+})
+
+const browseContextKey = computed(() =>
+    JSON.stringify([route.params.projectType, route.query.i, route.query.from, route.query.source]),
+)
+const initialSearchDraft = ref<string | null>(null)
+watch(
+    browseContextKey,
+    () => {
+        initialSearchDraft.value = null
+    },
+    { flush: 'sync' },
+)
+const searchQuery = computed({
+    get: () =>
+        browseInitialized.value
+            ? searchState.query.value
+            : (initialSearchDraft.value ?? String(route.query.q ?? '')),
+    set: (value: string) => {
+        if (browseInitialized.value) searchState.query.value = value
+        else initialSearchDraft.value = value
+    },
 })
 
 function restoreBrowseReturnPage() {
@@ -2176,15 +2053,11 @@ function applyRememberedFilters(type: ProjectType, resetWhenMissing: boolean) {
         : []
 }
 
-if (!hasExplicitFilterQuery()) {
-    applyRememberedFilters(projectType.value, false)
-}
-
-watch(projectType, (type) => applyRememberedFilters(type, true))
-
 watch(
     [
         projectType,
+        filtersReady,
+        browseInitialized,
         searchState.currentFilters,
         searchState.toggledGroups,
         searchState.overriddenProvidedFilterTypes,
@@ -2192,6 +2065,7 @@ watch(
         searchState.serverToggledGroups,
     ],
     () => {
+        if (!filtersReady.value || !browseInitialized.value) return
         const isServer = projectType.value === 'server'
         setBrowseFilterMemory(projectType.value, {
             filters: isServer
@@ -2216,7 +2090,21 @@ const {
 } = useSearchResultTranslation({
     projectHits: searchState.projectHits,
     serverHits: searchState.serverHits,
-    projectType,
+    projectType: computed(() => searchState.committed.value?.projectType ?? projectType.value),
+    enrichTitles: async (hits, locale) => {
+        const localizable = hits.filter(
+            (hit): hit is typeof hit & { provider: 'modrinth' | 'curseforge' } =>
+                hit.provider === 'modrinth' || hit.provider === 'curseforge',
+        )
+        const localized = await translateSearchHitTitles(localizable, locale)
+        const titles = new Map(
+            localized.map((hit) => [`${hit.provider}:${hit.project_id}`, hit.title]),
+        )
+        return hits.map((hit) => ({
+            ...hit,
+            title: titles.get(`${hit.provider}:${hit.project_id}`) ?? hit.title,
+        }))
+    },
     locale: i18n.global.locale,
     onError: (error) => debugLog('Search result translation failed', error),
 })
@@ -2235,49 +2123,70 @@ function toggleTranslation() {
     toggleResultTranslation()
 }
 
-watch(contentSource, async (source) => {
-    searchState.projectHits.value = []
-    searchState.totalHits.value = 0
-    searchState.currentPage.value = 1
+let sourceRequestVersion = 0
+let initializedFilterType = projectType.value
+let initializedFilterSource = contentSource.value
+let normalizingSource = false
+async function prepareBrowseContext(previousType = projectType.value) {
+    const type = projectType.value
+    const version = ++sourceRequestVersion
+    filterMetadataStatus.value = 'loading'
+    searchEnabled.value = false
     searchState.loading.value = true
-    searchState.currentFilters.value = searchState.currentFilters.value.filter(
-        (filter) => !filter.type.startsWith('category_'),
-    )
-    if (source === 'curseforge' || source === 'all') {
-        await ensureCurseForgeCategories(projectType.value).catch(handleError)
-    }
-    if (source === 'mcarchive') await refreshMcArchiveGameVersions()
-    await searchState.refreshSearch()
-})
-
-watch(projectType, async (type, previousType) => {
-    if (type === WORLD_BROWSE_PROJECT_TYPE) {
-        sourceBeforeWorldMapBrowse.value = contentSource.value
-        // Maps are CurseForge-only. Without an API key keep the source inert so
-        // category fetches and unified search never hit the missing-key error.
-        if (curseForgeCapability.value.configured) {
-            contentSource.value = 'curseforge'
+    searchState.searchError.value = null
+    try {
+        normalizingSource = true
+        try {
+            if (type === WORLD_BROWSE_PROJECT_TYPE && previousType !== type) {
+                sourceBeforeWorldMapBrowse.value = contentSource.value
+                if (curseForgeCapability.value.configured) contentSource.value = 'curseforge'
+            } else if (previousType === WORLD_BROWSE_PROJECT_TYPE && type !== previousType) {
+                contentSource.value = sourceBeforeWorldMapBrowse.value
+            }
+            if (
+                type !== 'mod' &&
+                (contentSource.value === 'mcarchive' || contentSource.value === 'planet_minecraft')
+            ) {
+                contentSource.value = 'all'
+                setLastBrowseContentSource('all')
+            }
+        } finally {
+            normalizingSource = false
         }
-        return
+        await prepareFilterMetadata(type, contentSource.value)
+        if (version !== sourceRequestVersion || isUnmounted) return
+        if (type !== initializedFilterType) applyRememberedFilters(type, true)
+        else if (contentSource.value !== initializedFilterSource) {
+            searchState.currentFilters.value = searchState.currentFilters.value.filter(
+                (filter) => !filter.type.startsWith('category_'),
+            )
+        }
+        searchState.currentPage.value = 1
+        await nextTick()
+        if (version !== sourceRequestVersion || isUnmounted) return
+        initializedFilterType = type
+        initializedFilterSource = contentSource.value
+        searchEnabled.value = true
+        await searchState.refreshSearch()
+    } catch (error) {
+        if (version !== sourceRequestVersion || isUnmounted) return
+        searchState.loading.value = false
+        searchState.searchError.value = resourceOperationError(error, formatMessage)
     }
-    if (previousType === WORLD_BROWSE_PROJECT_TYPE) {
-        contentSource.value = sourceBeforeWorldMapBrowse.value
-    }
-    if (
-        type !== 'mod' &&
-        (contentSource.value === 'mcarchive' || contentSource.value === 'planet_minecraft')
-    ) {
-        contentSource.value = 'all'
-        setLastBrowseContentSource('all')
-    }
-    if (contentSource.value === 'curseforge' || contentSource.value === 'all') {
-        await ensureCurseForgeCategories(type).catch(handleError)
-    }
-})
+}
+watch(
+    [projectType, contentSource],
+    (_, [previousType]) => {
+        if (normalizingSource || !browseInitialized.value) return
+        void prepareBrowseContext(previousType)
+    },
+    { flush: 'sync' },
+)
 
 watch(
     mcArchiveAvailable,
     (available) => {
+        if (!filtersReady.value) return
         if (!available && contentSource.value === 'mcarchive') {
             contentSource.value = 'all'
             setLastBrowseContentSource('all')
@@ -2302,10 +2211,6 @@ function selectContentSource(source: string) {
     }
 }
 
-function openCurseForgeSettings() {
-    void router.push('/settings#content-downloads')
-}
-
 watch(
     [
         () => searchState.query.value,
@@ -2314,25 +2219,20 @@ watch(
         () => projectType.value,
     ],
     () => {
-        if (isServerContext.value) {
-            syncHiddenServerContentProjectIds()
-        } else if (activeInstance.value) {
+        if (activeInstance.value) {
             syncHiddenInstanceProjectIds()
         }
     },
     { deep: true },
 )
 
-watch(queuedServerInstallCount, (count) => {
-    if (count === 0) {
-        hideSelectedServerInstalls.value = false
-    }
-})
-
 type UnlistenFn = () => void
 
 let isUnmounted = false
 let unlistenInstances: UnlistenFn | null = null
+let unlistenContentRefresh: UnlistenFn | null = null
+let contentRefreshTimer: ReturnType<typeof setTimeout> | undefined
+let stopContentRefreshWatch: (() => void) | undefined
 let pendingBrowseReturnScroll = browseReturnSnapshot !== null
 
 async function restoreBrowseReturnScroll() {
@@ -2358,29 +2258,143 @@ watch(
     { flush: 'post' },
 )
 
+let initialization: Promise<void> | null = null
+async function initializeBrowse() {
+    if (initialization) return initialization
+    searchEnabled.value = false
+    searchState.loading.value = true
+    searchState.searchError.value = null
+    const requestedContext = browseContextKey.value
+    let restart = false
+    initialization = (async () => {
+        try {
+            const [capability, planetAvailable] = await Promise.all([
+                getCurseForgeCapability(),
+                planetMinecraftConnectorAvailable().catch(() => false),
+                initInstanceContext(),
+            ])
+            if (isUnmounted) return
+            if (browseContextKey.value !== requestedContext) {
+                restart = true
+                return
+            }
+            curseForgeCapability.value = capability
+            planetMinecraftAvailable.value = planetAvailable
+            contentSource.value = resolveInitialContentSource()
+            if (isWorldMapBrowse.value)
+                sourceBeforeWorldMapBrowse.value = getLastBrowseContentSource() ?? 'all'
+            const memory = getBrowseFilterMemory(projectType.value)
+            const metadataRequest = prepareFilterMetadata()
+            const requiresFilterMetadata =
+                hasExplicitFilterQuery() ||
+                !!memory?.filters.length ||
+                !!activeInstance.value ||
+                projectType.value === 'server'
+            if (requiresFilterMetadata) await metadataRequest
+            else void metadataRequest.catch(() => {})
+            await initialInstanceFilterPromise
+            if (instanceHideInstalled.value) {
+                await initialInstalledProjectsPromise
+                if (activeInstance.value && installedProjectIds.value === null)
+                    throw new Error('Installed content could not be loaded.')
+            }
+            if (isUnmounted) return
+            if (browseContextKey.value !== requestedContext) {
+                restart = true
+                return
+            }
+            searchState.initializeFilters()
+            if (!hasExplicitFilterQuery()) applyRememberedFilters(projectType.value, false)
+            await nextTick()
+            restoreBrowseReturnPage()
+            await nextTick()
+            if (browseContextKey.value === requestedContext && initialSearchDraft.value !== null) {
+                searchState.query.value = initialSearchDraft.value
+                searchState.currentPage.value = 1
+            }
+            initialSearchDraft.value = null
+            initializedFilterType = projectType.value
+            initializedFilterSource = contentSource.value
+            browseInitialized.value = true
+            searchEnabled.value = true
+            await searchState.refreshSearch()
+            if (pendingRouteInstanceSwitch.value) {
+                instanceSelector.value?.requestSwitch(pendingRouteInstanceSwitch.value)
+                pendingRouteInstanceSwitch.value = null
+            }
+        } catch (error) {
+            if (browseContextKey.value !== requestedContext) {
+                restart = true
+                return
+            }
+            if (!isUnmounted) {
+                searchState.loading.value = false
+                searchState.searchError.value = resourceOperationError(error, formatMessage)
+            }
+        } finally {
+            initialization = null
+            if (restart && !isUnmounted) void initializeBrowse()
+        }
+    })()
+    return initialization
+}
+
+async function refreshBrowse() {
+    if (!searchEnabled.value) {
+        if (browseInitialized.value) return prepareBrowseContext()
+        return initializeBrowse()
+    }
+    await searchState.refreshSearch()
+}
+
 onMounted(() => {
     if (pendingRouteInstanceSwitch.value) {
         instanceSelector.value?.requestSwitch(pendingRouteInstanceSwitch.value)
         pendingRouteInstanceSwitch.value = null
     }
-    const initialSearchDependencies = [initialInstanceFilterPromise]
-    if (instanceHideInstalled.value) initialSearchDependencies.push(initialInstalledProjectsPromise)
-    void Promise.allSettled(initialSearchDependencies).then(() => {
-        if (isUnmounted) return
-        // First search waits until the page-slide opacity transition has painted
-        // so switching nav pages does not hitch mid-animation.
-        runAfterPageTransitionSettle(() => {
-            if (isUnmounted) return
-            restoreBrowseReturnPage()
-            void searchState.refreshSearch()
-        })
+    void initializeBrowse()
+
+    listenContentRefresh((event) => {
+        if ('instanceId' in event && event.instanceId !== activeInstance.value?.id) return
+        if ('patch' in event && event.patch.kind !== 'entry' && event.patch.kind !== 'content')
+            return
+        clearTimeout(contentRefreshTimer)
+        contentRefreshTimer = setTimeout(() => {
+            void refreshInstalledProjectIds()
+                .then(async (changed) => {
+                    if (!isUnmounted && changed) await searchState.refreshSearch()
+                })
+                .catch(handleError)
+        }, 100)
     })
+        .then((unlisten) => {
+            if (isUnmounted) unlisten()
+            else {
+                unlistenContentRefresh = unlisten
+                stopContentRefreshWatch = watch(
+                    () => activeInstance.value?.id,
+                    (instanceId) => {
+                        if (instanceId && route.query.from !== 'worlds')
+                            void resourceStartContentRefresh(instanceId, 'normal').catch(
+                                handleError,
+                            )
+                    },
+                    { immediate: true },
+                )
+            }
+        })
+        .catch(handleError)
 
     instance_listener(async (event: { event: string; instance_id: string }) => {
         if (
             activeInstance.value &&
             event.instance_id === activeInstance.value.id &&
-            ['synced', 'content_install_finished', 'content_install_failed'].includes(event.event)
+            [
+                'synced',
+                'content_changed',
+                'content_install_finished',
+                'content_install_failed',
+            ].includes(event.event)
         ) {
             if (await refreshInstalledProjectIds()) {
                 await searchState.refreshSearch()
@@ -2401,10 +2415,34 @@ onMounted(() => {
 onUnmounted(() => {
     isUnmounted = true
     unlistenInstances?.()
+    unlistenContentRefresh?.()
+    stopContentRefreshWatch?.()
+    clearTimeout(contentRefreshTimer)
 })
 
 function getProjectBrowseQuery() {
-    return createProjectDetailsQuery(route.query, route.fullPath)
+    return createProjectDetailsQuery(
+        route.query,
+        route.fullPath,
+        getCurrentSelectedInstallPreferences(projectType.value),
+        [
+            ...(searchState.overriddenProvidedFilterTypes.value.includes('game_version')
+                ? ['gameVersions' as const]
+                : []),
+            ...(searchState.overriddenProvidedFilterTypes.value.some((type) =>
+                [
+                    'mod_loader',
+                    'plugin_loader',
+                    'plugin_platform',
+                    'modpack_loader',
+                    'shader_loader',
+                    'datapack_loader',
+                ].includes(type),
+            )
+                ? ['loaders' as const]
+                : []),
+        ],
+    )
 }
 
 const advancedFiltersCollapsed = computed({
@@ -2419,6 +2457,13 @@ provideBrowseManager({
     tags,
     projectType,
     ...searchState,
+    query: searchQuery,
+    clearSearch: () => {
+        if (browseInitialized.value) searchState.clearSearch()
+        else searchQuery.value = ''
+    },
+    filtersReady,
+    refreshSearch: refreshBrowse,
     advancedFiltersCollapsed,
     getProjectLink: (
         result: Labrinth.Search.v2.ResultSearchProject & {
@@ -2426,8 +2471,8 @@ provideBrowseManager({
             resource_entry?: { resourceId: string | null; status: string }
             provider_project_id?: string
         },
-    ) => ({
-        path:
+    ) => {
+        const path =
             result.resource_entry?.status === 'confirmed' && result.resource_entry.resourceId
                 ? `/resource/${result.resource_entry.resourceId}`
                 : result.provider === 'curseforge'
@@ -2438,37 +2483,35 @@ provideBrowseManager({
                       ? `/project/planet-minecraft/${result.provider_project_id}`
                       : result.provider === 'modrinth'
                         ? `/project/${result.project_id ?? result.slug}`
-                        : route.path,
-        query: getProjectBrowseQuery(),
-    }),
-    getServerProjectLink: (result: Labrinth.Search.v3.ResultSearchProject) => ({
-        path: `/project/${result.slug ?? result.project_id}`,
-        query: getProjectBrowseQuery(),
-    }),
+                        : route.path
+        return {
+            path,
+            query: getProjectBrowseQuery(),
+            state: createProjectPreviewState(path, result.title),
+        }
+    },
+    getServerProjectLink: (result: Labrinth.Search.v3.ResultSearchProject) => {
+        const path = `/project/${result.slug ?? result.project_id}`
+        return {
+            path,
+            query: getProjectBrowseQuery(),
+            state: createProjectPreviewState(path, result.name),
+        }
+    },
     selectableProjectTypes,
-    showProjectTypeTabs: computed(() => !isServerContext.value),
+    showProjectTypeTabs: computed(() => true),
     variant: 'app',
     getCardActions,
     installContext,
     providedFilters: combinedProvidedFilters,
     hideInstalled: computed({
-        get: () =>
-            isServerContext.value ? serverHideInstalled.value : instanceHideInstalled.value,
+        get: () => instanceHideInstalled.value,
         set: (val: boolean) => {
-            if (isServerContext.value) {
-                serverHideInstalled.value = val
-                if (val) syncHiddenServerContentProjectIds()
-            } else {
-                instanceHideInstalled.value = val
-                if (val) syncHiddenInstanceProjectIds()
-            }
+            instanceHideInstalled.value = val
+            if (val) syncHiddenInstanceProjectIds()
         },
     }),
-    showHideInstalled: computed(
-        () =>
-            !isWorldMapBrowse.value &&
-            ((isServerContext.value && projectType.value !== 'modpack') || !!activeInstance.value),
-    ),
+    showHideInstalled: computed(() => !isWorldMapBrowse.value && !!activeInstance.value),
     hideInstalledLabel: computed(() =>
         formatMessage(
             isFromWorlds.value
@@ -2476,14 +2519,6 @@ provideBrowseManager({
                 : commonMessages.hideInstalledContentLabel,
         ),
     ),
-    hideSelected: hideSelectedServerInstalls,
-    showHideSelected: computed(
-        () =>
-            isServerContext.value &&
-            projectType.value !== 'modpack' &&
-            queuedServerInstallCount.value > 0,
-    ),
-    hideSelectedLabel: computed(() => formatMessage(commonMessages.hideSelectedContentLabel)),
     onInstalled: onSearchResultInstalled,
     serverPings,
     getServerModpackContent,
@@ -2502,8 +2537,11 @@ provideBrowseManager({
 </script>
 
 <template>
-    <div data-onboarding-id="browse-content" class="flex flex-col gap-3 p-6">
-        <BrowsePageLayout v-if="!isWorldMapBrowse || curseForgeCapability.configured">
+    <div class="flex flex-col gap-3 p-6">
+        <BrowsePageLayout
+            v-if="!filtersReady || !isWorldMapBrowse || curseForgeCapability.configured"
+            :reserve-scroll-to-top-space="themeStore.showScrollTop"
+        >
             <template #nav-tabs-actions>
                 <Button
                     type="quiet"
@@ -2525,7 +2563,7 @@ provideBrowseManager({
             </template>
             <template #search-bar-actions>
                 <Button
-                    v-if="!isServerContext && projectType !== 'server' && projectType !== 'modpack'"
+                    v-if="projectType !== 'server' && projectType !== 'modpack'"
                     size="md"
                     class="flex min-w-0 items-center gap-2"
                     @click="instanceSelector?.show()"
@@ -2548,29 +2586,20 @@ provideBrowseManager({
                         <ChevronDownIcon class="size-4" />
                     </span>
                 </Button>
-                <PopoutMenu
+                <BrowseSourceSelector
                     v-if="projectType !== 'server' && !isWorldMapBrowse"
-                    placement="bottom-end"
-                >
-                    <Button size="md" class="flex items-center gap-2"
-                        ><component :is="sourceIcon" class="h-5 w-5" />
-                        <span>{{ formatMessage(currentSourceLabel) }}</span>
-                    </Button>
-                    <template #menu>
-                        <div class="flex w-min flex-col gap-1 p-1">
-                            <Button
-                                v-for="option in sourceOptions"
-                                :key="option.id"
-                                :type="contentSource === option.id ? 'colored' : 'quiet'"
-                                class="flex w-full items-center gap-2 !justify-start text-left"
-                                @click="selectContentSource(option.id)"
-                            >
-                                <component :is="option.icon" class="h-4 w-4" />
-                                {{ formatMessage(option.label) }}
-                            </Button>
-                        </div>
-                    </template>
-                </PopoutMenu>
+                    :selected="contentSource"
+                    :label="formatMessage(currentSourceLabel)"
+                    :icon="sourceIcon"
+                    :options="
+                        sourceOptions.map((option) => ({
+                            ...option,
+                            label: formatMessage(option.label),
+                        }))
+                    "
+                    :disabled="!browseInitialized"
+                    @select="selectContentSource"
+                />
             </template>
             <template #after>
                 <ContextMenu ref="contextMenuRef" @option-clicked="handleOptionsClick">
@@ -2585,31 +2614,21 @@ provideBrowseManager({
             </template>
             <template #above-results>
                 <div
+                    v-if="filterMetadataFailed && searchEnabled"
+                    role="alert"
+                    class="mb-3 flex items-center gap-3 rounded-lg border border-solid border-surface-4 bg-surface-2 p-3 text-sm"
+                >
+                    <span>{{ formatMessage(messages.filterMetadataFailed) }}</span>
+                    <Button @click="retryFilterMetadata">{{
+                        formatMessage(commonMessages.retryButton)
+                    }}</Button>
+                </div>
+                <div
                     v-if="resourceSearchNotice"
                     role="status"
                     class="mb-3 rounded-lg border border-solid border-surface-4 bg-surface-2 p-3 text-sm"
                 >
                     {{ resourceSearchNotice }}
-                </div>
-                <div
-                    v-else-if="contentSource === 'curseforge' && !curseForgeCapability.configured"
-                    role="status"
-                    class="mb-3 rounded-lg border border-orange bg-highlight-orange p-3"
-                >
-                    <div class="flex flex-wrap items-center gap-2">
-                        <CircleAlertIcon
-                            class="size-4 shrink-0 text-[var(--color-orange)]"
-                            aria-hidden="true"
-                        />
-                        <p
-                            class="m-0 min-w-0 flex-1 basis-48 text-sm text-[var(--color-text-default)]"
-                        >
-                            {{ formatMessage(messages.curseForgeUnconfiguredNotice) }}
-                        </p>
-                        <Button type="base" size="sm" @click="openCurseForgeSettings">
-                            {{ formatMessage(messages.curseForgeConfigureCta) }}
-                        </Button>
-                    </div>
                 </div>
             </template>
         </BrowsePageLayout>
@@ -2618,28 +2637,6 @@ provideBrowseManager({
             type="empty-inbox"
             :heading="formatMessage(messages.mapsUnavailable)"
             :description="formatMessage(messages.mapsUnavailableDescription)"
-        />
-        <CreationFlowModal
-            v-if="isServerContext && projectType === 'modpack'"
-            ref="serverSetupModalRef"
-            :type="serverFlowFrom === 'reset-server' ? 'reset-server' : 'server-onboarding'"
-            :available-loaders="[
-                'vanilla',
-                'fabric',
-                'neoforge',
-                'forge',
-                'quilt',
-                'paper',
-                'purpur',
-            ]"
-            :show-snapshot-toggle="true"
-            :on-back="onServerFlowBack"
-            :search-modpacks="searchServerModpacks"
-            :get-project-versions="getServerProjectVersions"
-            :get-loader-manifest="getLoaderManifest"
-            @hide="() => {}"
-            @browse-modpacks="() => {}"
-            @create="handleServerModpackFlowCreate"
         />
         <BrowseInstanceSelector
             ref="instanceSelector"

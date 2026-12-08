@@ -1,6 +1,8 @@
+// SPDX-FileCopyrightText: Rinth, Inc. and Modrinth contributors
+// SPDX-FileCopyrightText: 2026 Axolotl Team
+// SPDX-License-Identifier: GPL-3.0-only
+
 //! Theseus state management system
-use ariadne::ids::UserId;
-use ariadne::users::UserStatus;
 use chrono::{DateTime, Utc};
 use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
@@ -11,6 +13,7 @@ use tokio::sync::OnceCell;
 use uuid::Uuid;
 
 pub mod emit;
+pub(crate) mod migration;
 
 // Global event state
 // Stores the Tauri app handle and other event-related state variables
@@ -55,8 +58,12 @@ impl EventState {
     // Values provided should not be used directly, as they are clones and are not guaranteed to be up-to-date
     pub async fn list_progress_bars() -> crate::Result<DashMap<Uuid, LoadingBar>>
     {
-        let value = Self::get()?;
-        Ok(value.loading_bars.clone())
+        // A webview may request its first snapshot before initialize_state
+        // creates EventState. No loading bars exist until that initialization.
+        Ok(EVENT_STATE
+            .get()
+            .map(|value| value.loading_bars.clone())
+            .unwrap_or_default())
     }
 
     #[cfg(feature = "tauri")]
@@ -137,6 +144,11 @@ impl Drop for LoadingBarId {
 #[serde(rename_all = "snake_case")]
 pub enum LoadingBarType {
     LegacyDataMigration,
+    DatabaseMigration {
+        stage: String,
+        completed: u64,
+        total: u64,
+    },
     DirectoryMove {
         old: PathBuf,
         new: PathBuf,
@@ -201,6 +213,8 @@ pub struct WarningPayload {
     pub instance_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub instance_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub java_version: Option<u32>,
 }
 
 #[derive(Serialize, Clone)]
@@ -210,16 +224,7 @@ pub struct JavaDiscoveryPayload {
 }
 
 #[derive(Serialize, Clone)]
-#[cfg(feature = "tauri")]
 #[serde(rename_all = "camelCase")]
-pub struct JavaDownloadConfirmationPayload {
-    pub request_id: Uuid,
-    pub version: u32,
-}
-
-#[derive(Serialize, Clone)]
-#[serde(rename_all = "camelCase")]
-#[allow(dead_code)]
 pub struct InstanceBulkUpdateProgressPayload {
     pub instance_id: String,
     pub stage: InstanceBulkUpdateProgressStage,
@@ -229,7 +234,6 @@ pub struct InstanceBulkUpdateProgressPayload {
 
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "snake_case")]
-#[allow(dead_code)]
 pub enum InstanceBulkUpdateProgressStage {
     ResolvingVersions,
     Downloading,
@@ -280,7 +284,6 @@ pub enum InstanceBackupProgressStage {
     Saving,
     Validating,
     Copying,
-    #[allow(dead_code)]
     Restoring,
     Deleting,
     Completed,
@@ -310,6 +313,10 @@ pub enum CommandPayload {
     },
     RunMRPack {
         // run or install .mrpack
+        path: PathBuf,
+    },
+    OpenSchematic {
+        // open a local schematic in the schematic workshop
         path: PathBuf,
     },
     OpenRoute {
@@ -423,6 +430,8 @@ pub enum InstancePayloadType {
     Synced,
     ContentChanged {
         revision: u64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        toggle_only: bool,
     },
     ServersUpdated,
     ScreenshotsUpdated,
@@ -440,7 +449,6 @@ pub enum InstancePayloadType {
         #[serde(default)]
         dependency_project_ids: Vec<String>,
     },
-    #[allow(dead_code)]
     ContentInstallFailed {
         project_ids: Vec<String>,
         message: String,
@@ -449,19 +457,8 @@ pub enum InstancePayloadType {
 }
 
 #[derive(Serialize, Clone)]
-#[allow(dead_code)]
 pub struct InstanceGroupsChangedPayload {
     pub instance_ids: Vec<String>,
-}
-
-#[derive(Serialize, Clone)]
-#[serde(rename_all = "snake_case")]
-#[serde(tag = "event")]
-pub enum FriendPayload {
-    FriendRequest { from: UserId },
-    UserOffline { id: UserId },
-    StatusUpdate { user_status: UserStatus },
-    StatusSync,
 }
 
 #[cfg(feature = "tauri")]
