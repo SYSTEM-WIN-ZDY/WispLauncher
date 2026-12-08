@@ -6,6 +6,8 @@
 #[cfg(windows)]
 mod executable_install;
 #[cfg(windows)]
+mod native_ui;
+#[cfg(windows)]
 mod portable_update;
 #[cfg(windows)]
 mod prerequisite;
@@ -34,7 +36,14 @@ fn main() {
     if let Some(request) = prerequisite::requested_dialog() {
         std::process::exit(prerequisite::show(request));
     }
-    if let Err(error) = windows::run() {
+    let arguments = match windows::parse_arguments() {
+        Ok(arguments) => arguments,
+        Err(error) => {
+            eprintln!("{error}");
+            std::process::exit(2);
+        }
+    };
+    if let Err(error) = native_ui::run(arguments) {
         eprintln!("{error}");
         std::process::exit(2);
     }

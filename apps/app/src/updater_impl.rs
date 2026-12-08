@@ -27,8 +27,7 @@ use theseus::{
 use tokio::time::Instant;
 use url::Url;
 
-const UPDATE_SERVER_LATEST_URL: &str =
-    "https://raw.githubusercontent.com/SYSTEM-WIN-ZDY/WispLauncher/main/latest.json";
+const UPDATE_SERVER_LATEST_URL: &str = "https://raw.githubusercontent.com/SYSTEM-WIN-ZDY/WispLauncher/main/latest.json";
 const UPDATE_SERVER_API: &str = "https://update.axlmc.org/api/versions";
 const UPDATE_ARTIFACT_BASE: &str = "https://dist.axlmc.org/";
 const GITHUB_RELEASE_BASE: &str =

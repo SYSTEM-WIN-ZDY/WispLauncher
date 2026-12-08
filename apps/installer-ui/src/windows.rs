@@ -2,33 +2,17 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use std::{
-    cell::Cell,
     env, fs,
-    io::{self, Write},
+    io::Write,
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::Command,
-    rc::Rc,
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
-use native_dialog::DialogBuilder;
+use native_windows_gui as nwg;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
-use tao::{
-    dpi::{LogicalPosition, LogicalSize},
-    event::{Event, StartCause, WindowEvent},
-    event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
-    platform::run_return::EventLoopExtRunReturn,
-    window::{Theme, WindowBuilder},
-};
-use tempfile::TempDir;
-use webview2_com::{
-    BrowserProcessExitedEventHandler,
-    Microsoft::Web::WebView2::Win32::ICoreWebView2Environment5,
-};
 use windows::{
     Win32::{
         Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT},
@@ -38,59 +22,51 @@ use windows::{
         },
         UI::WindowsAndMessaging::SW_HIDE,
     },
-    core::{Interface, PCWSTR},
+    core::PCWSTR,
 };
-use wry::{
-    NewWindowResponse, WebContext, WebView, WebViewBuilder, WebViewExtWindows,
-    http::Request,
-};
-
-const HTML: &str = include_str!("installer.html");
-const LOGO: &[u8] = include_bytes!("../../app/icons/128x128.png");
-const MAIN_BINARY_NAME: &str = "Axolotl Launcher.exe";
-const WEBVIEW_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
+const MAIN_BINARY_NAME: &str = "WispLauncher.exe";
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Bootstrap {
-    version: String,
-    install_dir: String,
-    resource_dir: String,
-    fresh_install: bool,
+pub(crate) struct Bootstrap {
+    pub(crate) version: String,
+    pub(crate) install_dir: String,
+    pub(crate) resource_dir: String,
+    pub(crate) fresh_install: bool,
     /// The association choices the existing installation recorded, so the
     /// options page starts from what the user picked last time instead of
     /// re-enabling something they turned off.
-    file_association: bool,
-    schematic_file_association: bool,
-    language: Language,
-    logo_data_url: String,
-    uninstall: bool,
+    pub(crate) file_association: bool,
+    pub(crate) schematic_file_association: bool,
+    pub(crate) language: Language,
+    pub(crate) logo_data_url: String,
+    pub(crate) uninstall: bool,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-enum Language {
+pub(crate) enum Language {
     En,
     ZhCn,
 }
 
 #[derive(Debug)]
-struct Arguments {
-    installer: PathBuf,
-    bootstrap: Bootstrap,
+pub(crate) struct Arguments {
+    pub(crate) installer: PathBuf,
+    pub(crate) bootstrap: Bootstrap,
 }
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct InstallRequest {
-    install_dir: String,
-    resource_dir: String,
-    desktop_shortcut: bool,
+pub(crate) struct InstallRequest {
+    pub(crate) install_dir: String,
+    pub(crate) resource_dir: String,
+    pub(crate) desktop_shortcut: bool,
     #[serde(default = "default_file_association")]
-    file_association: bool,
+    pub(crate) file_association: bool,
     #[serde(default = "default_file_association")]
-    schematic_file_association: bool,
-    launch_after: bool,
+    pub(crate) schematic_file_association: bool,
+    pub(crate) launch_after: bool,
 }
 
 fn default_file_association() -> bool {
@@ -99,47 +75,14 @@ fn default_file_association() -> bool {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct UninstallRequest {
-    delete_app_data: bool,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-enum PathTarget {
-    Install,
-    Resource,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(tag = "command", rename_all = "camelCase")]
-enum UiCommand {
-    Minimize,
-    DragWindow,
-    Close,
-    Browse { target: PathTarget, current: String },
-    Install(InstallRequest),
-    Uninstall(UninstallRequest),
-    Finish { launch: bool },
+pub(crate) struct UninstallRequest {
+    pub(crate) delete_app_data: bool,
 }
 
 #[derive(Debug)]
-enum UserEvent {
-    BrowserProcessExited,
-    Minimize,
-    DragWindow,
-    Close,
-    Browse { target: PathTarget, current: String },
-    Install(InstallRequest),
-    Uninstall(UninstallRequest),
-    Progress(u8),
-    Finished(Result<(), InstallFailure>),
-    Finish { launch: bool },
-}
-
-#[derive(Debug)]
-struct InstallFailure {
-    exit_code: Option<i32>,
-    message: String,
+pub(crate) struct InstallFailure {
+    pub(crate) exit_code: Option<i32>,
+    pub(crate) message: String,
 }
 
 enum InstallerProcess {
@@ -183,284 +126,7 @@ impl Drop for InstallerProcess {
     }
 }
 
-pub fn run() -> Result<(), String> {
-    let arguments = parse_arguments()?;
-    let mut event_loop =
-        EventLoopBuilder::<UserEvent>::with_user_event().build();
-    let window = WindowBuilder::new()
-        .with_title("Axolotl Launcher")
-        .with_inner_size(LogicalSize::new(940.0, 620.0))
-        .with_min_inner_size(LogicalSize::new(940.0, 620.0))
-        .with_max_inner_size(LogicalSize::new(940.0, 620.0))
-        .with_resizable(false)
-        .with_decorations(false)
-        .with_theme(Some(Theme::Dark))
-        .with_visible(false)
-        .build(&event_loop)
-        .map_err(|error| {
-            format!("creating installer window failed: {error}")
-        })?;
-
-    if let Some(monitor) = window.current_monitor() {
-        let screen = monitor.size().to_logical::<f64>(monitor.scale_factor());
-        window.set_outer_position(LogicalPosition::new(
-            (screen.width - 940.0).max(0.0) / 2.0,
-            (screen.height - 620.0).max(0.0) / 2.0,
-        ));
-    }
-
-    let bootstrap =
-        serde_json::to_string(&arguments.bootstrap).map_err(|error| {
-            format!("serializing installer settings failed: {error}")
-        })?;
-    let webview_data_directory = webview_data_directory()?;
-    let mut webview_context =
-        WebContext::new(Some(webview_data_directory.0.path().to_path_buf()));
-    let proxy = event_loop.create_proxy();
-    let ipc_proxy = proxy.clone();
-    let handler = move |request: Request<String>| {
-        if let Ok(command) = serde_json::from_str::<UiCommand>(request.body()) {
-            let event = match command {
-                UiCommand::Minimize => UserEvent::Minimize,
-                UiCommand::DragWindow => UserEvent::DragWindow,
-                UiCommand::Close => UserEvent::Close,
-                UiCommand::Browse { target, current } => {
-                    UserEvent::Browse { target, current }
-                }
-                UiCommand::Install(request) => UserEvent::Install(request),
-                UiCommand::Uninstall(request) => UserEvent::Uninstall(request),
-                UiCommand::Finish { launch } => UserEvent::Finish { launch },
-            };
-            let _ = ipc_proxy.send_event(event);
-        }
-    };
-
-    let mut webview = Some(
-        WebViewBuilder::new_with_web_context(&mut webview_context)
-            .with_html(HTML)
-            .with_initialization_script(format!(
-                "window.__AXOLOTL_INSTALLER__ = {bootstrap};"
-            ))
-            .with_background_color((22, 24, 28, 255))
-            .with_ipc_handler(handler)
-            .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
-            .with_navigation_handler(|url| url.starts_with("data:"))
-            .with_devtools(false)
-            .build(&window)
-            .map_err(|error| format!("starting WebView2 failed: {error}"))?,
-    );
-
-    let environment = webview
-        .as_ref()
-        .expect("WebView2 was just created")
-        .environment()
-        .cast::<ICoreWebView2Environment5>()
-        .map_err(|error| {
-            format!("getting WebView2 environment failed: {error}")
-        })?;
-    let browser_exited = Rc::new(Cell::new(false));
-    let browser_exited_callback = browser_exited.clone();
-    let browser_exit_proxy = proxy.clone();
-    let mut browser_exit_token = 0;
-    unsafe {
-        environment.add_BrowserProcessExited(
-            &BrowserProcessExitedEventHandler::create(Box::new(move |_, _| {
-                browser_exited_callback.set(true);
-                let _ = browser_exit_proxy
-                    .send_event(UserEvent::BrowserProcessExited);
-                Ok(())
-            })),
-            &raw mut browser_exit_token,
-        )
-    }
-    .map_err(|error| format!("watching WebView2 shutdown failed: {error}"))?;
-
-    window.set_visible(true);
-    window.set_focus();
-
-    let installer = arguments.installer;
-    let fresh_install = arguments.bootstrap.fresh_install;
-    let uninstall = arguments.bootstrap.uninstall;
-    let mut installing = false;
-    let mut install_dir = PathBuf::from(&arguments.bootstrap.install_dir);
-    let mut launch_after_install = false;
-
-    // Tao's run() exits the process without running the profile guard's drop.
-    event_loop.run_return(move |event, _, control_flow| {
-        *control_flow = ControlFlow::Wait;
-
-        match event {
-            Event::NewEvents(StartCause::Init) => {}
-            Event::WindowEvent {
-                event: WindowEvent::CloseRequested,
-                ..
-            }
-            | Event::UserEvent(UserEvent::Close)
-                if !installing =>
-            {
-                webview.take();
-                *control_flow = ControlFlow::Exit;
-            }
-            Event::UserEvent(UserEvent::Minimize) => window.set_minimized(true),
-            Event::UserEvent(UserEvent::DragWindow) => {
-                let _ = window.drag_window();
-            }
-            Event::UserEvent(UserEvent::Browse { target, current }) => {
-                let title = match target {
-                    PathTarget::Install => {
-                        "Select the program installation location"
-                    }
-                    PathTarget::Resource => "Select the application directory",
-                };
-                let mut dialog =
-                    DialogBuilder::file().set_title(title).set_owner(&window);
-                let current_path = PathBuf::from(current);
-                if let Some(location) = dialog_initial_location(&current_path) {
-                    dialog = dialog.set_location(&location);
-                }
-                if let Ok(Some(path)) = dialog.open_single_dir().show() {
-                    send_to_webview(
-                        webview.as_ref(),
-                        json!({
-                            "type": "pathSelected",
-                            "target": target,
-                            "path": path.to_string_lossy(),
-                        }),
-                    );
-                }
-            }
-            Event::UserEvent(UserEvent::Install(request)) => {
-                if installing || uninstall {
-                    return;
-                }
-                match validate_request(&request, fresh_install) {
-                    Ok(()) => {
-                        install_dir = PathBuf::from(&request.install_dir);
-                        launch_after_install = request.launch_after;
-                        installing = true;
-                        send_to_webview(
-                            webview.as_ref(),
-                            json!({ "type": "installStarted" }),
-                        );
-                        start_install(
-                            installer.clone(),
-                            request,
-                            proxy.clone(),
-                        );
-                    }
-                    Err((field, code)) => send_to_webview(
-                        webview.as_ref(),
-                        json!({
-                            "type": "validationError",
-                            "field": field,
-                            "code": code,
-                        }),
-                    ),
-                }
-            }
-            Event::UserEvent(UserEvent::Uninstall(request)) => {
-                if installing || !uninstall {
-                    return;
-                }
-                installing = true;
-                send_to_webview(
-                    webview.as_ref(),
-                    json!({ "type": "installStarted" }),
-                );
-                start_uninstall(
-                    installer.clone(),
-                    install_dir.clone(),
-                    request,
-                    proxy.clone(),
-                );
-            }
-            Event::UserEvent(UserEvent::Progress(progress)) => {
-                send_to_webview(
-                    webview.as_ref(),
-                    json!({ "type": "progress", "value": progress }),
-                );
-            }
-            Event::UserEvent(UserEvent::Finished(result)) => {
-                installing = false;
-                match result {
-                    Ok(()) if launch_after_install => {
-                        match launch_main_process(&install_dir) {
-                            Ok(()) => {
-                                webview.take();
-                                *control_flow = ControlFlow::Exit;
-                            }
-                            Err(error) => send_to_webview(
-                                webview.as_ref(),
-                                json!({
-                                    "type": "launchFailed",
-                                    "message": error,
-                                }),
-                            ),
-                        }
-                    }
-                    Ok(()) => send_to_webview(
-                        webview.as_ref(),
-                        json!({
-                            "type": "installFinished",
-                            "launchAfter": launch_after_install,
-                        }),
-                    ),
-                    Err(error) => send_to_webview(
-                        webview.as_ref(),
-                        json!({
-                            "type": "installFailed",
-                            "exitCode": error.exit_code,
-                            "message": error.message,
-                        }),
-                    ),
-                }
-            }
-            Event::UserEvent(UserEvent::Finish { launch }) => {
-                if installing {
-                    return;
-                }
-                if launch
-                    && !uninstall
-                    && let Err(error) = launch_main_process(&install_dir)
-                {
-                    send_to_webview(
-                        webview.as_ref(),
-                        json!({
-                            "type": "launchFailed",
-                            "message": error,
-                        }),
-                    );
-                    return;
-                }
-                webview.take();
-                *control_flow = ControlFlow::Exit;
-            }
-            _ => {}
-        }
-    });
-
-    drop(webview_context);
-    // The first loop has dropped the window and WebView. Keep dispatching COM
-    // callbacks until the browser and its children release the profile files.
-    let deadline = Instant::now() + WEBVIEW_SHUTDOWN_TIMEOUT;
-    if !browser_exited.get() {
-        event_loop.run_return(|_, _, control_flow| {
-            *control_flow =
-                if browser_exited.get() || Instant::now() >= deadline {
-                    ControlFlow::Exit
-                } else {
-                    ControlFlow::WaitUntil(deadline)
-                };
-        });
-    }
-    let _ =
-        unsafe { environment.remove_BrowserProcessExited(browser_exit_token) };
-    drop(environment);
-
-    Ok(())
-}
-
-fn parse_arguments() -> Result<Arguments, String> {
+pub(crate) fn parse_arguments() -> Result<Arguments, String> {
     parse_arguments_from(env::args_os().skip(1))
 }
 
@@ -534,65 +200,13 @@ where
             file_association,
             schematic_file_association,
             language,
-            logo_data_url: format!(
-                "data:image/png;base64,{}",
-                BASE64.encode(LOGO)
-            ),
+            logo_data_url: String::new(),
             uninstall,
         },
     })
 }
 
-struct WebViewDataDirectory(TempDir);
-
-impl Drop for WebViewDataDirectory {
-    fn drop(&mut self) {
-        if let Err(error) = remove_webview_data_directory(
-            self.0.path(),
-            WEBVIEW_SHUTDOWN_TIMEOUT,
-        ) {
-            eprintln!(
-                "removing temporary WebView2 data directory '{}' failed: {error}",
-                self.0.path().display()
-            );
-        }
-    }
-}
-
-fn webview_data_directory() -> Result<WebViewDataDirectory, String> {
-    tempfile::Builder::new()
-        .prefix("axolotl-installer-webview-")
-        .tempdir()
-        .map(WebViewDataDirectory)
-        .map_err(|error| {
-            format!(
-                "creating temporary WebView2 data directory failed: {error}"
-            )
-        })
-}
-
-fn remove_webview_data_directory(
-    directory: &Path,
-    timeout: Duration,
-) -> io::Result<()> {
-    let deadline = Instant::now() + timeout;
-    loop {
-        match fs::remove_dir_all(directory) {
-            Ok(()) => return Ok(()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Ok(());
-            }
-            Err(error) if Instant::now() >= deadline => return Err(error),
-            Err(_) => {
-                // Startup failures can leave a browser releasing files without
-                // an exit subscription. Retry briefly without killing it.
-                thread::sleep(Duration::from_millis(50));
-            }
-        }
-    }
-}
-
-fn validate_request(
+pub(crate) fn validate_request(
     request: &InstallRequest,
     fresh_install: bool,
 ) -> Result<(), (&'static str, &'static str)> {
@@ -641,89 +255,88 @@ fn normalized_path_key(path: &Path) -> String {
         .to_lowercase()
 }
 
-fn dialog_initial_location(path: &Path) -> Option<PathBuf> {
-    path.ancestors()
-        .find(|candidate| candidate.is_dir())
-        .map(Path::to_path_buf)
-}
-
-fn launch_main_process(install_dir: &Path) -> Result<(), String> {
+pub(crate) fn launch_main_process(install_dir: &Path) -> Result<(), String> {
     Command::new(install_dir.join(MAIN_BINARY_NAME))
         .spawn()
         .map(|_| ())
         .map_err(|error| error.to_string())
 }
 
-fn start_install(
+pub(crate) fn start_install(
     installer: PathBuf,
     request: InstallRequest,
-    proxy: EventLoopProxy<UserEvent>,
+    sender: nwg::NoticeSender,
+    shared: crate::native_ui::Shared,
 ) {
-    thread::spawn(move || {
-        let status_path = env::temp_dir().join(format!(
-            "axolotl-installer-{}-{}.status",
-            std::process::id(),
-            thread_id_suffix()
-        ));
-        let _ = fs::remove_file(&status_path);
+    let status_path = env::temp_dir().join(format!(
+        "axolotl-installer-{}-{}.status",
+        std::process::id(),
+        thread_id_suffix()
+    ));
+    let _ = fs::remove_file(&status_path);
 
-        let result =
-            match spawn_installer(&installer, &request, &status_path) {
-                Ok(mut child) => {
-                    wait_for_installer(&mut child, &status_path, &proxy)
-                }
-                Err(error) => Err(InstallFailure {
-                    exit_code: None,
-                    message: error.to_string(),
-                }),
-            }
-            .and_then(|()| {
-                crate::executable_install::check(
-                    &Path::new(&request.install_dir).join(MAIN_BINARY_NAME),
-                )
-                .map_err(|message| InstallFailure {
-                    exit_code: Some(0),
-                    message,
-                })
-            });
-        let _ = fs::remove_file(status_path);
-        let _ = proxy.send_event(UserEvent::Finished(result));
+    let result = match spawn_installer(&installer, &request, &status_path) {
+        Ok(mut child) => {
+            wait_for_installer(&mut child, &status_path, &sender, &shared)
+        }
+        Err(error) => Err(InstallFailure {
+            exit_code: None,
+            message: error.to_string(),
+        }),
+    }
+    .and_then(|()| {
+        crate::executable_install::check(
+            &Path::new(&request.install_dir).join(MAIN_BINARY_NAME),
+        )
+        .map_err(|message| InstallFailure {
+            exit_code: Some(0),
+            message,
+        })
     });
+    let _ = fs::remove_file(status_path);
+    if let Ok(mut state) = shared.lock() {
+        state.finished = Some(result);
+    }
+    sender.notice();
 }
 
-fn start_uninstall(
+pub(crate) fn start_uninstall(
     uninstaller: PathBuf,
     install_dir: PathBuf,
     request: UninstallRequest,
-    proxy: EventLoopProxy<UserEvent>,
+    sender: nwg::NoticeSender,
+    shared: crate::native_ui::Shared,
+    _uninstall: bool,
 ) {
-    thread::spawn(move || {
-        let status_path = env::temp_dir().join(format!(
-            "axolotl-uninstaller-{}-{}.status",
-            std::process::id(),
-            thread_id_suffix()
-        ));
-        let _ = fs::remove_file(&status_path);
-        let result = spawn_uninstaller(
-            &uninstaller,
-            &install_dir,
-            &request,
-            &status_path,
-        )
-        .and_then(|mut process| {
-            match wait_for_installer(&mut process, &status_path, &proxy) {
-                Ok(()) => uninstall_result(0, &status_path, &install_dir),
-                Err(error) => match error.exit_code {
-                    Some(code) => {
-                        uninstall_result(code, &status_path, &install_dir)
-                    }
-                    None => Err(error),
-                },
-            }
-        });
-        let _ = fs::remove_file(status_path);
-        let _ = proxy.send_event(UserEvent::Finished(result));
-    });
+    let status_path = env::temp_dir().join(format!(
+        "axolotl-uninstaller-{}-{}.status",
+        std::process::id(),
+        thread_id_suffix()
+    ));
+    let _ = fs::remove_file(&status_path);
+    let result =
+        spawn_uninstaller(&uninstaller, &install_dir, &request, &status_path)
+            .and_then(|mut process| {
+                match wait_for_installer(
+                    &mut process,
+                    &status_path,
+                    &sender,
+                    &shared,
+                ) {
+                    Ok(()) => uninstall_result(0, &status_path, &install_dir),
+                    Err(error) => match error.exit_code {
+                        Some(code) => {
+                            uninstall_result(code, &status_path, &install_dir)
+                        }
+                        None => Err(error),
+                    },
+                }
+            });
+    let _ = fs::remove_file(status_path);
+    if let Ok(mut state) = shared.lock() {
+        state.finished = Some(result);
+    }
+    sender.notice();
 }
 
 fn spawn_uninstaller(
@@ -986,7 +599,8 @@ fn read_installer_status(status_path: &Path) -> std::io::Result<String> {
 fn wait_for_installer(
     process: &mut InstallerProcess,
     status_path: &Path,
-    proxy: &EventLoopProxy<UserEvent>,
+    sender: &nwg::NoticeSender,
+    shared: &crate::native_ui::Shared,
 ) -> Result<(), InstallFailure> {
     let mut last_progress = 0;
     loop {
@@ -995,7 +609,11 @@ fn wait_for_installer(
             && progress != last_progress
         {
             last_progress = progress;
-            let _ = proxy.send_event(UserEvent::Progress(progress.min(99)));
+            if let Ok(mut state) = shared.lock() {
+                state.progress = progress.min(99);
+                state.message = "Installing...".into();
+            }
+            sender.notice();
         }
 
         match process.try_wait() {
@@ -1028,25 +646,13 @@ fn thread_id_suffix() -> String {
         .replace(')', "")
 }
 
-fn send_to_webview(webview: Option<&WebView>, payload: serde_json::Value) {
-    let Some(webview) = webview else {
-        return;
-    };
-    if let Ok(payload) = serde_json::to_string(&payload) {
-        let _ = webview.evaluate_script(&format!(
-            "window.axolotlInstaller && window.axolotlInstaller.receive({payload});"
-        ));
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
-        InstallRequest, MAIN_BINARY_NAME, UiCommand, UninstallRequest,
-        dialog_initial_location, install_dir_requires_elevation,
-        installer_arguments, launch_main_process, nsis_value_option,
-        parse_arguments_from, remove_webview_data_directory, uninstall_result,
-        uninstaller_arguments, webview_data_directory, wide_null,
+        InstallRequest, MAIN_BINARY_NAME, UninstallRequest,
+        install_dir_requires_elevation, installer_arguments,
+        launch_main_process, nsis_value_option, parse_arguments_from,
+        uninstall_result, uninstaller_arguments, wide_null,
     };
     use std::{
         ffi::OsString,
@@ -1056,13 +662,6 @@ mod tests {
         thread,
         time::{Duration, SystemTime, UNIX_EPOCH},
     };
-
-    #[test]
-    fn dialog_location_keeps_existing_directory() {
-        let existing = std::env::temp_dir();
-
-        assert_eq!(dialog_initial_location(&existing), Some(existing));
-    }
 
     #[test]
     fn dialog_location_falls_back_to_existing_parent() {
@@ -1080,19 +679,11 @@ mod tests {
     }
 
     #[test]
-    fn dialog_location_rejects_relative_path_without_existing_ancestor() {
-        assert_eq!(dialog_initial_location(&PathBuf::from("")), None);
-    }
-
-    #[test]
     fn install_request_includes_launch_after_choice() {
-        let command = serde_json::from_str::<UiCommand>(
-            r#"{"command":"install","installDir":"C:\\Axolotl","resourceDir":"C:\\AxolotlData","desktopShortcut":true,"launchAfter":true}"#,
+        let request: InstallRequest = serde_json::from_str(
+            r#"{"installDir":"C:\\Axolotl","resourceDir":"C:\\AxolotlData","desktopShortcut":true,"launchAfter":true}"#,
         )
         .expect("install request should deserialize");
-        let UiCommand::Install(request) = command else {
-            panic!("expected install command");
-        };
 
         assert!(request.launch_after);
         assert!(request.file_association);
@@ -1302,60 +893,5 @@ mod tests {
         assert!(!missing.exists());
 
         assert!(launch_main_process(&missing).is_err());
-    }
-
-    #[test]
-    fn webview_data_directory_is_unique_and_removed_with_its_contents() {
-        let first = webview_data_directory()
-            .expect("WebView2 data directory should be created");
-        let second = webview_data_directory().unwrap();
-        let first_path = first.0.path().to_path_buf();
-        let second_path = second.0.path().to_path_buf();
-        assert_ne!(first_path, second_path);
-        assert_eq!(first_path.parent(), Some(std::env::temp_dir().as_path()));
-        let nested = first_path.join("EBWebView/Default");
-        fs::create_dir_all(&nested).unwrap();
-        fs::write(nested.join("Preferences"), b"temporary profile").unwrap();
-
-        drop(first);
-        assert!(!first_path.exists());
-        assert!(second_path.is_dir());
-        drop(second);
-        assert!(!second_path.exists());
-    }
-
-    #[test]
-    fn webview_data_directory_cleanup_retries_until_files_are_released() {
-        let directory = webview_data_directory().unwrap();
-        let path = directory.0.path().to_path_buf();
-        let locked_file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .share_mode(0)
-            .open(path.join("locked-profile"))
-            .unwrap();
-        assert!(remove_webview_data_directory(&path, Duration::ZERO).is_err());
-
-        let release = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(100));
-            drop(locked_file);
-        });
-        drop(directory);
-        release.join().unwrap();
-        assert!(!path.exists());
-    }
-
-    #[test]
-    fn webview_data_directory_is_removed_after_startup_failure() {
-        let mut path = PathBuf::new();
-        let result: Result<(), &str> = (|| {
-            let directory = webview_data_directory().unwrap();
-            path = directory.0.path().to_path_buf();
-            fs::write(path.join("partial-profile"), b"startup data").unwrap();
-            Err("WebView2 startup failed")
-        })();
-
-        assert!(result.is_err());
-        assert!(!path.exists());
     }
 }
