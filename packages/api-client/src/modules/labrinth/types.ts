@@ -2128,4 +2128,58 @@ export namespace Labrinth {
             }
         }
     }
+
+    /** Authentication endpoints. */
+    export namespace Auth {
+        export namespace Internal {
+            export type DiscordCommunityLinkResponse = Record<string, unknown>
+            export type SubscriptionStatus = Record<string, unknown>
+        }
+        export namespace v2 {
+            export type ChangePasswordRequest = Record<string, unknown>
+            export type CreateAccountRequest = Record<string, unknown>
+            export type CreateAccountResponse = Record<string, unknown>
+            export type CreateOAuthAccountRequest = Record<string, unknown>
+            export type CreateOAuthAccountResponse = Record<string, unknown>
+            export type Login2FARequest = Record<string, unknown>
+            export type Login2FAResponse = Record<string, unknown>
+            export type LoginRequest = Record<string, unknown>
+            export type LoginResponse = Record<string, unknown>
+            export type Passkey = Record<string, unknown>
+            export type PasskeyAuthenticateFinishRequest = Record<string, unknown>
+            export type PasskeyAuthenticateStartResponse = Record<string, unknown>
+            export type PasskeyRegisterFinishRequest = Record<string, unknown>
+            export type PasskeyRegisterStartResponse = Record<string, unknown>
+            export type PasskeyRenameRequest = Record<string, unknown>
+            export type ResetPasswordRequest = Record<string, unknown>
+            export type ValidateCreateAccountRequest = Record<string, unknown>
+        }
+    }
+
+    /** Friends list endpoints. */
+    export namespace Friends {
+        export namespace v3 {
+            export type UserFriend = Record<string, unknown>
+        }
+    }
+
+    /** Internal (Modrinth staff) OAuth application endpoints. */
+    export namespace OAuth {
+        export namespace Internal {
+            export type OAuthClient = Record<string, unknown>
+            export type OAuthClientCreationResult = Record<string, unknown>
+            export type CreateOAuthAppRequest = Record<string, unknown>
+            export type EditOAuthAppRequest = Record<string, unknown>
+            export type AcceptRejectRequest = Record<string, unknown>
+            export type OAuthClientAccessRequest = Record<string, unknown>
+            export type OAuthClientAuthorization = Record<string, unknown>
+        }
+    }
+
+    /** User session management endpoints. */
+    export namespace Sessions {
+        export namespace v2 {
+            export type Session = Record<string, unknown>
+        }
+    }
 }

@@ -76,6 +76,13 @@ export type RequestOptions = {
      * @default false
      */
     skipAuth?: boolean
+
+    /**
+     * Authenticate the request using the local daemon's node auth token.
+     * Used by Kyros upload/content endpoints that talk to the local node.
+     * @default false
+     */
+    useNodeAuth?: boolean
 }
 
 /**
