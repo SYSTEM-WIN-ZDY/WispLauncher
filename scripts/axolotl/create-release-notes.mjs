@@ -18,21 +18,36 @@ if (!version || !outputPath) {
     )
 }
 
-const catalogSource = await fs.readFile('apps/app-frontend/src/announcements/catalog.ts', 'utf8')
-const catalogModule = await import(
-    `data:text/javascript;base64,${Buffer.from(
-        ts.transpileModule(catalogSource, {
-            compilerOptions: {
-                module: ts.ModuleKind.ESNext,
-                target: ts.ScriptTarget.ES2022,
-            },
-        }).outputText,
-    ).toString('base64')}`
-)
+// WispLauncher removed the bundled announcement catalog. Release notes are
+// generated from it when present (older tags) and fall back to a minimal set
+// otherwise.
+let catalogModule = null
+let announcement = null
+try {
+    const catalogSource = await fs.readFile('apps/app-frontend/src/announcements/catalog.ts', 'utf8')
+    catalogModule = await import(
+        `data:text/javascript;base64,${Buffer.from(
+            ts.transpileModule(catalogSource, {
+                compilerOptions: {
+                    module: ts.ModuleKind.ESNext,
+                    target: ts.ScriptTarget.ES2022,
+                },
+            }).outputText,
+        ).toString('base64')}`
+    )
+    announcement = catalogModule.getAnnouncementByVersion(version)
+} catch {
+    // Catalog removed or unavailable for this tag.
+}
 
-const announcement = catalogModule.getAnnouncementByVersion(version)
+const changeTypes = catalogModule?.ANNOUNCEMENT_CHANGE_TYPES ?? []
 if (!announcement) {
-    throw new Error(`No bundled announcement found for release ${version}`)
+    announcement = {
+        title: { 'zh-CN': `WispLauncher ${version}`, 'en-US': `WispLauncher ${version}` },
+        publishedAt: new Date().toISOString(),
+        changes: {},
+        notes: null,
+    }
 }
 
 const notice = await readReleaseNotice(tag)
@@ -50,7 +65,7 @@ function renderLanguage(language) {
     const locale = language === 'zh' ? 'zh-CN' : 'en-US'
     const lines = [`## ${language === 'zh' ? '中文' : 'English'}`, '']
 
-    for (const type of catalogModule.ANNOUNCEMENT_CHANGE_TYPES) {
+    for (const type of changeTypes) {
         const changes = announcement.changes[type]
         if (!changes?.length) continue
 
@@ -84,4 +99,4 @@ const lines = [
 ]
 
 await fs.writeFile(outputPath, `${lines.join('\n').replace(/\n+$/, '')}\n`)
-console.log(`Generated release notes for ${version} from the launcher announcement catalog.`)
+console.log(`Generated release notes for ${version}${catalogModule ? ' from the launcher announcement catalog' : ' (minimal, no catalog)'}.`)

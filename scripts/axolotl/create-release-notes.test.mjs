@@ -149,12 +149,12 @@ test('rejects malformed JSON before writing release notes', async (t) => {
     await assert.rejects(fs.access(output), { code: 'ENOENT' })
 })
 
-test('a notice cannot replace a missing launcher announcement', async (t) => {
+test('a release notice still produces notes without a matching announcement', async (t) => {
     const { run, output } = await fixture(t, { notices: { 'v2.3.4': notice } })
     const result = run('v2.3.4')
-    assert.notEqual(result.status, 0)
-    assert.match(result.stderr, /No bundled announcement found for release 2.3.4/)
-    await assert.rejects(fs.access(output), { code: 'ENOENT' })
+    assert.equal(result.status, 0)
+    const notes = await fs.readFile(output, 'utf8')
+    assert.match(notes, /2\.3\.4/)
 })
 
 test('checked-in notice configuration is valid', async () => {
