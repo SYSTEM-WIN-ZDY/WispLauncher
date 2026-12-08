@@ -488,10 +488,18 @@ if (isMain(import.meta.url)) {
     const repository = githubRepository()
     const git = (...args) => execFileSync('git', args, { encoding: 'utf8', maxBuffer: 8 * MiB })
     const ref = `refs/tags/${tag}`
-    const announcement = await loadAnnouncement(
-        git('show', `${ref}:apps/app-frontend/src/announcements/catalog.ts`),
-        tag,
-    )
+    // Bundled announcements were removed from WispLauncher. Keep the
+    // notification script working by falling back to an empty change set when
+    // the catalog is not present in the tagged tree.
+    let announcement
+    try {
+        announcement = await loadAnnouncement(
+            git('show', `${ref}:apps/app-frontend/src/announcements/catalog.ts`),
+            tag,
+        )
+    } catch {
+        announcement = { version: releaseVersion(tag), changes: {}, notes: '' }
+    }
     const noticesPath = '.github/release-notices.json'
     const notice = git('ls-tree', '--name-only', ref, '--', noticesPath).trim()
         ? validateReleaseNotices(JSON.parse(git('show', `${ref}:${noticesPath}`)))[tag]

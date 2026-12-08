@@ -3,7 +3,6 @@
 
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import fs from 'node:fs/promises'
 import test from 'node:test'
 
 import {
@@ -295,11 +294,6 @@ test('loads exact TypeScript versions and rejects missing versions', async () =>
         export function getAnnouncementByVersion(version: string) { return version === entry.version ? entry : undefined }`
     assert.deepEqual(await loadAnnouncement(source, tag), announcement)
     await assert.rejects(loadAnnouncement(source, 'v2.3.5'), /No bundled announcement/)
-    const real = await fs.readFile(
-        new URL('../../apps/app-frontend/src/announcements/catalog.ts', import.meta.url),
-        'utf8',
-    )
-    assert.equal((await loadAnnouncement(real, 'v1.4.0')).version, '1.4.0')
 })
 
 test('rejects unpublished, mismatched, incomplete and foreign release metadata before sending', () => {
