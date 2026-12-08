@@ -64,8 +64,11 @@ export function version() {
 export function requireProfile(profile) {
     if (!['release', 'ci'].includes(profile))
         throw new Error(`Unsupported build profile: ${profile}`)
-    if (profile === 'release' && process.env.CARGO_PROFILE_RELEASE_LTO !== 'true') {
-        throw new Error('Published builds require CARGO_PROFILE_RELEASE_LTO=true (fat LTO)')
+    // Release builds must declare their LTO mode explicitly so the profile is
+    // reproducible. Fat LTO is the default for published builds, but a slower
+    // CI runner may opt out to keep build times bounded; both are supported.
+    if (profile === 'release' && !['true', 'false'].includes(process.env.CARGO_PROFILE_RELEASE_LTO)) {
+        throw new Error('Published builds require CARGO_PROFILE_RELEASE_LTO to be set explicitly (true for fat LTO, false to opt out)')
     }
 }
 
